@@ -1,0 +1,402 @@
+/// Index into the frame paint table (DrawOpFrame.paints).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PaintId(pub u32);
+
+/// Index into the frame path table (DrawOpFrame.paths).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PathId(pub u32);
+
+/// Index into the frame string table (DrawOpFrame.strings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StringId(pub u32);
+
+/// Index into DrawOpFrame.byte_ranges for variable-length byte data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BytesRangeId(pub u32);
+
+/// Index into FrameMediaPlan.runtime_effects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EffectId(pub u32);
+
+/// A range into the child table (DrawOpFrame.children).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ChildRange {
+    pub start: u32,
+    pub len: u32,
+}
+
+/// Reference to a cached DrawOp range within the current frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DrawOpRange {
+    pub start_op: u32,
+    pub op_len: u32,
+}
+
+/// Generic range into a side table: (start, len).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TableRange {
+    pub start: u32,
+    pub len: u32,
+}
+
+/// Reference to an image source — either a static asset or a video frame.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ImageRef {
+    Static { asset_id: String },
+    VideoFrame { asset_id: String, frame_index: u32 },
+}
+
+/// Persistent runtime effect metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EffectRef {
+    pub hash: u64,
+    pub sksl: String,
+}
+
+/// Frame-local resource reference used by side tables.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ResourceRef {
+    StaticImage(String),
+    VideoFrame(String, u32),
+    RuntimeEffect(EffectId),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PathOp {
+    MoveTo {
+        x: f32,
+        y: f32,
+    },
+    LineTo {
+        x: f32,
+        y: f32,
+    },
+    QuadTo {
+        cx: f32,
+        cy: f32,
+        x: f32,
+        y: f32,
+    },
+    CubicTo {
+        c1x: f32,
+        c1y: f32,
+        c2x: f32,
+        c2y: f32,
+        x: f32,
+        y: f32,
+    },
+    Close,
+    AddRect {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
+    AddRRect {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+    },
+    AddOval {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
+    AddArc {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        start_angle: f32,
+        sweep_angle: f32,
+    },
+}
+
+impl std::hash::Hash for PathOp {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            PathOp::MoveTo { x, y } => {
+                0_u8.hash(state);
+                x.to_bits().hash(state);
+                y.to_bits().hash(state);
+            }
+            PathOp::LineTo { x, y } => {
+                1_u8.hash(state);
+                x.to_bits().hash(state);
+                y.to_bits().hash(state);
+            }
+            PathOp::QuadTo { cx, cy, x, y } => {
+                2_u8.hash(state);
+                cx.to_bits().hash(state);
+                cy.to_bits().hash(state);
+                x.to_bits().hash(state);
+                y.to_bits().hash(state);
+            }
+            PathOp::CubicTo {
+                c1x,
+                c1y,
+                c2x,
+                c2y,
+                x,
+                y,
+            } => {
+                3_u8.hash(state);
+                c1x.to_bits().hash(state);
+                c1y.to_bits().hash(state);
+                c2x.to_bits().hash(state);
+                c2y.to_bits().hash(state);
+                x.to_bits().hash(state);
+                y.to_bits().hash(state);
+            }
+            PathOp::Close => {
+                4_u8.hash(state);
+            }
+            PathOp::AddRect {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                5_u8.hash(state);
+                x.to_bits().hash(state);
+                y.to_bits().hash(state);
+                width.to_bits().hash(state);
+                height.to_bits().hash(state);
+            }
+            PathOp::AddRRect {
+                x,
+                y,
+                width,
+                height,
+                radius,
+            } => {
+                6_u8.hash(state);
+                x.to_bits().hash(state);
+                y.to_bits().hash(state);
+                width.to_bits().hash(state);
+                height.to_bits().hash(state);
+                radius.to_bits().hash(state);
+            }
+            PathOp::AddOval {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                7_u8.hash(state);
+                x.to_bits().hash(state);
+                y.to_bits().hash(state);
+                width.to_bits().hash(state);
+                height.to_bits().hash(state);
+            }
+            PathOp::AddArc {
+                x,
+                y,
+                width,
+                height,
+                start_angle,
+                sweep_angle,
+            } => {
+                8_u8.hash(state);
+                x.to_bits().hash(state);
+                y.to_bits().hash(state);
+                width.to_bits().hash(state);
+                height.to_bits().hash(state);
+                start_angle.to_bits().hash(state);
+                sweep_angle.to_bits().hash(state);
+            }
+        }
+    }
+}
+
+/// Path fill type for EncodedPath.
+/// Intentionally separate from crate::canvas::FillType to keep the draw IR
+/// module independent of platform-specific canvas types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillType {
+    Winding,
+    EvenOdd,
+}
+
+/// An encoded path stored in the frame path table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EncodedPath {
+    pub fill_type: FillType,
+    pub ops: Vec<PathOp>,
+}
+
+/// Child reference for RuntimeEffect inputs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RuntimeEffectChildRef {
+    Image(ImageRef),
+    Picture(DrawOpRange),
+    Shader(ShaderSpec),
+}
+
+/// IR-native shader specification for draw encoding.
+/// Note: This is separate from crate::canvas::paint::ShaderSpec to avoid coupling
+/// the draw IR to the canvas paint types. It uses a simpler encoding-oriented shape
+/// (tuple colors instead of separate stops/colors vectors, no tile_mode).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShaderSpec {
+    pub shader_type: ShaderType,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShaderType {
+    LinearGradient {
+        start: (f32, f32),
+        end: (f32, f32),
+        colors: Vec<(f32, [f32; 4])>,
+    },
+    RadialGradient {
+        center: (f32, f32),
+        radius: f32,
+        colors: Vec<(f32, [f32; 4])>,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paint_id_is_index_into_table() {
+        let id = PaintId(5);
+        assert_eq!(id.0, 5);
+    }
+
+    #[test]
+    fn path_id_is_index_into_table() {
+        let id = PathId(3);
+        assert_eq!(id.0, 3);
+    }
+
+    #[test]
+    fn image_ref_static_holds_asset_id() {
+        let ref_ = ImageRef::Static {
+            asset_id: "test.png".into(),
+        };
+        match ref_ {
+            ImageRef::Static { asset_id } => assert_eq!(asset_id, "test.png"),
+            _ => panic!("expected Static"),
+        }
+    }
+
+    #[test]
+    fn image_ref_video_frame_holds_asset_and_frame() {
+        let ref_ = ImageRef::VideoFrame {
+            asset_id: "clip.mp4".into(),
+            frame_index: 42,
+        };
+        match ref_ {
+            ImageRef::VideoFrame {
+                asset_id,
+                frame_index,
+            } => {
+                assert_eq!(asset_id, "clip.mp4");
+                assert_eq!(frame_index, 42);
+            }
+            _ => panic!("expected VideoFrame"),
+        }
+    }
+
+    #[test]
+    fn table_range_defaults() {
+        let range = TableRange { start: 0, len: 10 };
+        assert_eq!(range.start, 0);
+        assert_eq!(range.len, 10);
+    }
+
+    #[test]
+    fn draw_op_range_equality() {
+        let a = DrawOpRange {
+            start_op: 0,
+            op_len: 5,
+        };
+        let b = DrawOpRange {
+            start_op: 0,
+            op_len: 5,
+        };
+        let c = DrawOpRange {
+            start_op: 1,
+            op_len: 5,
+        };
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn resource_ref_equality() {
+        let a = ResourceRef::StaticImage("img.png".into());
+        let b = ResourceRef::StaticImage("img.png".into());
+        let c = ResourceRef::VideoFrame("vid.mp4".into(), 0);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn effect_ref_holds_hash_and_sksl() {
+        let ref_ = EffectRef {
+            hash: 0xDEADBEEF,
+            sksl: "half4 main(float2 uv) { return half4(1.0); }".into(),
+        };
+        assert_eq!(ref_.hash, 0xDEADBEEF);
+        assert!(ref_.sksl.contains("half4"));
+    }
+
+    #[test]
+    fn encoded_path_constructs_with_ops() {
+        let path = EncodedPath {
+            fill_type: FillType::Winding,
+            ops: vec![
+                PathOp::MoveTo { x: 0.0, y: 0.0 },
+                PathOp::LineTo { x: 10.0, y: 10.0 },
+                PathOp::Close,
+            ],
+        };
+        assert_eq!(path.fill_type, FillType::Winding);
+        assert_eq!(path.ops.len(), 3);
+    }
+
+    #[test]
+    fn path_op_variants_exist() {
+        let move_to = PathOp::MoveTo { x: 1.0, y: 2.0 };
+        match move_to {
+            PathOp::MoveTo { x, y } => {
+                assert_eq!(x, 1.0);
+                assert_eq!(y, 2.0);
+            }
+            _ => panic!("expected MoveTo"),
+        }
+
+        let rect = PathOp::AddRect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 50.0,
+        };
+        assert!(matches!(rect, PathOp::AddRect { .. }));
+
+        let oval = PathOp::AddOval {
+            x: 0.0,
+            y: 0.0,
+            width: 80.0,
+            height: 60.0,
+        };
+        assert!(matches!(oval, PathOp::AddOval { .. }));
+
+        let arc = PathOp::AddArc {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+            start_angle: 0.0,
+            sweep_angle: 180.0,
+        };
+        assert!(matches!(arc, PathOp::AddArc { .. }));
+    }
+}

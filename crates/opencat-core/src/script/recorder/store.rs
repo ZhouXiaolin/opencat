@@ -292,6 +292,9 @@ impl StyleStore {
     /// Populate initial styles from a resolved NodeStyle. All animatable
     /// property extraction is centralized here — callers just pass (id, &NodeStyle).
     fn set_initial_style_from_node(&mut self, id: &str, style: &NodeStyle) {
+        if self.initial_styles.contains_key(id) {
+            return;
+        }
         let mut props = HashMap::new();
 
         macro_rules! add_f32 {

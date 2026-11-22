@@ -22,6 +22,7 @@
 //! 声明子级"惰性生成。改过之后覆盖条目就是权威视图。
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayNodeType {
@@ -92,6 +93,8 @@ pub struct TreeOverlay {
     /// 里一样持续存在，下一帧 begin_frame 不再蒸发。非持久（声明树通道
     /// 每帧全新 realm）维持帧级清空。
     persistent: bool,
+    declared_fp: u64,
+    declared_seen: bool,
 }
 
 impl TreeOverlay {
@@ -102,34 +105,47 @@ impl TreeOverlay {
 
     /// 开始新的一帧：清掉帧级结构，装入本帧声明树。
     pub fn begin_frame(&mut self, declared: &[DeclaredNode]) {
-        self.static_children.clear();
-        self.static_text.clear();
-        self.static_parent.clear();
-        self.static_tags.clear();
-        self.static_class.clear();
-        self.static_ids.clear();
+        let mut hf = ahash::AHasher::default();
+        for node in declared {
+            node.order.hash(&mut hf);
+            node.id.hash(&mut hf);
+            node.parent.hash(&mut hf);
+            node.tag.hash(&mut hf);
+            node.text.hash(&mut hf);
+        }
+        let fp = hf.finish();
+        if !self.declared_seen || fp != self.declared_fp {
+            self.static_children.clear();
+            self.static_text.clear();
+            self.static_parent.clear();
+            self.static_tags.clear();
+            self.static_ids.clear();
+
+            let mut ordered: Vec<&DeclaredNode> = declared.iter().collect();
+            ordered.sort_by_key(|n| n.order);
+            for node in ordered {
+                self.static_ids.insert(node.id.clone());
+                self.static_tags.insert(node.id.clone(), node.tag.clone());
+                if !node.parent.is_empty() {
+                    self.static_parent
+                        .insert(node.id.clone(), node.parent.clone());
+                    self.static_children
+                        .entry(node.parent.clone())
+                        .or_default()
+                        .push(node.id.clone());
+                }
+                if !node.text.is_empty() {
+                    self.static_text.insert(node.id.clone(), node.text.clone());
+                }
+            }
+            self.declared_fp = fp;
+            self.declared_seen = true;
+        }
         if !self.persistent {
             self.overrides.clear();
             self.parents.clear();
         }
-
-        let mut ordered: Vec<&DeclaredNode> = declared.iter().collect();
-        ordered.sort_by_key(|n| n.order);
-        for node in ordered {
-            self.static_ids.insert(node.id.clone());
-            self.static_tags.insert(node.id.clone(), node.tag.clone());
-            if !node.parent.is_empty() {
-                self.static_parent
-                    .insert(node.id.clone(), node.parent.clone());
-                self.static_children
-                    .entry(node.parent.clone())
-                    .or_default()
-                    .push(node.id.clone());
-            }
-            if !node.text.is_empty() {
-                self.static_text.insert(node.id.clone(), node.text.clone());
-            }
-        }
+        self.static_class.clear();
     }
 
     pub fn is_empty(&self) -> bool {

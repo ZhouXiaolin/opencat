@@ -8,12 +8,12 @@ use crate::{
 #[derive(Clone)]
 pub struct Div {
     pub(crate) style: NodeStyle,
-    pub(crate) children: Vec<Node>,
+    pub(crate) children: std::sync::Arc<Vec<Node>>,
 }
 
 impl Div {
     pub fn child<T: Into<Node>>(mut self, child: T) -> Self {
-        self.children.push(child.into());
+        std::sync::Arc::make_mut(&mut self.children).push(child.into());
         self
     }
 
@@ -22,7 +22,7 @@ impl Div {
     }
 
     pub fn set_children(&mut self, children: Vec<Node>) {
-        self.children = children;
+        self.children = std::sync::Arc::new(children);
     }
 
     pub fn style_ref(&self) -> &NodeStyle {
@@ -48,7 +48,7 @@ pub fn div() -> Div {
             is_flex: true,
             ..Default::default()
         },
-        children: Vec::new(),
+        children: std::sync::Arc::new(Vec::new()),
     }
 }
 

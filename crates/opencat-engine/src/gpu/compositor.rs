@@ -26,6 +26,7 @@ pub(crate) struct GpuCompositor {
     skia: gpu::DirectContext,
     /// Vulkan 合成 surface（每帧复用）。
     surface: Surface,
+    pending: Option<Surface>,
     width: u32,
     height: u32,
     // 字段按声明顺序析构：先释放 Skia context 和 surface，再释放 Vulkan 会话。
@@ -45,6 +46,7 @@ impl GpuCompositor {
         Ok(Self {
             skia,
             surface,
+            pending: None,
             width,
             height,
             _session: session,
@@ -83,32 +85,51 @@ impl GpuCompositor {
         (canvas, &mut self.skia)
     }
 
-    /// 提交 GPU 并**同步**读回本帧像素（无延迟）。
-    pub(crate) fn finish_frame(&mut self) -> Result<Vec<u8>> {
-        self.skia
-            .flush_and_submit_surface(&mut self.surface, Some(gpu::SyncCpu::Yes));
-        self.read_pixels()
+    pub(crate) fn take_prev_pixels(&mut self) -> Result<Vec<u8>> {
+        match self.pending.as_mut() {
+            Some(s) => Self::read_pixels(s, self.width, self.height),
+            None => Ok(Vec::new()),
+        }
     }
 
-    fn read_pixels(&mut self) -> Result<Vec<u8>> {
+    pub(crate) fn submit_frame(&mut self) {
+        self.skia
+            .flush_and_submit_surface(&mut self.surface, Some(gpu::SyncCpu::No));
+        match self.pending.as_mut() {
+            Some(p) => std::mem::swap(&mut self.surface, p),
+            None => {
+                let s = match Self::create_surface(&mut self.skia, self.width, self.height) {
+                    Ok(s) => s,
+                    Err(e) => panic!("Skia Vulkan render_target 失败: {e}"),
+                };
+                self.pending = Some(std::mem::replace(&mut self.surface, s));
+            }
+        }
+    }
+
+    pub(crate) fn drain(&mut self) -> Result<Vec<u8>> {
+        match self.pending.take() {
+            Some(mut s) => Self::read_pixels(&mut s, self.width, self.height),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn read_pixels(surface: &mut Surface, width: u32, height: u32) -> Result<Vec<u8>> {
         let info = ImageInfo::new(
-            (self.width as i32, self.height as i32),
+            (width as i32, height as i32),
             ColorType::RGBA8888,
             AlphaType::Premul,
             None,
         );
-        let mut out = vec![0u8; self.width as usize * self.height as usize * 4];
-        if !self
-            .surface
-            .read_pixels(&info, &mut out, self.width as usize * 4, (0, 0))
-        {
+        let mut out = vec![0u8; width as usize * height as usize * 4];
+        if !surface.read_pixels(&info, &mut out, width as usize * 4, (0, 0)) {
             return Err(anyhow!("GPU surface read_pixels 失败"));
         }
         if std::env::var_os("OC_TRACE_COMPOSITOR").is_some() {
             let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, -1i32, -1i32);
-            for y in 0..self.height as i32 {
-                for x in 0..self.width as i32 {
-                    let a = out[((y as usize * self.width as usize + x as usize) * 4) + 3];
+            for y in 0..height as i32 {
+                for x in 0..width as i32 {
+                    let a = out[((y as usize * width as usize + x as usize) * 4) + 3];
                     if a != 0 {
                         x0 = x0.min(x);
                         y0 = y0.min(y);
@@ -119,8 +140,8 @@ impl GpuCompositor {
             }
             eprintln!(
                 "[compositor] surface={}x{} bbox={:?}",
-                self.surface.width(),
-                self.surface.height(),
+                surface.width(),
+                surface.height(),
                 (x0, y0, x1, y1)
             );
         }

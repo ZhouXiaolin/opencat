@@ -53,6 +53,150 @@ struct ProbeScope {
     html_build: Option<std::sync::Arc<crate::parse::document::HtmlBuildCtx>>,
     text_styles: std::collections::HashMap<String, crate::style::ComputedTextStyle>,
     cache: RefCell<Option<(u64, HashMap<String, AbsBox>)>>,
+    resolved: RefCell<Option<ResolvedCache>>,
+    parents: std::cell::OnceCell<HashMap<String, String>>,
+}
+
+struct ResolvedCache {
+    mutations: StyleMutations,
+    element: crate::resolve::tree::ElementNode,
+}
+
+const DIRTY_ALL: &str = "\u{0}probe_dirty_all";
+
+fn diff_mutations(prev: &StyleMutations, next: &StyleMutations) -> Option<Vec<String>> {
+    let mut keys = Vec::new();
+    for (id, cur) in &next.mutations {
+        if prev.mutations.get(id) != Some(cur) {
+            keys.push(id.clone());
+        }
+    }
+    for id in prev.mutations.keys() {
+        if !next.mutations.contains_key(id) {
+            keys.push(id.clone());
+        }
+    }
+    for (id, cur) in &next.canvas_mutations {
+        if prev.canvas_mutations.get(id) != Some(cur) {
+            keys.push(id.clone());
+        }
+    }
+    for id in prev.canvas_mutations.keys() {
+        if !next.canvas_mutations.contains_key(id) {
+            keys.push(id.clone());
+        }
+    }
+    for (id, cur) in &next.child_overrides {
+        if prev.child_overrides.get(id) != Some(cur) {
+            keys.push(id.clone());
+        }
+    }
+    for id in prev.child_overrides.keys() {
+        if !next.child_overrides.contains_key(id) {
+            keys.push(id.clone());
+        }
+    }
+    if keys.is_empty() { None } else { Some(keys) }
+}
+
+fn build_parents(node: &Node) -> HashMap<String, String> {
+    fn walk(node: &Node, nearest: Option<&str>, map: &mut HashMap<String, String>) {
+        let id = node.style_ref().id.as_str();
+        if !id.is_empty() {
+            if let Some(parent) = nearest {
+                map.insert(id.to_string(), parent.to_string());
+            }
+            let own = Some(id);
+            if let crate::parse::node::NodeKind::Div(div) = node.kind() {
+                for child in div.children_ref() {
+                    walk(child, own, map);
+                }
+            }
+            return;
+        }
+        if let crate::parse::node::NodeKind::Div(div) = node.kind() {
+            for child in div.children_ref() {
+                walk(child, nearest, map);
+            }
+        }
+    }
+    let mut map = HashMap::new();
+    walk(node, None, &mut map);
+    map
+}
+
+fn build_dirty(
+    parents: &HashMap<String, String>,
+    keys: Vec<String>,
+) -> std::collections::HashSet<String> {
+    let mut set = std::collections::HashSet::new();
+    for start in keys.iter().cloned() {
+        let mut cur = start;
+        loop {
+            if !set.insert(cur.clone()) {
+                break;
+            }
+            match parents.get(&cur) {
+                Some(parent) => cur = parent.clone(),
+                None => match cur
+                    .strip_suffix(":t")
+                    .or_else(|| cur.strip_suffix(":anon"))
+                    .map(str::to_string)
+                {
+                    Some(base) if !base.is_empty() => {
+                        if !set.insert(base.clone()) {
+                            break;
+                        }
+                        match parents.get(&base) {
+                            Some(parent) => cur = parent.clone(),
+                            None => {
+                                set.insert(DIRTY_ALL.to_string());
+                                break;
+                            }
+                        }
+                    }
+                    _ => {
+                        set.insert(DIRTY_ALL.to_string());
+                        break;
+                    }
+                },
+            }
+        }
+        if set.contains(DIRTY_ALL) {
+            break;
+        }
+    }
+    set
+}
+
+fn index_by_id<'a>(
+    element: &'a crate::resolve::tree::ElementNode,
+    map: &mut HashMap<String, Vec<&'a crate::resolve::tree::ElementNode>>,
+    keys: &std::collections::HashSet<String>,
+    dirty: &mut std::collections::HashSet<String>,
+) {
+    let id = element.style.id.as_str();
+    if !id.is_empty() {
+        map.entry(id.to_string()).or_default().push(element);
+    }
+    if keys.contains(id) {
+        subtree_ids(element, dirty);
+    }
+    for child in element.children.iter() {
+        index_by_id(child, map, keys, dirty);
+    }
+}
+
+fn subtree_ids(
+    element: &crate::resolve::tree::ElementNode,
+    out: &mut std::collections::HashSet<String>,
+) {
+    if !element.style.id.is_empty() {
+        out.insert(element.style.id.clone());
+    }
+    for child in element.children.iter() {
+        subtree_ids(child, out);
+    }
 }
 
 thread_local! {
@@ -90,6 +234,8 @@ pub(crate) fn with_scope<R>(
         html_build,
         text_styles,
         cache: RefCell::new(None),
+        resolved: RefCell::new(None),
+        parents: std::cell::OnceCell::new(),
     };
     LIVE.with(|live| live.borrow_mut().push(Rc::new(scope)));
     let out = f();
@@ -170,8 +316,70 @@ fn collect(
 
 /// Resolve the scope's subtree with `mutations` replayed and lay it out.
 fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<String, AbsBox>> {
+    let reuse_on = std::env::var_os("OC_PROBE_REUSE")
+        .map(|v| v != "0")
+        .unwrap_or(true);
+    let prev = scope.resolved.borrow_mut().take();
+    let (element, snapshot) = match (reuse_on, prev) {
+        (true, Some(cache)) => match diff_mutations(&cache.mutations, &mutations) {
+            None => {
+                let element = cache.element;
+                (element, cache.mutations)
+            }
+            Some(keys) => {
+                let keyset: std::collections::HashSet<String> =
+                    keys.iter().cloned().collect();
+                let parents = scope.parents.get_or_init(|| build_parents(&scope.node));
+                let mut dirty = build_dirty(parents, keys);
+                let snapshot = mutations.clone();
+                let element = if dirty.contains(DIRTY_ALL) {
+                    resolve_scope(scope, mutations, None)?
+                } else {
+                    let mut by_id: HashMap<
+                        String,
+                        Vec<&crate::resolve::tree::ElementNode>,
+                    > = HashMap::new();
+                    index_by_id(&cache.element, &mut by_id, &keyset, &mut dirty);
+                    let reuse = crate::resolve::resolve::ResolveReuse {
+                        prev_by_id: &by_id,
+                        dirty: &mut dirty,
+                    };
+                    resolve_scope(scope, mutations, Some(reuse))?
+                };
+                (element, snapshot)
+            }
+        },
+        _ => {
+            let snapshot = mutations.clone();
+            let element = resolve_scope(scope, mutations, None)?;
+            (element, snapshot)
+        }
+    };
     let fonts = crate::text::script_font_db();
-    let mut host = PrecomputedScriptHost::from_single(mutations.clone());
+    let provider = crate::text::DefaultFontProvider::from_arc(fonts);
+    let (tree, _) = SESSION
+        .with(|session| {
+            session
+                .borrow_mut()
+                .compute_layout_with_provider(&element, &scope.frame_ctx, &provider)
+        })
+        .ok()?;
+    let mut out = HashMap::default();
+    collect(&tree.root, (0.0, 0.0), &mut out);
+    *scope.resolved.borrow_mut() = Some(ResolvedCache {
+        mutations: snapshot,
+        element,
+    });
+    Some(out)
+}
+
+fn resolve_scope(
+    scope: &ProbeScope,
+    mutations: StyleMutations,
+    reuse: Option<crate::resolve::resolve::ResolveReuse<'_>>,
+) -> Option<crate::resolve::tree::ElementNode> {
+    let fonts = crate::text::script_font_db();
+    let mut host = PrecomputedScriptHost::from_single(mutations);
     host.set_text_styles(scope.text_styles.clone());
     let mut assets = scope.assets.clone();
     DEPTH.with(|depth| depth.set(depth.get() + 1));
@@ -184,19 +392,9 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
             None,
             &mut host,
             scope.html_build.clone(),
+            reuse,
         )
     });
     DEPTH.with(|depth| depth.set(depth.get() - 1));
-    let element = resolved.ok()?;
-    let provider = crate::text::DefaultFontProvider::from_arc(fonts);
-    let (tree, _) = SESSION
-        .with(|session| {
-            session
-                .borrow_mut()
-                .compute_layout_with_provider(&element, &scope.frame_ctx, &provider)
-        })
-        .ok()?;
-    let mut out = HashMap::default();
-    collect(&tree.root, (0.0, 0.0), &mut out);
-    Some(out)
+    resolved.ok()
 }

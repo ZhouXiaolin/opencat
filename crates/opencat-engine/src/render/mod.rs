@@ -6,7 +6,7 @@ pub mod executor;
 pub mod frame;
 pub mod target;
 
-use target::{CpuRenderTarget, FrameJob, RenderTarget, StreamRunner, make_render_target};
+use target::{CpuRenderTarget, FrameJob, FrameKind, RenderTarget, StreamRunner, make_render_target};
 
 pub use crate::media::Mp4Config;
 
@@ -269,9 +269,11 @@ impl VkRenderSession {
         media_ctx: &mut MediaContext,
         loader: &crate::resource::loader::EngineLoader,
         label: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Option<Vec<u8>>> {
         let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
         let t0 = timing.then(std::time::Instant::now);
+        let prev_px = self.compositor.take_prev_pixels()?;
+        let t_readback = t0.map(|t| t.elapsed());
         self.gl_session.make_current()?;
         let t_script: Option<std::time::Duration> = None;
         let mut frame = render.draw;
@@ -352,9 +354,9 @@ impl VkRenderSession {
             let _ = skia;
         }
         let t_draw = t0.map(|t| t.elapsed());
-        let rgba = self.compositor.finish_frame()?;
+        self.compositor.submit_frame();
 
-        // 合成完成（像素已进 Vulkan 渲染目标并读回）：输出归还复用池，归还凭据。
+        // 合成已提交（像素下一帧读回）：输出归还复用池，归还凭据。
         let outputs = std::mem::take(&mut self.stream_outputs);
         self.gpu_executor.recycle(outputs);
         for id in gpu_handles {
@@ -367,11 +369,15 @@ impl VkRenderSession {
                 t_script.unwrap_or_default().as_secs_f64() * 1e3,
                 (t_streams.unwrap_or_default() - t_script.unwrap_or_default()).as_secs_f64() * 1e3,
                 (t_draw.unwrap_or_default() - t_streams.unwrap_or_default()).as_secs_f64() * 1e3,
-                (t_end - t_draw.unwrap_or_default()).as_secs_f64() * 1e3,
+                t_readback.unwrap_or_default().as_secs_f64() * 1e3,
                 t_end.as_secs_f64() * 1e3,
             );
         }
-        Ok(rgba)
+        Ok(if prev_px.is_empty() { None } else { Some(prev_px) })
+    }
+
+    pub fn drain_render(&mut self) -> Result<Vec<u8>> {
+        self.compositor.drain()
     }
 }
 
@@ -450,6 +456,7 @@ pub fn render_from_source_with_base(
                     &all
                 }
             };
+            let mut prev_label: Option<u32> = None;
             for &i in frames.iter().filter(|&&i| i < frame_count) {
                 let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
                 let ts = timing.then(std::time::Instant::now);
@@ -465,10 +472,21 @@ pub fn render_from_source_with_base(
                     loader: pipeline.loader(),
                     label: i,
                 })?;
-                let img = image::RgbaImage::from_raw(info.width, info.height, rgba)
-                    .ok_or_else(|| anyhow!("failed to build PNG image from RGBA frame"))?;
-                let filename = output_path.join(format!("frame_{:04}.png", i));
-                img.save(&filename)?;
+                if let (Some(l), Some(px)) = (prev_label, rgba) {
+                    let img = image::RgbaImage::from_raw(info.width, info.height, px)
+                        .ok_or_else(|| anyhow!("failed to build PNG image from RGBA frame"))?;
+                    let filename = output_path.join(format!("frame_{:04}.png", l));
+                    img.save(&filename)?;
+                }
+                prev_label = Some(i);
+            }
+            if let Some(l) = prev_label {
+                if let Some(px) = target.drain()? {
+                    let img = image::RgbaImage::from_raw(info.width, info.height, px)
+                        .ok_or_else(|| anyhow!("failed to build PNG image from RGBA frame"))?;
+                    let filename = output_path.join(format!("frame_{:04}.png", l));
+                    img.save(&filename)?;
+                }
             }
         }
         OutputFormat::Mp4(mp4_config) | OutputFormat::Mp4Segment(mp4_config, _) => {
@@ -500,16 +518,20 @@ pub fn render_from_source_with_base(
                     })?;
                 }
                 let start = range.start;
+                let seg_frames = range.end - range.start;
                 encode_rgba_frames(
                     output_path,
                     aligned_info.0,
                     aligned_info.1,
                     info.fps,
-                    range.end - range.start,
+                    seg_frames,
                     mp4_config,
                     audio_track.as_ref(),
                     |_, _| {},
                     |encode_index| {
+                        if encode_index >= seg_frames {
+                            return target.drain();
+                        }
                         let label = start + encode_index;
                         let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
                         let ts = timing.then(std::time::Instant::now);
@@ -520,12 +542,11 @@ pub fn render_from_source_with_base(
                                 t.elapsed().as_secs_f64() * 1e3
                             );
                         }
-                        let px = target.execute(FrameJob {
+                        target.execute(FrameJob {
                             render,
                             loader: pipeline.loader(),
                             label,
-                        })?;
-                        Ok(Some(px))
+                        })
                     },
                 )?;
                 return Ok(());
@@ -548,10 +569,10 @@ pub fn render_from_source_with_base(
 
             // 段首预热一帧再丢弃：进程内第一帧的脚本相位（TLA 模块的
             // hf-seek 等）与连续渲染不同，预热后段内各帧与整片同相位。
-            // 预热帧的 script 在主线程先行产出，经通道带 discard 标志送达。
+            // 预热帧的 script 在主线程先行产出，经通道带 Warmup 标志送达。
             if range.start > 0 {
                 let warm = pipeline.render_frame(range.start - 1)?;
-                runner.submit(range.start - 1, warm, true);
+                runner.submit(range.start - 1, warm, FrameKind::Warmup);
             }
             // 首真帧先行产出：编码器首轮回调里 render(下一帧) 与 gpu 线程
             // 执行本帧重叠。没有这一步 recv 等的就是自己刚 send 的帧——
@@ -570,7 +591,12 @@ pub fn render_from_source_with_base(
                                 t.elapsed().as_secs_f64() * 1e3
                             );
                         }
-                        runner.submit(range.start, rf, false);
+                        let kind = if range.start + 1 == range.end {
+                            FrameKind::Last
+                        } else {
+                            FrameKind::Normal
+                        };
+                        runner.submit(range.start, rf, kind);
                     }
                     Err(e) => return Err(anyhow!("script 阶段 f{}: {e:#}", range.start)),
                 }
@@ -597,9 +623,17 @@ pub fn render_from_source_with_base(
                     if let Some(e) = script_error.as_ref() {
                         anyhow::bail!("script 阶段: {e:#}");
                     }
-                    if script_next < range_end {
+                    loop {
+                        if script_next >= range_end || runner.queue_len() >= 2 {
+                            break;
+                        }
                         let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
                         let ts = timing.then(std::time::Instant::now);
+                        let kind = if script_next + 1 == range_end {
+                            FrameKind::Last
+                        } else {
+                            FrameKind::Normal
+                        };
                         match pipeline.render_frame(script_next) {
                             Ok(rf) => {
                                 if let Some(t) = ts {
@@ -611,7 +645,10 @@ pub fn render_from_source_with_base(
                                 }
                                 // gpu 线程已死时 submit 静默：错误在槽位，
                                 // 下面的 recv 会立刻失败
-                                runner.submit(script_next, rf, false);
+                                if !runner.try_submit(script_next, rf, kind) {
+                                    runner.check_error()?;
+                                    anyhow::bail!("script 阶段 f{}: gpu 执行队列拒绝提交", script_next);
+                                }
                             }
                             Err(e) => {
                                 script_error = Some(anyhow!("script 阶段 f{}: {e:#}", script_next));
@@ -668,17 +705,18 @@ pub fn render_single_frame_from_source_with_base(
 
     let mut target = make_render_target(info.width, info.height, info.fps)?;
     let render = pipeline.render_frame(frame_index)?;
-    let rgba = match target.execute(FrameJob {
+    let exec_result = target.execute(FrameJob {
         render,
         loader: pipeline.loader(),
         label: frame_index,
-    }) {
-        Ok(rgba) => rgba,
-        Err(e) => {
-            eprintln!("render_frame_blocking 失败: {e:#}");
-            return Err(e);
-        }
-    };
+    });
+    if let Err(e) = exec_result {
+        eprintln!("render_frame_blocking 失败: {e:#}");
+        return Err(e);
+    }
+    let rgba = target
+        .drain()?
+        .ok_or_else(|| anyhow!("单帧渲染无像素（首帧读回缺失）"))?;
 
     Ok((rgba, info.width, info.height))
 }

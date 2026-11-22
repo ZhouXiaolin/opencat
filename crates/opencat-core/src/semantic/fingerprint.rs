@@ -27,6 +27,9 @@ pub fn compute_element_input_fingerprints(root: &mut ElementNode) -> ElementInpu
 }
 
 fn compute_node(node: &mut ElementNode) -> ElementInputFingerprints {
+    if node.fingerprints.node_count > 0 {
+        return node.fingerprints;
+    }
     let mut child_fps = Vec::with_capacity(node.children.len());
     for child in std::sync::Arc::make_mut(&mut node.children).iter_mut() {
         child_fps.push(compute_node(child));

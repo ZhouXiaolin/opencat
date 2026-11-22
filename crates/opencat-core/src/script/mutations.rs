@@ -35,7 +35,7 @@ pub struct TextUnitOverrideBatch {
     pub overrides: Vec<TextUnitOverride>,
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeStyleMutations {
     pub position: Option<Position>,
@@ -801,7 +801,7 @@ pub fn text_shadows_from_value(value: &serde_json::Value) -> Option<Vec<crate::s
     Some(out)
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CanvasMutations {
     pub commands: Vec<crate::script::canvas_op::CanvasOp>,
     /// g-svg 渲染器的产物：容器下整棵 `<svg>` 子树的 markup。SVG 渲染器
@@ -816,7 +816,7 @@ pub struct CanvasMutations {
 /// 快照定型的渲染树看不见逐帧长出的子树；JS 侧把宿主的当前子树整体
 /// 序列化上报，resolve 期按它重建宿主的 children（CSS 匹配用 chain 做
 /// 宿主祖先上下文，子树本身走完整 build_node 链路）。
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildOverride {
     /// 宿主祖先链（近→远：宿主自身在最前），CSS 后代选择器的匹配栈。
@@ -827,7 +827,7 @@ pub struct ChildOverride {
 }
 
 /// 祖先链节点：CSS 匹配所需的最小面（复合选择器的 tag/id/class/属性）。
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChainNode {
     pub tag: String,

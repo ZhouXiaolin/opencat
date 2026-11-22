@@ -84,6 +84,7 @@ pub(crate) fn evaluate_frame_layout(
             None,
             script,
             composition.html_build.clone(),
+            None,
         )
     })?;
     #[cfg(feature = "profile")]

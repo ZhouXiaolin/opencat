@@ -31,6 +31,10 @@ impl Node {
         self.0.as_ref()
     }
 
+    pub fn identity_key(&self) -> u64 {
+        std::ptr::addr_of!(*self.0) as u64
+    }
+
     pub fn style_ref(&self) -> &NodeStyle {
         self.kind().style_ref()
     }

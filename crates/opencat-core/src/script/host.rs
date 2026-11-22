@@ -66,6 +66,13 @@ impl ScriptTargetRegistry {
     pub fn facts(&self, id: &str) -> Option<&ScriptNodeFacts> {
         self.facts.get(id)
     }
+
+    pub fn targets_eq(&self, other: &Self) -> bool {
+        self.visual_ids == other.visual_ids
+            && self.canvas_ids == other.canvas_ids
+            && self.non_visual_ids == other.non_visual_ids
+            && self.facts == other.facts
+    }
 }
 
 pub trait ScriptHost {
@@ -85,6 +92,13 @@ pub trait ScriptHost {
         current_node_id: Option<&str>,
     ) -> Result<Vec<StyleMutations>>;
     fn set_target_registry(&mut self, registry: ScriptTargetRegistry);
+    fn ensure_target_registry(&mut self, _root_key: u64) -> bool {
+        false
+    }
+    fn cache_target_registry(&mut self, _root_key: u64, _registry: ScriptTargetRegistry) {}
+    fn wants_target_registry(&self) -> bool {
+        true
+    }
     /// 声明树的计算文本样式（脚本写入未施加）。同步布局探针把它带进
     /// 重入的 resolver，使文本盒测量按当前样式而非默认字号整形。
     fn text_styles(&self) -> &std::collections::HashMap<String, crate::style::ComputedTextStyle> {

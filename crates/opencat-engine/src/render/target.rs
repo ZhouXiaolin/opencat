@@ -38,7 +38,10 @@ pub struct FrameJob<'a> {
 /// media ctx）——它们只属于执行线程，不跨线程；本 trait 只约定
 /// 「一帧纯数据进、一帧 premul RGBA 出」。
 pub trait RenderTarget {
-    fn execute(&mut self, job: FrameJob<'_>) -> Result<Vec<u8>>;
+    fn execute(&mut self, job: FrameJob<'_>) -> Result<Option<Vec<u8>>>;
+    fn drain(&mut self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
 }
 
 /// 工厂产物（`Box<dyn RenderTarget>`）直接当 target 用：StreamRunner 的
@@ -46,8 +49,11 @@ pub trait RenderTarget {
 /// boxed trait 对象——委托 impl 让它与具名 target 同型，Vulkan/CPU 判别
 /// 在 Png、MP4、单帧三路一致。
 impl RenderTarget for Box<dyn RenderTarget> {
-    fn execute(&mut self, job: FrameJob<'_>) -> Result<Vec<u8>> {
+    fn execute(&mut self, job: FrameJob<'_>) -> Result<Option<Vec<u8>>> {
         (**self).execute(job)
+    }
+    fn drain(&mut self) -> Result<Option<Vec<u8>>> {
+        (**self).drain()
     }
 }
 
@@ -80,7 +86,7 @@ impl VkRenderTarget {
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 impl RenderTarget for VkRenderTarget {
-    fn execute(&mut self, job: FrameJob<'_>) -> Result<Vec<u8>> {
+    fn execute(&mut self, job: FrameJob<'_>) -> Result<Option<Vec<u8>>> {
         self.session.execute_render(
             job.render,
             &mut self.executor,
@@ -89,6 +95,11 @@ impl RenderTarget for VkRenderTarget {
             job.loader,
             job.label,
         )
+    }
+
+    fn drain(&mut self) -> Result<Option<Vec<u8>>> {
+        let px = self.session.drain_render()?;
+        Ok(if px.is_empty() { None } else { Some(px) })
     }
 }
 
@@ -100,6 +111,7 @@ pub struct CpuRenderTarget {
     media_ctx: MediaContext,
     surface_w: u32,
     surface_h: u32,
+    pending: Option<Vec<u8>>,
 }
 
 impl CpuRenderTarget {
@@ -112,12 +124,13 @@ impl CpuRenderTarget {
             media_ctx,
             surface_w: width,
             surface_h: height,
+            pending: None,
         })
     }
 }
 
 impl RenderTarget for CpuRenderTarget {
-    fn execute(&mut self, job: FrameJob<'_>) -> Result<Vec<u8>> {
+    fn execute(&mut self, job: FrameJob<'_>) -> Result<Option<Vec<u8>>> {
         let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
         let t0 = timing.then(std::time::Instant::now);
         let mut frame = job.render.draw;
@@ -186,7 +199,11 @@ impl RenderTarget for CpuRenderTarget {
                 t_end.as_secs_f64() * 1e3,
             );
         }
-        Ok(rgba)
+        Ok(self.pending.replace(rgba))
+    }
+
+    fn drain(&mut self) -> Result<Option<Vec<u8>>> {
+        Ok(self.pending.take())
     }
 }
 
@@ -206,17 +223,24 @@ pub fn make_render_target(width: u32, height: u32, fps: u32) -> Result<Box<dyn R
 
 /// 三级重叠流水线的执行端运输带（原 GPU 分支手写编排的收编）：
 ///
-/// `script 线程产 RenderFrame → (flume, 背压 2) → 执行线程
-/// execute(FrameJob) → (flume, 背压 2) → 像素`。
+/// `script 线程产 RenderFrame → (flume, 背压 6) → 执行线程
+/// execute(FrameJob) → (flume, 背压 6) → 像素`。
 ///
 /// 帧序 = 双通道 FIFO，各阶段内部严格串行——frame=f(t) 确定性不变。
 /// 会话在线程闭包内经 `make_target` 自建（GL/Skia 上下文非 Send）；
 /// 错误经槽位传递，`recv_px`/`finish` 处显式浮出。
 pub struct StreamRunner {
-    tx_frame: Option<flume::Sender<(u32, RenderFrame, bool)>>,
+    tx_frame: Option<flume::Sender<(u32, RenderFrame, FrameKind)>>,
     rx_px: flume::Receiver<Vec<u8>>,
     error: Arc<Mutex<Option<String>>>,
     handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FrameKind {
+    Warmup,
+    Normal,
+    Last,
 }
 
 impl StreamRunner {
@@ -228,8 +252,8 @@ impl StreamRunner {
         T: RenderTarget + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
-        let (tx_frame, rx_frame) = flume::bounded::<(u32, RenderFrame, bool)>(2);
-        let (tx_px, rx_px) = flume::bounded::<Vec<u8>>(2);
+        let (tx_frame, rx_frame) = flume::bounded::<(u32, RenderFrame, FrameKind)>(6);
+        let (tx_px, rx_px) = flume::bounded::<Vec<u8>>(6);
         let error: Arc<Mutex<Option<String>>> = Arc::default();
         let err_slot = error.clone();
         let handle = std::thread::Builder::new()
@@ -242,7 +266,8 @@ impl StreamRunner {
                         return;
                     }
                 };
-                while let Ok((label, rf, discard)) = rx_frame.recv() {
+                let mut prev_discard = true;
+                while let Ok((label, rf, kind)) = rx_frame.recv() {
                     let job = FrameJob {
                         render: rf,
                         loader: loader.as_ref(),
@@ -250,8 +275,21 @@ impl StreamRunner {
                     };
                     match target.execute(job) {
                         Ok(px) => {
-                            if !discard && tx_px.send(px).is_err() {
-                                break; // 编码端提前收场
+                            if !prev_discard {
+                                if let Some(px) = px {
+                                    if tx_px.send(px).is_err() {
+                                        break; // 编码端提前收场
+                                    }
+                                }
+                            }
+                            prev_discard = kind == FrameKind::Warmup;
+                            if kind == FrameKind::Last {
+                                if !prev_discard {
+                                    if let Ok(Some(px)) = target.drain() {
+                                        let _ = tx_px.send(px);
+                                    }
+                                }
+                                break;
                             }
                         }
                         Err(e) => {
@@ -271,13 +309,21 @@ impl StreamRunner {
         })
     }
 
-    /// 提交一帧（`discard` = 预热帧，执行但不产像素）。通道满则阻塞——
-    /// 背压 2 帧即 script 最多超前执行 2 帧。执行线程已死时静默返回
-    /// （错误在槽位，`recv_px`/`finish` 浮出——与收编前语义一致）。
-    pub fn submit(&self, label: u32, render: RenderFrame, discard: bool) {
+    pub fn submit(&self, label: u32, render: RenderFrame, kind: FrameKind) {
         if let Some(tx) = &self.tx_frame {
-            let _ = tx.send((label, render, discard));
+            let _ = tx.send((label, render, kind));
         }
+    }
+
+    pub fn try_submit(&self, label: u32, render: RenderFrame, kind: FrameKind) -> bool {
+        match &self.tx_frame {
+            Some(tx) => tx.try_send((label, render, kind)).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn queue_len(&self) -> usize {
+        self.tx_frame.as_ref().map(|tx| tx.len()).unwrap_or(0)
     }
 
     /// 取下一帧像素（执行线程死了则报槽位错误）。

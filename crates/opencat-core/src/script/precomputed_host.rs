@@ -99,5 +99,9 @@ impl ScriptHost for PrecomputedScriptHost {
         self.text_styles = registry.text_styles;
     }
 
+    fn wants_target_registry(&self) -> bool {
+        false
+    }
+
     fn set_initial_style_from_node(&mut self, _id: &str, _style: &crate::style::NodeStyle) {}
 }

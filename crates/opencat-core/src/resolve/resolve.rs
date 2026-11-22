@@ -62,8 +62,24 @@ struct ResolveContext<'a> {
     /// 结构不可变通道（声明树），child_overrides 不会出现。Arc 传递：布局
     /// 探针的 thread_local scope 不能存调用栈借用。
     html_build: Option<std::sync::Arc<crate::parse::document::HtmlBuildCtx>>,
+    reuse: Option<ResolveReuse<'a>>,
 }
 
+pub(crate) struct ResolveReuse<'a> {
+    pub prev_by_id: &'a HashMap<String, Vec<&'a crate::resolve::tree::ElementNode>>,
+    pub dirty: &'a mut std::collections::HashSet<String>,
+}
+
+impl ResolveReuse<'_> {
+    fn reborrow(&mut self) -> ResolveReuse<'_> {
+        ResolveReuse {
+            prev_by_id: self.prev_by_id,
+            dirty: self.dirty,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_ui_tree(
     node: &Node,
     frame_ctx: &FrameCtx,
@@ -80,9 +96,11 @@ pub fn resolve_ui_tree(
         mutations,
         script_runtime,
         None,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_ui_tree_with_script_cache(
     node: &Node,
     frame_ctx: &FrameCtx,
@@ -91,6 +109,7 @@ pub fn resolve_ui_tree_with_script_cache(
     mutations: Option<&StyleMutations>,
     script_runtime: &mut dyn ScriptHost,
     html_build: Option<std::sync::Arc<crate::parse::document::HtmlBuildCtx>>,
+    reuse: Option<ResolveReuse<'_>>,
 ) -> Result<ElementNode> {
     let mut ids = ElementIdAllocator::default();
     let inherited_style = InheritedStyle::default();
@@ -98,18 +117,23 @@ pub fn resolve_ui_tree_with_script_cache(
     if let Some(mutations) = mutations.filter(|mutations| !mutations.is_empty()) {
         mutation_stack.push(mutations.clone());
     }
-    let mut registry = ScriptTargetRegistry::default();
-    #[cfg(feature = "profile")]
-    let _collect_span = tracing::span!(
-        target: "render.scene",
-        tracing::Level::TRACE,
-        "collect_script_targets"
-    )
-    .entered();
-    collect_visual_script_targets(node, &mut registry);
-    #[cfg(feature = "profile")]
-    drop(_collect_span);
-    script_runtime.set_target_registry(registry);
+    if script_runtime.wants_target_registry()
+        && !script_runtime.ensure_target_registry(node.identity_key())
+    {
+        let mut registry = ScriptTargetRegistry::default();
+        #[cfg(feature = "profile")]
+        let _collect_span = tracing::span!(
+            target: "render.scene",
+            tracing::Level::TRACE,
+            "collect_script_targets"
+        )
+        .entered();
+        collect_visual_script_targets(node, &mut registry);
+        #[cfg(feature = "profile")]
+        drop(_collect_span);
+        script_runtime.cache_target_registry(node.identity_key(), registry.clone());
+        script_runtime.set_target_registry(registry);
+    }
     script_runtime.clear_text_sources();
     let mut cx = ResolveContext {
         frame_ctx,
@@ -121,6 +145,7 @@ pub fn resolve_ui_tree_with_script_cache(
         script_runtime,
         mutation_stack: &mut mutation_stack,
         html_build,
+        reuse,
     };
     // resolve_build includes script_run_frame (push_script_scope runs inside);
     // subtract script_run_frame for the pure tree-construction cost.
@@ -164,7 +189,7 @@ pub fn resolve_ui_tree_with_script_cache(
                     ))
                 );
             }
-            for c in &n.children {
+            for c in n.children.iter() {
                 dump_node(c, target, depth + 1);
             }
         }
@@ -181,6 +206,9 @@ fn resolve_node(node: &Node, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
         || script_display_none(node.style_ref(), cx)
     {
         return Ok(hidden_clip_placeholder(cx));
+    }
+    if let Some(reused) = try_reuse_element(node, cx) {
+        return Ok(reused);
     }
     if static_display_none(node.style_ref(), cx) {
         return Ok(hidden_clip_placeholder(cx));
@@ -282,7 +310,7 @@ fn hidden_clip_placeholder(cx: &mut ResolveContext<'_>) -> ElementNode {
             cx.inherited_style,
             script_display_unlocked(&style, cx),
         ),
-        children: Vec::new(),
+        children: Arc::new(Vec::new()),
         draw_slot: ElementDrawSlot::default(),
         fingerprints: Default::default(),
     }
@@ -357,6 +385,7 @@ fn resolve_timeline(timeline: &TimelineNode, cx: &mut ResolveContext<'_>) -> Res
             script_runtime: &mut *cx.script_runtime,
             mutation_stack: &mut *cx.mutation_stack,
             html_build: cx.html_build.clone(),
+            reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
         };
         let children = resolve_frame_state_as_children(&frame_state, &mut child_cx)?;
 
@@ -364,7 +393,7 @@ fn resolve_timeline(timeline: &TimelineNode, cx: &mut ResolveContext<'_>) -> Res
             id: cx.ids.alloc(),
             kind: ElementKind::Timeline(ElementTimeline { transition }),
             style: computed.clone(),
-            children,
+            children: Arc::new(children),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
@@ -390,6 +419,7 @@ fn resolve_with_script_frame_ctx(
         script_runtime: &mut *cx.script_runtime,
         mutation_stack: &mut *cx.mutation_stack,
         html_build: cx.html_build.clone(),
+        reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
     };
     resolve_node_optional(node, &mut child_cx)
         .map(|opt| opt.unwrap_or_else(|| empty_root_div(&mut child_cx)))
@@ -442,7 +472,7 @@ fn timeline_fill_wrapper(child: ElementNode, id: ElementId) -> ElementNode {
         id,
         kind: ElementKind::Div(ElementDiv),
         style,
-        children: vec![child],
+        children: Arc::new(vec![child]),
         draw_slot: ElementDrawSlot::default(),
         fingerprints: Default::default(),
     }
@@ -450,6 +480,50 @@ fn timeline_fill_wrapper(child: ElementNode, id: ElementId) -> ElementNode {
 
 fn resolve_node_optional(node: &Node, cx: &mut ResolveContext<'_>) -> Result<Option<ElementNode>> {
     resolve_node(node, cx).map(Some)
+}
+
+fn try_reuse_element(node: &Node, cx: &ResolveContext<'_>) -> Option<ElementNode> {
+    let reuse = cx.reuse.as_ref()?;
+    let style = node.style_ref();
+    if style.script_driver.is_some() {
+        return None;
+    }
+    match node.kind() {
+        NodeKind::Video(_) | NodeKind::Lottie(_) | NodeKind::Timeline(_) => return None,
+        _ => {}
+    }
+    if reuse.dirty.contains(style.id.as_str()) {
+        return None;
+    }
+    let list = reuse.prev_by_id.get(style.id.as_str())?;
+    if list.len() != 1 {
+        return None;
+    }
+    let prev = list[0];
+    if prev.style.id != style.id {
+        return None;
+    }
+    if !element_kind_matches(&prev.kind, node) {
+        return None;
+    }
+    let out = prev.clone();
+    Some(out)
+}
+
+fn element_kind_matches(prev: &ElementKind, node: &Node) -> bool {
+    matches!(
+        (prev, node.kind()),
+        (ElementKind::Div(_), NodeKind::Div(_))
+            | (ElementKind::Timeline(_), NodeKind::Timeline(_))
+            | (ElementKind::Text(_), NodeKind::Text(_))
+            | (ElementKind::Bitmap(_), NodeKind::Image(_))
+            | (ElementKind::Bitmap(_), NodeKind::Video(_))
+            | (ElementKind::Lottie(_), NodeKind::Lottie(_))
+            | (ElementKind::Canvas(_), NodeKind::Canvas(_))
+            | (ElementKind::SvgPath(_), NodeKind::Path(_))
+            | (ElementKind::Svg(_), NodeKind::Svg(_))
+            | (ElementKind::Div(_), NodeKind::Text(_))
+    )
 }
 
 fn empty_root_div(cx: &mut ResolveContext<'_>) -> ElementNode {
@@ -465,7 +539,7 @@ fn empty_root_div(cx: &mut ResolveContext<'_>) -> ElementNode {
             cx.inherited_style,
             script_display_unlocked(&style, cx),
         ),
-        children: Vec::new(),
+        children: Arc::new(Vec::new()),
         draw_slot: ElementDrawSlot::default(),
         fingerprints: Default::default(),
     }
@@ -528,6 +602,7 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
                     script_runtime: &mut *cx.script_runtime,
                     mutation_stack: &mut *cx.mutation_stack,
                     html_build: cx.html_build.clone(),
+                    reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
                 };
                 if let Some(child) = resolve_node_optional(child, &mut child_cx)? {
                     children.push(child);
@@ -572,7 +647,7 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
                         text_unit_overrides,
                     }),
                     style: slot_computed,
-                    children: Vec::new(),
+                    children: Arc::new(Vec::new()),
                     draw_slot: draw_slot_for(&slot_id, cx.mutation_stack),
                     fingerprints: Default::default(),
                 });
@@ -605,7 +680,7 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
             id: cx.ids.alloc(),
             kind: ElementKind::Div(ElementDiv),
             style: computed.clone(),
-            children,
+            children: Arc::new(children),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
@@ -755,6 +830,7 @@ fn rebuild_children(
             script_runtime: &mut *cx.script_runtime,
             mutation_stack: &mut *cx.mutation_stack,
             html_build: cx.html_build.clone(),
+            reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
         };
         if let Some(child) = resolve_node_optional(node, &mut child_cx)? {
             children.push(child);
@@ -804,7 +880,7 @@ fn resolve_text(text: &Text, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
                     text_unit_overrides,
                 }),
                 style: anonymous_text_item(&computed),
-                children: Vec::new(),
+                children: Arc::new(Vec::new()),
                 draw_slot: ElementDrawSlot::default(),
                 fingerprints: Default::default(),
             };
@@ -812,7 +888,7 @@ fn resolve_text(text: &Text, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
                 id: cx.ids.alloc(),
                 kind: ElementKind::Div(ElementDiv),
                 style: computed,
-                children: vec![inner],
+                children: Arc::new(vec![inner]),
                 draw_slot,
                 fingerprints: Default::default(),
             });
@@ -826,7 +902,7 @@ fn resolve_text(text: &Text, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
                 text_unit_overrides,
             }),
             style: computed,
-            children: Vec::new(),
+            children: Arc::new(Vec::new()),
             draw_slot,
             fingerprints: Default::default(),
         })
@@ -974,7 +1050,7 @@ fn resolve_canvas(canvas: &Canvas, cx: &mut ResolveContext<'_>) -> Result<Elemen
             id: cx.ids.alloc(),
             kind,
             style: computed.clone(),
-            children,
+            children: Arc::new(children),
             // Canvas commands are carried by `ElementCanvas.commands` (the
             // node's DrawScript display item). `draw_slot_for` resolves the
             // exact same mutation-stack commands a second time, and the
@@ -1015,6 +1091,7 @@ fn resolve_hidden_children(
             script_runtime: &mut *cx.script_runtime,
             mutation_stack: &mut *cx.mutation_stack,
             html_build: cx.html_build.clone(),
+            reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
         };
         if let Some(child_node) = resolve_node_optional(child, &mut child_cx)? {
             children.push(child_node);
@@ -1076,6 +1153,7 @@ fn resolve_video(video: &Video, cx: &mut ResolveContext<'_>) -> Result<ElementNo
                 script_runtime: &mut *cx.script_runtime,
                 mutation_stack: &mut *cx.mutation_stack,
                 html_build: cx.html_build.clone(),
+                reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
             };
             if let Some(child) = resolve_node_optional(child, &mut child_cx)? {
                 children.push(child);
@@ -1095,7 +1173,7 @@ fn resolve_video(video: &Video, cx: &mut ResolveContext<'_>) -> Result<ElementNo
                 )),
             }),
             style: computed.clone(),
-            children,
+            children: Arc::new(children),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
@@ -1134,7 +1212,7 @@ fn resolve_image(image: &Image, cx: &mut ResolveContext<'_>) -> Result<ElementNo
                 video_timing: None,
             }),
             style: computed.clone(),
-            children: Vec::new(),
+            children: Arc::new(Vec::new()),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
@@ -1186,7 +1264,7 @@ fn resolve_lottie(lottie: &Lottie, cx: &mut ResolveContext<'_>) -> Result<Elemen
                 timing: timing_for_script_frame_ctx(lottie.timing(), cx.script_frame_ctx),
             }),
             style: computed.clone(),
-            children: Vec::new(),
+            children: Arc::new(Vec::new()),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
@@ -1240,7 +1318,7 @@ fn resolve_path(path: &Path, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
                 intrinsic_size: None,
             }),
             style: computed.clone(),
-            children: Vec::new(),
+            children: Arc::new(Vec::new()),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
@@ -1305,7 +1383,7 @@ fn resolve_svg(svg: &Svg, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
                 intrinsic_size,
             }),
             style: computed,
-            children: Vec::new(),
+            children: Arc::new(Vec::new()),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
@@ -1990,19 +2068,22 @@ fn collect_visual_script_targets_at(
     let id = node.style_ref().id.as_str();
     let text_style = crate::style::resolve_text_style(inherited, node.style_ref());
     if !id.is_empty() {
-        registry.visual_ids.insert(id.to_string());
+        let id_s = id.to_string();
+        registry.visual_ids.insert(id_s.clone());
         if matches!(node.kind(), NodeKind::Canvas(_)) {
-            registry.canvas_ids.insert(id.to_string());
+            registry.canvas_ids.insert(id_s.clone());
         }
+        let tag = node_tag_name(node).to_string();
+        let parent_s = parent.unwrap_or("").to_string();
         let facts = crate::script::host::ScriptNodeFacts {
-            tag: node_tag_name(node),
-            parent: parent.unwrap_or("").to_string(),
+            tag: tag.clone(),
+            parent: parent_s.clone(),
             path_data: match node.kind() {
                 NodeKind::Path(path) => path.data().to_string(),
                 _ => String::new(),
             },
         };
-        registry.facts.insert(id.to_string(), facts);
+        registry.facts.insert(id_s.clone(), facts);
         // 文档序快照：脚本侧覆盖层据此组装默认子级视图（`<p>` 的文本
         // 物化为一个文本节点）。DFS 前序即文档序。
         let order = registry.declared_nodes.len();
@@ -2013,17 +2094,15 @@ fn collect_visual_script_targets_at(
         registry
             .declared_nodes
             .push(crate::script::tree::DeclaredNode {
-                id: id.to_string(),
-                parent: parent.unwrap_or("").to_string(),
+                id: id_s.clone(),
+                parent: parent_s,
                 order,
-                tag: node_tag_name(node),
+                tag,
                 text,
             });
         // 盒子查询要整形，整形要样式：声明树上的计算文本样式（声明值 +
         // 沿祖先继承）。脚本逐帧改写的祖先字号不在其中——那是 mutation 层。
-        registry
-            .text_styles
-            .insert(id.to_string(), text_style.clone());
+        registry.text_styles.insert(id_s.clone(), text_style.clone());
         if matches!(node.kind(), NodeKind::Text(_)) {
             let Some(parent) = parent else {
                 return;
@@ -2076,7 +2155,7 @@ fn collect_visual_script_targets_at(
 /// The DOM tag the host exposes for a node. SVG plugins branch on it
 /// (`tagName.toLowerCase()`), so it has to be the HTML/SVG spelling the
 /// author wrote, not the internal kind name.
-fn node_tag_name(node: &Node) -> String {
+fn node_tag_name(node: &Node) -> &str {
     match node.kind() {
         NodeKind::Div(_) => "div",
         NodeKind::Canvas(_) => "canvas",
@@ -2088,5 +2167,4 @@ fn node_tag_name(node: &Node) -> String {
         NodeKind::Video(_) => "video",
         NodeKind::Timeline(_) => "timeline",
     }
-    .to_string()
 }

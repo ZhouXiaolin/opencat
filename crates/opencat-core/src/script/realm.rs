@@ -40,6 +40,8 @@ pub struct ScriptRealm<C: JsContext> {
     installed: HashMap<u64, ()>,
     text_sources: HashMap<String, ScriptTextSource>,
     target_registry: Option<ScriptTargetRegistry>,
+    applied_targets: Option<ScriptTargetRegistry>,
+    collect_cache: Option<(u64, ScriptTargetRegistry)>,
     /// 文档 base 目录（宿主 = XML 所在目录）：`GLTFGeometry` 等相对路径的
     /// join 基准——three.js `GLTFLoader` 相对 URL 对 import.meta.url 解析
     /// （参考 js:40 `new URL(prismUrl, import.meta.url)`）的 opencat 对应物。
@@ -57,6 +59,8 @@ impl<C: JsContext> ScriptRealm<C> {
             installed: HashMap::new(),
             text_sources: HashMap::new(),
             target_registry: None,
+            applied_targets: None,
+            collect_cache: None,
             document_base: None,
             pending_gpu: None,
         })
@@ -131,6 +135,7 @@ impl<C: JsContext> ScriptRealm<C> {
         install_runtime(&self.ctx)?;
         if let Some(registry) = &self.target_registry {
             apply_target_registry(&self.ctx, registry)?;
+            self.applied_targets = Some(registry.clone());
         }
         if let Some(base) = &self.document_base {
             self.ctx.set_ctx_field("__documentBase", json!(base))?;
@@ -157,7 +162,7 @@ impl<C: JsContext> ScriptRealm<C> {
     }
 
     fn apply_frame_ctx(
-        &self,
+        &mut self,
         frame_ctx: &ScriptFrameCtx,
         current_node_id: Option<&str>,
     ) -> Result<()> {
@@ -172,13 +177,11 @@ impl<C: JsContext> ScriptRealm<C> {
         // 本帧声明树重建默认子级视图（动态节点表保持不动——插件会复用
         // 模块级草稿元素）。
         if let Some(registry) = &self.target_registry {
-            let declared = registry.declared_nodes.clone();
-            let text_styles = registry.text_styles.clone();
             self.ctx.with_store_mut(|s| {
                 if let Some(overlay) = s.tree_overlay_mut() {
-                    overlay.begin_frame(&declared);
+                    overlay.begin_frame(&registry.declared_nodes);
                 }
-                s.set_text_styles(&text_styles);
+                s.set_text_styles(&registry.text_styles);
             });
         }
         // 容器查询单位（`cqw`/`cqh`）写入折 px 的视口基准（合成帧尺寸）。
@@ -225,7 +228,14 @@ impl<C: JsContext> ScriptRealm<C> {
         )?;
 
         if let Some(registry) = &self.target_registry {
-            apply_target_registry(&self.ctx, registry)?;
+            let unchanged = self
+                .applied_targets
+                .as_ref()
+                .is_some_and(|prev| prev.targets_eq(registry));
+            if !unchanged {
+                apply_target_registry(&self.ctx, registry)?;
+                self.applied_targets = Some(registry.clone());
+            }
         }
 
         Ok(())
@@ -449,6 +459,23 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
 
     fn set_target_registry(&mut self, registry: ScriptTargetRegistry) {
         self.target_registry = Some(registry);
+    }
+
+    fn ensure_target_registry(&mut self, root_key: u64) -> bool {
+        match &self.collect_cache {
+            Some((key, registry)) if *key == root_key => {
+                if self.target_registry.as_ref().is_none_or(|prev| !prev.targets_eq(registry)) {
+                    self.target_registry = Some(registry.clone());
+                    self.applied_targets = None;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn cache_target_registry(&mut self, root_key: u64, registry: ScriptTargetRegistry) {
+        self.collect_cache = Some((root_key, registry.clone()));
     }
 
     fn take_frame_generated_images(&mut self) -> Vec<crate::ir::FrameGeneratedImage> {

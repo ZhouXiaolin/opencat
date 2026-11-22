@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use crate::ir::asset_id::AssetId;
 use crate::media::VideoFrameTiming;
 use crate::parse::transition::TransitionKind;
@@ -19,7 +20,7 @@ pub struct ElementNode {
     pub id: ElementId,
     pub kind: ElementKind,
     pub style: super::style::ComputedStyle,
-    pub children: Vec<ElementNode>,
+    pub children: Arc<Vec<ElementNode>>,
     pub draw_slot: ElementDrawSlot,
     pub fingerprints: ElementInputFingerprints,
 }

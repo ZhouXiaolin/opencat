@@ -546,7 +546,9 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
         && entry.as_ref().is_some_and(|e: &CrossEntry| {
             e.shape_sig == scope.shape_sig
                 && (e.frame == frame
-                    || (!e.varying && !clip_flip_in_span(&scope.clip_flips, e.frame, frame)))
+                    || (frame >= e.frame
+                        && !e.varying
+                        && !clip_flip_in_span(&scope.clip_flips, e.frame, frame)))
                 && html_build_same_source(&e.html_build, scope.html_build.as_ref())
         });
     let rebuilt = if !guards_ok {

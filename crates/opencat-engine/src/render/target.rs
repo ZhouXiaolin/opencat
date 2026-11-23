@@ -42,6 +42,9 @@ pub trait RenderTarget {
     fn drain(&mut self) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
+    fn set_pixel_recycle(&mut self, rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>) {
+        let _ = rx;
+    }
 }
 
 /// 工厂产物（`Box<dyn RenderTarget>`）直接当 target 用：StreamRunner 的
@@ -55,6 +58,9 @@ impl RenderTarget for Box<dyn RenderTarget> {
     fn drain(&mut self) -> Result<Option<Vec<u8>>> {
         (**self).drain()
     }
+    fn set_pixel_recycle(&mut self, rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>) {
+        (**self).set_pixel_recycle(rx)
+    }
 }
 
 /// VK 生产路的 [`RenderTarget`] 适配：会话 + 执行线程专属协作者
@@ -65,6 +71,7 @@ pub struct VkRenderTarget {
     executor: EngineDrawExecutor,
     generated_cache: GeneratedImageCache,
     media_ctx: MediaContext,
+    px_recycle: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -80,6 +87,7 @@ impl VkRenderTarget {
             executor: EngineDrawExecutor::new(),
             generated_cache: generated_image_cache_from_env(),
             media_ctx,
+            px_recycle: None,
         })
     }
 }
@@ -94,7 +102,12 @@ impl RenderTarget for VkRenderTarget {
             &mut self.media_ctx,
             job.loader,
             job.label,
+            self.px_recycle.as_ref(),
         )
+    }
+
+    fn set_pixel_recycle(&mut self, rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>) {
+        self.px_recycle = rx;
     }
 
     fn drain(&mut self) -> Result<Option<Vec<u8>>> {
@@ -247,7 +260,11 @@ impl StreamRunner {
     /// 启动执行线程。`make_target` 在线程内调用（产物留在该线程直到
     /// `finish`）；背压与通道拓扑固定——编码回调每推进一帧 script、
     /// 取一帧像素的节奏由编排层保持（submit 先于 recv_px）。
-    pub fn spawn<T, F>(make_target: F, loader: Arc<EngineLoader>) -> Result<Self>
+    pub fn spawn<T, F>(
+        make_target: F,
+        loader: Arc<EngineLoader>,
+        px_recycle: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+    ) -> Result<Self>
     where
         T: RenderTarget + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
@@ -266,6 +283,9 @@ impl StreamRunner {
                         return;
                     }
                 };
+                if let Some(rx) = px_recycle {
+                    target.set_pixel_recycle(Some(rx));
+                }
                 let mut prev_discard = true;
                 while let Ok((label, rf, kind)) = rx_frame.recv() {
                     let job = FrameJob {

@@ -48,6 +48,7 @@ struct CrossEntry {
     mutations: StyleMutations,
     element: crate::resolve::tree::ElementNode,
     parents: HashMap<String, String>,
+    html_build: Option<std::sync::Weak<crate::parse::document::HtmlBuildCtx>>,
 }
 
 /// Inputs of one scope's synchronous layout, plus the boxes of the last pass
@@ -61,6 +62,10 @@ struct ProbeScope {
     /// 要看到挂载后的结构，否则 appendChild 后量出的宿主高度缺子树。
     html_build: Option<std::sync::Arc<crate::parse::document::HtmlBuildCtx>>,
     text_styles: std::collections::HashMap<String, crate::style::ComputedTextStyle>,
+    /// 本 scope 源子树的全部元素 id（`:t`/`:anon` 槽不算）。mutation diff
+    /// 的 key 不在其中时，它对本 scope 的 resolve 是无害噪声，忽略之。
+    source_ids: std::collections::HashSet<String>,
+    clip_flips: Vec<u32>,
     cache: RefCell<Option<(u64, HashMap<String, AbsBox>)>>,
     scope_key: (String, usize),
     shape_sig: u64,
@@ -124,6 +129,129 @@ fn build_element_parents(root: &crate::resolve::tree::ElementNode) -> HashMap<St
     let mut map = HashMap::new();
     walk(root, None, &mut map);
     map
+}
+
+/// 收集源子树的元素 id（`:t`/`:anon` 合成槽不是源 id，不收）。
+fn collect_source_ids(
+    node: &Node,
+    out: &mut std::collections::HashSet<String>,
+    flips: &mut Vec<u32>,
+    fps: f64,
+    total: f64,
+) {
+    let style = node.style_ref();
+    let id = style.id.as_str();
+    if !id.is_empty() {
+        out.insert(id.to_string());
+    }
+    if let Some(start) = style.clip_start {
+        collect_clip_flips(start, style.clip_duration, fps, total, flips);
+    }
+    match node.kind() {
+        NodeKind::Div(div) => {
+            for child in div.children_ref() {
+                collect_source_ids(child, out, flips, fps, total);
+            }
+        }
+        NodeKind::Canvas(canvas) => {
+            for child in canvas.hidden_children_ref() {
+                collect_source_ids(child, out, flips, fps, total);
+            }
+        }
+        NodeKind::Video(video) => {
+            for child in video.children_ref() {
+                collect_source_ids(child, out, flips, fps, total);
+            }
+        }
+        NodeKind::Timeline(timeline) => {
+            for segment in timeline.segments() {
+                match segment {
+                    crate::parse::time::TimelineSegment::Scene { scene, .. } => {
+                        collect_source_ids(scene, out, flips, fps, total);
+                    }
+                    crate::parse::time::TimelineSegment::Transition { from, to, .. } => {
+                        collect_source_ids(from, out, flips, fps, total);
+                        collect_source_ids(to, out, flips, fps, total);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_clip_flips(
+    start: f64,
+    duration: Option<f64>,
+    fps: f64,
+    total: f64,
+    flips: &mut Vec<u32>,
+) {
+    if start > 0.0 {
+        let x = start * fps;
+        flips.push(x.floor() as u32);
+        flips.push(x.ceil() as u32);
+    }
+    let Some(duration) = duration else {
+        return;
+    };
+    let end = start + duration;
+    if end >= total - 0.5 / fps {
+        return;
+    }
+    let x = (end - 1e-9) * fps;
+    flips.push(x.floor() as u32);
+    flips.push(x.ceil() as u32);
+}
+
+fn clip_flip_in_span(flips: &[u32], entry_frame: u32, frame: u32) -> bool {
+    flips.iter().any(|&b| b > entry_frame && b <= frame)
+}
+
+/// diff key 的复用分类：可靠上溯 / 跨 scope 噪声 / 无法上溯须整树重解。
+fn key_reuse_class(
+    key: &str,
+    parents: &HashMap<String, String>,
+    root_id: &str,
+    source_ids: &std::collections::HashSet<String>,
+) -> KeyReuse {
+    let base = key
+        .strip_suffix(":t")
+        .or_else(|| key.strip_suffix(":anon"))
+        .unwrap_or(key);
+    if base.is_empty() {
+        return KeyReuse::Fallback;
+    }
+    let resolved = |id: &str| !id.is_empty() && (parents.contains_key(id) || id == root_id);
+    if resolved(key) || resolved(base) {
+        return KeyReuse::Trace;
+    }
+    // 已解出树里没有：只有源子树拥有的 id 才真正无法上溯（脏集祖先链
+    // 断掉）；不在源子树的 key 是 store 里其他 scope 的写入，对本 scope
+    // 的 resolve 不命中任何节点，忽略。
+    if source_ids.contains(key) || source_ids.contains(base) {
+        KeyReuse::Fallback
+    } else {
+        KeyReuse::ForeignNoise
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyReuse {
+    Trace,
+    ForeignNoise,
+    Fallback,
+}
+
+fn html_build_same_source(
+    stored: &Option<std::sync::Weak<crate::parse::document::HtmlBuildCtx>>,
+    current: Option<&std::sync::Arc<crate::parse::document::HtmlBuildCtx>>,
+) -> bool {
+    match (stored.as_ref().and_then(std::sync::Weak::upgrade), current) {
+        (Some(stored), Some(current)) => std::sync::Arc::ptr_eq(&stored, current),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 fn build_dirty(
@@ -307,6 +435,15 @@ pub(crate) fn with_scope<R>(
         shape_signature(node, &mut hasher);
         hasher.finish()
     };
+    let (source_ids, clip_flips) = {
+        let mut ids = std::collections::HashSet::new();
+        let mut flips = Vec::new();
+        let fps = frame_ctx.fps.max(1) as f64;
+        let total =
+            crate::time::frames_to_duration_secs(frame_ctx.frames, frame_ctx.fps) as f64;
+        collect_source_ids(node, &mut ids, &mut flips, fps, total);
+        (ids, flips)
+    };
     let scope = ProbeScope {
         node: node.clone(),
         frame_ctx,
@@ -314,6 +451,8 @@ pub(crate) fn with_scope<R>(
         assets,
         html_build,
         text_styles,
+        source_ids,
+        clip_flips,
         cache: RefCell::new(None),
         scope_key,
         shape_sig,
@@ -405,7 +544,10 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
     let entry = CROSS.with(|cross| cross.borrow_mut().remove(&scope.scope_key));
     let guards_ok = reuse_on
         && entry.as_ref().is_some_and(|e: &CrossEntry| {
-            e.shape_sig == scope.shape_sig && (e.frame == frame || !e.varying)
+            e.shape_sig == scope.shape_sig
+                && (e.frame == frame
+                    || (!e.varying && !clip_flip_in_span(&scope.clip_flips, e.frame, frame)))
+                && html_build_same_source(&e.html_build, scope.html_build.as_ref())
         });
     let rebuilt = if !guards_ok {
         let snapshot = mutations.clone();
@@ -417,23 +559,43 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
         match diff_mutations(&e.mutations, &mutations) {
             None => Some((e.element, e.mutations, e.parents)),
             Some(keys) => {
-                let keyset: std::collections::HashSet<String> =
-                    keys.iter().cloned().collect();
-                let mut dirty = build_dirty(&e.parents, keys);
-                let snapshot = mutations.clone();
-                let mut by_id: HashMap<String, Vec<&crate::resolve::tree::ElementNode>> =
-                    HashMap::new();
-                index_by_id(&e.element, &mut by_id, &keyset, &mut dirty);
-                let element = resolve_scope(
-                    scope,
-                    mutations,
-                    Some(crate::resolve::resolve::ResolveReuse {
-                        prev_by_id: &by_id,
-                        dirty: &mut dirty,
-                    }),
-                )?;
-                let parents = build_element_parents(&element);
-                Some((element, snapshot, parents))
+                let mut fallback = false;
+                for key in &keys {
+                    if key_reuse_class(
+                        key,
+                        &e.parents,
+                        e.element.style.id.as_str(),
+                        &scope.source_ids,
+                    ) == KeyReuse::Fallback
+                    {
+                        fallback = true;
+                        break;
+                    }
+                }
+                if fallback {
+                    let snapshot = mutations.clone();
+                    let element = resolve_scope(scope, mutations, None)?;
+                    let parents = build_element_parents(&element);
+                    Some((element, snapshot, parents))
+                } else {
+                    let keyset: std::collections::HashSet<String> =
+                        keys.iter().cloned().collect();
+                    let mut dirty = build_dirty(&e.parents, keys);
+                    let snapshot = mutations.clone();
+                    let mut by_id: HashMap<String, Vec<&crate::resolve::tree::ElementNode>> =
+                        HashMap::new();
+                    index_by_id(&e.element, &mut by_id, &keyset, &mut dirty);
+                    let element = resolve_scope(
+                        scope,
+                        mutations,
+                        Some(crate::resolve::resolve::ResolveReuse {
+                            prev_by_id: &by_id,
+                            dirty: &mut dirty,
+                        }),
+                    )?;
+                    let parents = build_element_parents(&element);
+                    Some((element, snapshot, parents))
+                }
             }
         }
     };
@@ -459,6 +621,7 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
                 mutations: snapshot,
                 element,
                 parents,
+                html_build: scope.html_build.as_ref().map(std::sync::Arc::downgrade),
             },
         );
     });

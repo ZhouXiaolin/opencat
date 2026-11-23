@@ -103,9 +103,11 @@ impl Hash for LayoutInputLocal<'_> {
         // ComputedLayoutStyle 的 Layout 维度字段清单由 fp_struct! 声明序派生。
         self.0.style.layout.fp_hash_dim(FpDim::Layout, state);
         // CSS 直通腿是布局消费端的第一优先输入；taffy Style 无 Hash，
-        // Debug 文本足够稳定（同一份代码产出的字段集合固定）。
+        // Debug 文本足够稳定（同一份代码产出的字段集合固定）。串可能长达
+        // 数 KB 且跨帧不变：值键备忘录（CssLayoutFp）免重算，喂 hasher 的
+        // 字节与 `String::hash` 逐字节一致。
         if let Some(css) = &self.0.style.css_layout {
-            format!("{:?}", css.0).hash(state);
+            css.hash_debug_into(state);
         }
         // 边框宽在布局与绘制两个维度都参与（历史行为）；visual 侧的
         // Paint 标注管绘制维度，这里的布局维度消费跨结构体手写。

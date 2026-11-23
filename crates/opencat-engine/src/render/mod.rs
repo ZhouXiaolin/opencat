@@ -273,8 +273,8 @@ impl VkRenderSession {
         let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
         let t0 = timing.then(std::time::Instant::now);
         let prev_px = self.compositor.take_prev_pixels()?;
-        let t_readback = t0.map(|t| t.elapsed());
         self.gl_session.make_current()?;
+        let t_prev = t0.map(|t| t.elapsed());
         let t_script: Option<std::time::Duration> = None;
         let mut frame = render.draw;
         let mut media_plan = render.media;
@@ -365,11 +365,12 @@ impl VkRenderSession {
         if let Some(t0) = t0 {
             let t_end = t0.elapsed();
             eprintln!(
-                "[timing-vk] f{label} script={:.1}ms gl-stream={:.1}ms draw={:.1}ms readback={:.1}ms total={:.1}ms",
+                "[timing-vk] f{label} script={:.1}ms gl-stream={:.1}ms draw={:.1}ms readback={:.1}ms prev-rb={:.1}ms total={:.1}ms",
                 t_script.unwrap_or_default().as_secs_f64() * 1e3,
-                (t_streams.unwrap_or_default() - t_script.unwrap_or_default()).as_secs_f64() * 1e3,
+                (t_streams.unwrap_or_default() - t_prev.unwrap_or_default()).as_secs_f64() * 1e3,
                 (t_draw.unwrap_or_default() - t_streams.unwrap_or_default()).as_secs_f64() * 1e3,
-                t_readback.unwrap_or_default().as_secs_f64() * 1e3,
+                (t_end - t_draw.unwrap_or_default()).as_secs_f64() * 1e3,
+                t_prev.unwrap_or_default().as_secs_f64() * 1e3,
                 t_end.as_secs_f64() * 1e3,
             );
         }

@@ -302,11 +302,11 @@ pub fn replay_var_deps<V: VarSource + ?Sized>(style: &mut NodeStyle, deps: &VarD
     if deps.replay.is_empty() {
         return;
     }
-    let mut taffy_style = style
+    let (mut taffy_style, fp) = style
         .css_layout
         .take()
-        .map(|layout| layout.0)
-        .unwrap_or_else(to_taffy::initial_style);
+        .map(|layout| (layout.0, layout.1))
+        .unwrap_or_else(|| (to_taffy::initial_style(), crate::style::CssLayoutFp::default()));
     if deps.resets_transforms {
         style.transforms.clear();
     }
@@ -329,7 +329,7 @@ pub fn replay_var_deps<V: VarSource + ?Sized>(style: &mut NodeStyle, deps: &VarD
     if deps.resets_backgrounds {
         to_node_style::apply_background_size_to_layers(style);
     }
-    style.css_layout = Some(crate::style::CssLayout(taffy_style));
+    style.css_layout = Some(crate::style::CssLayout(taffy_style, fp));
 }
 
 fn is_font_size(property: &Property<'static>) -> bool {
@@ -510,7 +510,7 @@ impl CssEngine {
             ctx.parent_font_px,
         );
         to_node_style::apply_background_size_to_layers(&mut style);
-        style.css_layout = Some(crate::style::CssLayout(taffy_style));
+        style.css_layout = Some(crate::style::CssLayout::sourced(taffy_style));
         // 变量继承链只在树形层叠里成立：根节点带根变量表，其余节点只带
         // 自身定义；无树上下文不留重放现场。
         if ctx.tree_root || ctx.inherited_vars.is_some() {
@@ -563,6 +563,6 @@ impl CssEngine {
             parent_font_px,
         );
         to_node_style::apply_background_size_to_layers(style);
-        style.css_layout = Some(crate::style::CssLayout(taffy_style));
+        style.css_layout = Some(crate::style::CssLayout::sourced(taffy_style));
     }
 }

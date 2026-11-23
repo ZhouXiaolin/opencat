@@ -2030,13 +2030,63 @@ fn format_css_filter_value(kind: CssFilterKind, value: f32) -> String {
 /// 指向真实堆内存（calc 表达式节点）；opencat-core 关闭了 calc feature——
 /// 无法构造出 calc 值，指针位恒为纯值编码——且 CSS 求值层保证布局腿不产生
 /// calc 残值。因此跨线程共享是安全的。
-pub struct CssLayout(pub taffy::Style);
+pub struct CssLayout(pub taffy::Style, pub CssLayoutFp);
 unsafe impl Send for CssLayout {}
 unsafe impl Sync for CssLayout {}
 
+/// 指纹 debug 串的跨帧值键备忘录。`cache` 由解析期源实例创建、resolve 期
+/// 克隆共享（Arc）；槽存「上次哈希的值 + 串」。Debug 是值的纯函数：当前值
+/// 与槽内值相等 ⇒ 串逐字节可复用，与值怎么来的（脚本补丁 / display 翻转 /
+/// 行内整理 / var 重放）无关；不等则重算并覆盖。NaN 等自反不等值只会
+/// miss，不会读到陈旧串。
+#[derive(Clone, Default)]
+pub struct CssLayoutFp {
+    cache: Option<std::sync::Arc<std::sync::Mutex<Option<(taffy::Style, String)>>>>,
+}
+
 impl Clone for CssLayout {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self(self.0.clone(), self.1.clone())
+    }
+}
+
+impl CssLayout {
+    /// 解析期构造：源实例，指纹串可跨帧缓存。
+    pub fn sourced(style: taffy::Style) -> Self {
+        Self(
+            style,
+            CssLayoutFp {
+                cache: Some(std::sync::Arc::new(std::sync::Mutex::new(None))),
+            },
+        )
+    }
+
+    /// resolve 期逐帧新建的临时样式：无源可挂，缓存只增不享。
+    pub fn ephemeral(style: taffy::Style) -> Self {
+        Self(style, CssLayoutFp::default())
+    }
+
+    /// 把指纹 debug 串喂给 hasher，等价 `format!("{:?}", self.0)` 再
+    /// `String::hash`（write(bytes) + write_u8(0xff)）；值键命中时免重算串。
+    pub fn hash_debug_into<H: std::hash::Hasher>(&self, state: &mut H) {
+        let Some(cache) = self.1.cache.as_ref() else {
+            let s = format!("{:?}", self.0);
+            state.write(s.as_bytes());
+            state.write_u8(0xff);
+            return;
+        };
+        let mut slot = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let s = match slot.as_ref() {
+            Some((value, s)) if *value == self.0 => s,
+            _ => {
+                *slot = Some((self.0.clone(), format!("{:?}", self.0)));
+                &slot.as_ref().unwrap().1
+            }
+        };
+        state.write(s.as_bytes());
+        state.write_u8(0xff);
     }
 }
 
@@ -2050,7 +2100,7 @@ impl Default for CssLayout {
     fn default() -> Self {
         // taffy 默认在 flexbox feature 下 display 是 Flex；CSS 语义要求
         // block 初始值，与 css::to_taffy::initial_style 保持一致。
-        Self(taffy::Style {
+        Self::sourced(taffy::Style {
             display: taffy::prelude::Display::Block,
             ..taffy::Style::default()
         })

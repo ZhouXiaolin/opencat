@@ -296,7 +296,7 @@ fn hidden_clip_placeholder(cx: &mut ResolveContext<'_>) -> ElementNode {
         id: "__clip_hidden".to_string(),
         // 走 CSS 直通腿：legacy 腿的 Div 默认 100%×100% 流内盒，会把后续
         // 同级流内盒整体挤出父盒（overflow 裁掉 = 视频消失）。
-        css_layout: Some(crate::style::CssLayout(taffy::prelude::Style {
+        css_layout: Some(crate::style::CssLayout::ephemeral(taffy::prelude::Style {
             display: taffy::prelude::Display::None,
             ..Default::default()
         })),

@@ -164,6 +164,24 @@ pub fn for_each_binding_name(mut f: impl FnMut(&str)) {
 pub fn binding_shim_js() -> String {
     let mut buf = String::with_capacity(16 * 1024);
     for_each_binding_name(|n| {
+        if n == "video_frame_pixels" {
+            buf.push_str(
+                "globalThis.__video_frame_pixels=function(a,b){\
+                 if(typeof globalThis.__opencatVideoFrame==='function'){\
+                 return globalThis.__opencatVideoFrame(a,b);}\
+                 return __opencatCallNative('video_frame_pixels',Array.from(arguments));};\n",
+            );
+            return;
+        }
+        if n == "image_decode_pixels" {
+            buf.push_str(
+                "globalThis.__image_decode_pixels=function(a){\
+                 if(typeof globalThis.__opencatImageDecode==='function'){\
+                 return globalThis.__opencatImageDecode(a instanceof Uint8Array?a:new Uint8Array(a));}\
+                 return __opencatCallNative('image_decode_pixels',Array.from(arguments));};\n",
+            );
+            return;
+        }
         buf.push_str("globalThis.__");
         buf.push_str(n);
         buf.push_str("=function(){return __opencatCallNative('");

@@ -737,6 +737,10 @@
       };
       globalThis.__opencatOracle = {
         renderFrame, renderFramesToMp4, drawFrame,
+        // web-step `warmup <f>` / native readback pump steps (native WebGPU
+        // probe timing: first paint lands in initialize().then — kick, pump
+        // the task queue, redraw the same frame).
+        warmupNativeAsync, settleNativeWebGpuReadback,
         getRendererOrThrow, getReusableSurface, releaseReusableSurface,
         renderEncodedDrawFrame,
         // Step-wise helpers for the web-eval debug driver: open once, then

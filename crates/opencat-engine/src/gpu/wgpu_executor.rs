@@ -91,6 +91,7 @@ mod spec {
             "rgba32sint" => TextureFormat::Rgba32Sint,
             "rgba32float" => TextureFormat::Rgba32Float,
             "stencil8" => TextureFormat::Stencil8,
+            "depth16unorm" => TextureFormat::Depth16Unorm,
             "depth24plus" => TextureFormat::Depth24Plus,
             "depth24plus-stencil8" => TextureFormat::Depth24PlusStencil8,
             "depth32float" => TextureFormat::Depth32Float,
@@ -443,9 +444,13 @@ impl WgpuStreamExecutor {
                     apply_limit_buckets: false,
                 }))
                 .map_err(|e| anyhow!("wgpu: request_adapter 失败: {e}"))?;
+            let want_features = wgpu::Features::INDIRECT_FIRST_INSTANCE;
+            if !adapter.features().contains(want_features) {
+                anyhow::bail!("wgpu: adapter lacks INDIRECT_FIRST_INSTANCE (available {:?})", adapter.features());
+            }
             let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
                 label: Some("opencat-wgpu-stream"),
-                required_features: Default::default(),
+                required_features: want_features,
                 required_limits: Default::default(),
                 experimental_features: Default::default(),
                 memory_hints: Default::default(),
@@ -1071,11 +1076,23 @@ fn execute_stream(
                 );
             }
             W::ENC_COPY_TEXTURE_TO_TEXTURE => {
-                // 流内照录（copy_segment 组合分支），帧尾镜像收集供直通。
+                // 流内照录（copy_segment 组合分支）。帧尾镜像只收「写画布」
+                // 的 copy：那是 G2 的呈现语义（offscreen→swapchain），同
+                // encoder 内回放无效，须独立 encoder 重放。three 等页面自身的
+                // 纹理拷贝（如 mipmap 生成）目的地不是画布，按原位置执行，
+                // 不得改写成 source→out（会把画布纹理拷回自身）。
                 let enc = u32(&payload, 0)?;
                 let seg = copy_segment(frame, enc)?;
                 seg.cmds.push((opcode, payload.to_vec()));
-                resolve_copies.push(payload.to_vec());
+                let v: Value = json_at(u32(&payload, 4)? as usize, bytes, ranges)?;
+                let dst = v
+                    .get("destination")
+                    .and_then(|d| d.get("texture"))
+                    .and_then(|t| t.get("h"))
+                    .and_then(Value::as_u64);
+                if dst.is_some() && Some(dst.unwrap() as u32) == frame.out_handle {
+                    resolve_copies.push(payload.to_vec());
+                }
             }
             W::ENC_COPY_BUFFER_TO_BUFFER
             | W::ENC_COPY_TEXTURE_TO_BUFFER
@@ -2063,8 +2080,8 @@ impl WgpuResources {
                                     })
                                 };
                                 Some(BlendState {
-                                    color: comp(t.get("color").unwrap_or(&Value::Null))?,
-                                    alpha: comp(t.get("alpha").unwrap_or(&Value::Null))?,
+                                    color: comp(b.get("color").unwrap_or(&Value::Null))?,
+                                    alpha: comp(b.get("alpha").unwrap_or(&Value::Null))?,
                                 })
                             }
                             _ => None,

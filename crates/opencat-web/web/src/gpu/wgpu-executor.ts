@@ -281,6 +281,10 @@ function vertexLocationsReferenced(code: string, entry: string | undefined): num
 // Executor
 // ---------------------------------------------------------------------------
 
+// Capture before the wasm author realm installs its recording navigator.gpu.
+// Replay must use the browser device, never the author-facing recorder.
+const browserGpu = navigator.gpu;
+
 export class WgpuStreamExecutor {
   private device: GPUDevice | null = null;
   private queue: GPUQueue | null = null;
@@ -295,11 +299,17 @@ export class WgpuStreamExecutor {
   /// webgpu streams.
   async ensureDevice(): Promise<boolean> {
     if (this.device) return true;
-    if (navigator.gpu === undefined) return false;
-    const adapter = await navigator.gpu.requestAdapter();
+    if (browserGpu === undefined) return false;
+    const adapter = await browserGpu.requestAdapter();
     if (!adapter) return false;
     this.device = await adapter.requestDevice();
+    this.device.addEventListener('uncapturederror', (event) => {
+      console.error('[wgpu-validation]', event.error.message);
+    });
     this.queue = this.device.queue;
+    if ((globalThis as { __ocOracleLog?: boolean }).__ocOracleLog) {
+      console.log('[wgpu-device]', JSON.stringify(adapter.info));
+    }
     return true;
   }
 
@@ -353,8 +363,12 @@ export class WgpuStreamExecutor {
     };
 
     let i = 0;
+    let opCount = 0, configureCount = 0, drawCount = 0;
     while (i < ops.length) {
       const opcode = ops[i];
+      opCount += 1;
+      if (opcode === WGPU.CANVAS_CONFIGURE) configureCount += 1;
+      if (opcode === WGPU.PASS_DRAW || opcode === WGPU.PASS_DRAW_INDEXED) drawCount += 1;
       i += 1;
       let payload: Uint8Array;
       if (opcode === WGPU.QUEUE_SUBMIT) {
@@ -817,6 +831,10 @@ export class WgpuStreamExecutor {
         default:
           throw new Error(`wgpu stream: opcode ${opcode} not implemented`);
       }
+    }
+
+    if ((globalThis as { __ocOracleLog?: boolean }).__ocOracleLog) {
+      console.log('[wgpu-ops]', JSON.stringify({ target: stream.targetId, opCount, configureCount, drawCount }));
     }
 
     // Tail flush: encoders the stream never submitted still go through

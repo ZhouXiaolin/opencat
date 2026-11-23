@@ -608,11 +608,14 @@ fn prefetch_frame_media(
         let Some(path) = loader.handle(&aid).and_then(|h| h.local_path()) else {
             continue;
         };
+        let target = plan.image_draw_sizes.get(image_ref).copied();
+        let matrix = plan.video_color_matrices.get(asset_id).copied();
         media_ctx.prefetch_video(
             path,
             *time_micros as f64 / 1_000_000.0,
-            plan.image_draw_sizes.get(image_ref).copied(),
-            plan.video_color_matrices.get(asset_id).copied(),
+            target,
+            matrix,
         );
+        media_ctx.prefetch_video_micros(path, *time_micros, target, matrix);
     }
 }

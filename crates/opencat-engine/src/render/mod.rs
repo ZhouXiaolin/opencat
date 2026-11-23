@@ -440,6 +440,7 @@ pub fn render_from_source_with_base(
     let mut pipeline = crate::pipeline::open_engine_pipeline(input, base_dir)?;
     let info = pipeline.info().clone();
     let frame_count = duration_secs_to_frames(info.duration, info.fps);
+    let prefetch_pool = crate::media::prefetch::VideoPrefetchPool::from_env();
 
     // 音轨只有整片 MP4 要：分段由拼接方统一编码，PNG 不带音频。
     let audio_track = match &config.format {
@@ -449,7 +450,7 @@ pub fn render_from_source_with_base(
 
     match &config.format {
         OutputFormat::Png(frames) => {
-            let mut target = make_render_target(info.width, info.height, info.fps)?;
+            let mut target = make_render_target(info.width, info.height, info.fps, prefetch_pool.clone())?;
             let all: Vec<u32>;
             let frames = match frames {
                 Some(list) => list.as_slice(),
@@ -508,11 +509,15 @@ pub fn render_from_source_with_base(
 
             if !crate::gpu::requested() {
                 // CPU 后端：无 GPU 执行线程可拆，串行 script→execute 同步走。
-                let mut target = CpuRenderTarget::new(aligned_info.0, aligned_info.1, info.fps)?;
+                let mut target =
+                    CpuRenderTarget::new(aligned_info.0, aligned_info.1, info.fps, prefetch_pool.clone())?;
                 // 段首预热一帧再丢弃：进程内第一帧的脚本相位（TLA 模块的
                 // hf-seek 等）与连续渲染不同，预热后段内各帧与整片同相位。
                 if range.start > 0 {
                     let warm = pipeline.render_frame(range.start - 1)?;
+                    if let Some(pool) = &prefetch_pool {
+                        pool.hint_render_frame(&warm, pipeline.loader());
+                    }
                     target.execute(FrameJob {
                         render: warm,
                         loader: pipeline.loader(),
@@ -545,6 +550,9 @@ pub fn render_from_source_with_base(
                                 t.elapsed().as_secs_f64() * 1e3
                             );
                         }
+                        if let Some(pool) = &prefetch_pool {
+                            pool.hint_render_frame(&render, pipeline.loader());
+                        }
                         target.execute(FrameJob {
                             render,
                             loader: pipeline.loader(),
@@ -552,6 +560,9 @@ pub fn render_from_source_with_base(
                         })
                     },
                 )?;
+                if let Some(pool) = &prefetch_pool {
+                    pool.log_stats();
+                }
                 return Ok(());
             }
 
@@ -567,9 +578,13 @@ pub fn render_from_source_with_base(
             // Vulkan 或 CPU；硬件与 SwiftShader 不改变 backend。
             let (rb_tx, rb_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
             let runner = StreamRunner::spawn(
-                move || make_render_target(aligned_info.0, aligned_info.1, info.fps),
+                {
+                    let pool = prefetch_pool.clone();
+                    move || make_render_target(aligned_info.0, aligned_info.1, info.fps, pool)
+                },
                 pipeline.loader_arc().clone(),
                 Some(rb_rx),
+                prefetch_pool.clone(),
             )?;
 
             // 段首预热一帧再丢弃：进程内第一帧的脚本相位（TLA 模块的
@@ -686,6 +701,9 @@ pub fn render_from_source_with_base(
             if let Some(e) = script_error {
                 return Err(e);
             }
+            if let Some(pool) = &prefetch_pool {
+                pool.log_stats();
+            }
             stream_result?;
             encode_result?;
         }
@@ -720,7 +738,7 @@ pub fn render_single_frame_from_source_with_base(
         );
     }
 
-    let mut target = make_render_target(info.width, info.height, info.fps)?;
+    let mut target = make_render_target(info.width, info.height, info.fps, None)?;
     let render = pipeline.render_frame(frame_index)?;
     let exec_result = target.execute(FrameJob {
         render,

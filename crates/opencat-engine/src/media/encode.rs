@@ -68,6 +68,7 @@ fn encode_worker(
     frame_count: u32,
     audio_track: Option<AudioTrack>,
     frames: Receiver<Vec<u8>>,
+    px_recycle: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
     mut on_video_frame_encoded: impl FnMut(u32, u32),
 ) -> Result<()> {
     let audio_context = match &audio_track {
@@ -98,6 +99,11 @@ fn encode_worker(
 
         let mut rgba_frame = Video::new(Pixel::RGBA, width, height);
         write_rgba_to_frame_ptr(&rgba, &mut rgba_frame, width as usize, height as usize);
+        if let Some(tx) = &px_recycle {
+            if rgba.len() == width as usize * height as usize * 4 {
+                let _ = tx.try_send(rgba);
+            }
+        }
 
         let mut yuv_frame = Video::new(Pixel::YUV420P, width, height);
         scaler.run(&rgba_frame, &mut yuv_frame)?;
@@ -142,6 +148,7 @@ pub fn encode_rgba_frames(
     frame_count: u32,
     config: &Mp4Config,
     audio_track: Option<&AudioTrack>,
+    px_recycle: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
     on_video_frame_encoded: impl FnMut(u32, u32) + Send + 'static,
     mut frame_provider: impl FnMut(u32) -> Result<Option<Vec<u8>>>,
 ) -> Result<()> {
@@ -227,6 +234,7 @@ pub fn encode_rgba_frames(
                 frame_count,
                 audio_track_owned,
                 frame_rx,
+                px_recycle,
                 on_video_frame_encoded,
             )
         })?;

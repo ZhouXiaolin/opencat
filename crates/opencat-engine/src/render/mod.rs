@@ -269,10 +269,11 @@ impl VkRenderSession {
         media_ctx: &mut MediaContext,
         loader: &crate::resource::loader::EngineLoader,
         label: u32,
+        px_recycle: Option<&std::sync::mpsc::Receiver<Vec<u8>>>,
     ) -> Result<Option<Vec<u8>>> {
         let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
         let t0 = timing.then(std::time::Instant::now);
-        let prev_px = self.compositor.take_prev_pixels()?;
+        let prev_px = self.compositor.take_prev_pixels(px_recycle)?;
         self.gl_session.make_current()?;
         let t_prev = t0.map(|t| t.elapsed());
         let t_script: Option<std::time::Duration> = None;
@@ -528,6 +529,7 @@ pub fn render_from_source_with_base(
                     seg_frames,
                     mp4_config,
                     audio_track.as_ref(),
+                    None,
                     |_, _| {},
                     |encode_index| {
                         if encode_index >= seg_frames {
@@ -563,9 +565,11 @@ pub fn render_from_source_with_base(
             // 执行线程经 StreamRunner 自建 target（会话/缓存/media_ctx 归
             // 它所有），主线程零 GPU 状态。Png、MP4 与单帧统一经工厂选择
             // Vulkan 或 CPU；硬件与 SwiftShader 不改变 backend。
+            let (rb_tx, rb_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
             let runner = StreamRunner::spawn(
                 move || make_render_target(aligned_info.0, aligned_info.1, info.fps),
                 pipeline.loader_arc().clone(),
+                Some(rb_rx),
             )?;
 
             // 段首预热一帧再丢弃：进程内第一帧的脚本相位（TLA 模块的
@@ -610,6 +614,7 @@ pub fn render_from_source_with_base(
             // 而 encode_rgba_frames 还未启动——死锁。
             let mut script_next = range.start + 1;
             let mut script_error: Option<anyhow::Error> = None;
+            let mut produce_ref: Option<std::time::Instant> = None;
             let range_end = range.end;
             let encode_result = encode_rgba_frames(
                 output_path,
@@ -619,16 +624,19 @@ pub fn render_from_source_with_base(
                 range.end - range.start,
                 mp4_config,
                 audio_track.as_ref(),
+                Some(rb_tx),
                 |_, _| {},
-                |_encode_index| {
+                |encode_index| {
                     if let Some(e) = script_error.as_ref() {
                         anyhow::bail!("script 阶段: {e:#}");
                     }
+                    let produce_from = produce_ref.take().unwrap_or_else(std::time::Instant::now);
+                    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                    let mut script_ms = 0.0f64;
                     loop {
                         if script_next >= range_end || runner.queue_len() >= 2 {
                             break;
                         }
-                        let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
                         let ts = timing.then(std::time::Instant::now);
                         let kind = if script_next + 1 == range_end {
                             FrameKind::Last
@@ -638,11 +646,9 @@ pub fn render_from_source_with_base(
                         match pipeline.render_frame(script_next) {
                             Ok(rf) => {
                                 if let Some(t) = ts {
-                                    eprintln!(
-                                        "[timing-script] f{} script={:.1}ms",
-                                        script_next,
-                                        t.elapsed().as_secs_f64() * 1e3
-                                    );
+                                    let ms = t.elapsed().as_secs_f64() * 1e3;
+                                    script_ms += ms;
+                                    eprintln!("[timing-script] f{} script={:.1}ms", script_next, ms);
                                 }
                                 // gpu 线程已死时 submit 静默：错误在槽位，
                                 // 下面的 recv 会立刻失败
@@ -660,6 +666,16 @@ pub fn render_from_source_with_base(
                     }
                     runner.check_error()?;
                     let px = runner.recv_px()?;
+                    let produce_end = std::time::Instant::now();
+                    if timing {
+                        eprintln!(
+                            "[timing-produce] f{} produce={:.1}ms script={:.1}ms",
+                            range.start + encode_index,
+                            (produce_end - produce_from).as_secs_f64() * 1e3,
+                            script_ms
+                        );
+                    }
+                    produce_ref = Some(produce_end);
                     Ok(Some(px))
                 },
             );

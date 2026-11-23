@@ -85,9 +85,27 @@ impl GpuCompositor {
         (canvas, &mut self.skia)
     }
 
-    pub(crate) fn take_prev_pixels(&mut self) -> Result<Vec<u8>> {
+    pub(crate) fn take_prev_pixels(
+        &mut self,
+        recycle: Option<&std::sync::mpsc::Receiver<Vec<u8>>>,
+    ) -> Result<Vec<u8>> {
         match self.pending.as_mut() {
-            Some(s) => Self::read_pixels(s, self.width, self.height),
+            Some(s) => {
+                let expected = self.width as usize * self.height as usize * 4;
+                let mut out = recycle
+                    .and_then(|rx| {
+                        let mut found = None;
+                        while let Ok(v) = rx.try_recv() {
+                            if found.is_none() && v.len() == expected {
+                                found = Some(v);
+                            }
+                        }
+                        found
+                    })
+                    .unwrap_or_else(|| vec![0u8; expected]);
+                Self::read_pixels_into(s, &mut out, self.width, self.height)?;
+                Ok(out)
+            }
             None => Ok(Vec::new()),
         }
     }
@@ -115,16 +133,8 @@ impl GpuCompositor {
     }
 
     fn read_pixels(surface: &mut Surface, width: u32, height: u32) -> Result<Vec<u8>> {
-        let info = ImageInfo::new(
-            (width as i32, height as i32),
-            ColorType::RGBA8888,
-            AlphaType::Premul,
-            None,
-        );
         let mut out = vec![0u8; width as usize * height as usize * 4];
-        if !surface.read_pixels(&info, &mut out, width as usize * 4, (0, 0)) {
-            return Err(anyhow!("GPU surface read_pixels 失败"));
-        }
+        Self::read_pixels_into(surface, &mut out, width, height)?;
         if std::env::var_os("OC_TRACE_COMPOSITOR").is_some() {
             let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, -1i32, -1i32);
             for y in 0..height as i32 {
@@ -146,6 +156,24 @@ impl GpuCompositor {
             );
         }
         Ok(out)
+    }
+
+    fn read_pixels_into(
+        surface: &mut Surface,
+        out: &mut [u8],
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
+        let info = ImageInfo::new(
+            (width as i32, height as i32),
+            ColorType::RGBA8888,
+            AlphaType::Premul,
+            None,
+        );
+        if !surface.read_pixels(&info, out, width as usize * 4, (0, 0)) {
+            return Err(anyhow!("GPU surface read_pixels 失败"));
+        }
+        Ok(())
     }
 }
 

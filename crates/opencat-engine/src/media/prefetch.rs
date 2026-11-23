@@ -15,7 +15,7 @@ use crate::media::video::{MediaContext, quantize_target_size};
 use crate::media::video_cache::quantize_pts;
 use crate::resource::loader::EngineLoader;
 
-const DEFAULT_CACHE_FRAMES: usize = 32;
+const DEFAULT_CACHE_FRAMES: usize = 64;
 const DEFAULT_WAIT_MS: u64 = 5000;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -238,9 +238,9 @@ impl VideoPrefetchPool {
         let decoded = self.decode_hint(ctx, hint);
         let mut inner = self.inner.lock().unwrap();
         inner.queued.remove(&raw);
-        if let Some((key, entry, weight)) = decoded {
+        if let Some((key, entry)) = decoded {
             inner.pending.remove(&key);
-            inner.entries.insert_with_weight(key, entry, weight);
+            inner.entries.insert(key, entry);
         }
         self.ready.notify_all();
     }
@@ -249,7 +249,7 @@ impl VideoPrefetchPool {
         &self,
         ctx: &mut MediaContext,
         hint: &Hint,
-    ) -> Option<(PrefetchKey, Entry, usize)> {
+    ) -> Option<(PrefetchKey, Entry)> {
         let time_secs = hint.time_micros as f64 / 1_000_000.0;
         let info = ctx.video_info(&hint.path).ok()?;
         let bucket = quantize_target_size(hint.target, &info);
@@ -276,12 +276,11 @@ impl VideoPrefetchPool {
         match result {
             Ok((bitmap, _)) => {
                 self.worker_decodes.fetch_add(1, Ordering::Relaxed);
-                let weight = bitmap.data.len();
-                Some((key, Entry::Ready(bitmap.data), weight))
+                Some((key, Entry::Ready(bitmap.data)))
             }
             Err(_) => {
                 self.worker_failures.fetch_add(1, Ordering::Relaxed);
-                Some((key, Entry::Failed, 1))
+                Some((key, Entry::Failed))
             }
         }
     }
@@ -323,10 +322,7 @@ impl VideoPrefetchPool {
     pub fn store(&self, key: PrefetchKey, data: Arc<Vec<u8>>) {
         let mut inner = self.inner.lock().unwrap();
         inner.pending.remove(&key);
-        let weight = data.len();
-        inner
-            .entries
-            .insert_with_weight(key, Entry::Ready(data), weight);
+        inner.entries.insert(key, Entry::Ready(data));
         self.ready.notify_all();
     }
 

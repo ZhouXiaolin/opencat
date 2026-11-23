@@ -334,7 +334,7 @@ impl VideoDecoder {
             let pts = self.frame_pts_secs(&first);
             // Target at/before the first frame clamps to it; otherwise this is
             // the starting point and the loop below advances to the floor.
-            self.update_current_frame(&first, pts, target_size)?;
+            self.set_current_source(first, pts);
             self.last_target_secs = target_secs;
         }
 
@@ -359,6 +359,13 @@ impl VideoDecoder {
                     }
                     None => {
                         self.eof = true;
+                        if let Some(source) = self.current_source.clone() {
+                            self.update_scaled_frame(
+                                &source,
+                                self.current_pts_secs,
+                                target_size,
+                            )?;
+                        }
                         return Ok(());
                     }
                 }
@@ -370,7 +377,7 @@ impl VideoDecoder {
                 let pts = self.ahead_pts_secs;
                 self.ahead_source = None;
                 self.ahead_pts_secs = -1.0;
-                self.update_current_frame(&frame, pts, target_size)?;
+                self.set_current_source(frame, pts);
                 self.last_target_secs = target_secs;
                 continue;
             }
@@ -451,14 +458,9 @@ impl VideoDecoder {
         None
     }
 
-    fn update_current_frame(
-        &mut self,
-        frame: &ffmpeg::frame::Video,
-        pts_secs: f64,
-        target_size: Option<(u32, u32)>,
-    ) -> Result<()> {
-        self.current_source = Some(frame.clone());
-        self.update_scaled_frame(frame, pts_secs, target_size)
+    fn set_current_source(&mut self, frame: ffmpeg::frame::Video, pts_secs: f64) {
+        self.current_pts_secs = pts_secs;
+        self.current_source = Some(frame);
     }
 
     fn update_scaled_frame(
@@ -484,13 +486,11 @@ impl VideoDecoder {
         scaler.run(frame, &mut rgba)?;
         self.current_pts_secs = pts_secs;
         self.current_size = Some((out_w, out_h));
-        let mut packed = pack_rgba(&rgba, out_w, out_h);
         // 参考渲染链（Chrome + hyperframes 帧提取）的素材每一帧都经过
         // BT.601 full-range yuv420p 的往返（SDR_JPEG_AS_BT601_FULL_RANGE_FILTER
         // + JPEG 编解码）。高频内容（颗粒噪声）的差异由 4:2:0 色度量化主导，
         // JPEG q2 的有损小一个量级，这里只复刻色彩往返。
-        hf_extract_roundtrip(&mut packed, out_w, out_h);
-        let packed = Arc::new(packed);
+        let packed = Arc::new(hf_roundtrip_frame(&rgba, out_w, out_h));
         // OC_DUMP_VIDEO=<dir>: dump every scaled frame so the decode output can
         // be compared against ffmpeg's own decode of the same file.
         if let Ok(dir) = std::env::var("OC_DUMP_VIDEO") {
@@ -1017,6 +1017,309 @@ fn pack_rgba(frame: &ffmpeg::frame::Video, width: u32, height: u32) -> Vec<u8> {
         packed.extend_from_slice(&frame.data(0)[start..start + row_bytes]);
     }
     packed
+}
+
+fn hf_env_flag(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| value == "1")
+}
+
+fn hf_roundtrip_frame(frame: &ffmpeg::frame::Video, width: u32, height: u32) -> Vec<u8> {
+    if hf_env_flag("OC_SKIP_VIDEO_ROUNDTRIP") {
+        return pack_rgba(frame, width, height);
+    }
+    if hf_env_flag("OC_VIDEO_ROUNDTRIP_SCALAR") {
+        let mut packed = pack_rgba(frame, width, height);
+        hf_extract_roundtrip(&mut packed, width, height);
+        return packed;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let mut out = vec![0u8; w * h * 4];
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe {
+                hf_simd::hf_extract_roundtrip_packed_avx2(
+                    frame.data(0),
+                    frame.stride(0),
+                    w,
+                    h,
+                    &mut out,
+                );
+            }
+            return out;
+        }
+    }
+    hf_simd::hf_extract_roundtrip_packed(frame.data(0), frame.stride(0), w, h, &mut out);
+    out
+}
+
+mod hf_simd {
+    use std::simd::num::{SimdFloat, SimdUint};
+    use std::simd::{Simd, StdFloat, simd_swizzle};
+
+    type F = Simd<f32, 8>;
+    type U = Simd<u32, 8>;
+
+    #[inline(always)]
+    fn rc(x: f32) -> u8 {
+        x.round().clamp(0.0, 255.0) as u8
+    }
+
+    #[inline(always)]
+    fn y_scalar(r: u8, g: u8, b: u8) -> u8 {
+        let (r, g, b) = (r as f32, g as f32, b as f32);
+        rc(0.299 * r + 0.587 * g + 0.114 * b)
+    }
+
+    #[inline]
+    fn scalar_block(
+        src: &[u8],
+        stride: usize,
+        w: usize,
+        h: usize,
+        x0: usize,
+        y0: usize,
+        out: &mut [u8],
+    ) {
+        let mut sum_cb = 0.0f32;
+        let mut sum_cr = 0.0f32;
+        let mut n = 0.0f32;
+        let mut ys = [0u8; 4];
+        for dy in 0..2usize {
+            let yy = y0 + dy;
+            if yy >= h {
+                break;
+            }
+            for dx in 0..2usize {
+                let xx = x0 + dx;
+                if xx >= w {
+                    continue;
+                }
+                let i = yy * stride + xx * 4;
+                let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
+                ys[dy * 2 + dx] = y_scalar(r, g, b);
+                let (rf, gf, bf) = (r as f32, g as f32, b as f32);
+                sum_cb += -0.168736 * rf - 0.331264 * gf + 0.5 * bf;
+                sum_cr += 0.5 * rf - 0.418688 * gf - 0.081312 * bf;
+                n += 1.0;
+            }
+        }
+        let u = rc((sum_cb / n) + 128.0);
+        let v = rc((sum_cr / n) + 128.0);
+        let cb = u as f32 - 128.0;
+        let cr = v as f32 - 128.0;
+        for dy in 0..2usize {
+            let yy = y0 + dy;
+            if yy >= h {
+                break;
+            }
+            for dx in 0..2usize {
+                let xx = x0 + dx;
+                if xx >= w {
+                    continue;
+                }
+                let i = yy * stride + xx * 4;
+                let oi = (yy * w + xx) * 4;
+                let yv = ys[dy * 2 + dx] as f32;
+                out[oi] = rc(yv + 1.402 * cr);
+                out[oi + 1] = rc(yv - 0.344136 * cb - 0.714136 * cr);
+                out[oi + 2] = rc(yv + 1.772 * cb);
+                out[oi + 3] = src[i + 3];
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn rounds(x: F) -> U {
+        let c = x.simd_max(Simd::splat(0.0)).simd_min(Simd::splat(255.0));
+        unsafe { c.round().to_int_unchecked::<u32>() }
+    }
+
+    #[inline(always)]
+    fn y_of(r: F, g: F, b: F) -> U {
+        let t = Simd::splat(0.299) * r + Simd::splat(0.587) * g;
+        rounds(t + Simd::splat(0.114) * b)
+    }
+
+    #[inline(always)]
+    fn cb_term(r: F, g: F, b: F) -> F {
+        let t1 = Simd::splat(-0.168736) * r;
+        let s = t1 - Simd::splat(0.331264) * g;
+        s + Simd::splat(0.5) * b
+    }
+
+    #[inline(always)]
+    fn cr_term(r: F, g: F, b: F) -> F {
+        let t1 = Simd::splat(0.5) * r;
+        let s = t1 - Simd::splat(0.418688) * g;
+        s - Simd::splat(0.081312) * b
+    }
+
+    #[inline(always)]
+    fn recon(y: U, u: U, v: U) -> (U, U, U) {
+        let yv = y.cast::<f32>();
+        let cb = u.cast::<f32>() - Simd::splat(128.0);
+        let cr = v.cast::<f32>() - Simd::splat(128.0);
+        (
+            rounds(yv + Simd::splat(1.402) * cr),
+            rounds((yv - Simd::splat(0.344136) * cb) - Simd::splat(0.714136) * cr),
+            rounds(yv + Simd::splat(1.772) * cb),
+        )
+    }
+
+    macro_rules! ch {
+        ($b:expr, $o:expr) => {
+            simd_swizzle!(
+                $b,
+                $b,
+                [$o, $o + 8, $o + 16, $o + 24, $o + 32, $o + 40, $o + 48, $o + 56]
+            )
+        };
+    }
+
+    #[inline(always)]
+    fn pack_pairs(a: Simd<u8, 8>, b: Simd<u8, 8>) -> Simd<u8, 16> {
+        simd_swizzle!(a, b, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15])
+    }
+
+    #[inline(always)]
+    fn pack_quads(a: Simd<u8, 16>, b: Simd<u8, 16>) -> Simd<u8, 32> {
+        simd_swizzle!(
+            a,
+            b,
+            [
+                0, 1, 16, 17, 2, 3, 18, 19, 4, 5, 20, 21, 6, 7, 22, 23, 8, 9, 24, 25, 10, 11, 26, 27, 12, 13, 28, 29,
+                14, 15, 30, 31
+            ]
+        )
+    }
+
+    #[inline(always)]
+    fn pack_rows(a: Simd<u8, 32>, b: Simd<u8, 32>) -> Simd<u8, 64> {
+        simd_swizzle!(
+            a,
+            b,
+            [
+                0, 1, 2, 3, 32, 33, 34, 35, 4, 5, 6, 7, 36, 37, 38, 39, 8, 9, 10, 11, 40, 41, 42, 43, 12, 13, 14, 15,
+                44, 45, 46, 47, 16, 17, 18, 19, 48, 49, 50, 51, 20, 21, 22, 23, 52, 53, 54, 55, 24, 25, 26, 27, 56, 57,
+                58, 59, 28, 29, 30, 31, 60, 61, 62, 63
+            ]
+        )
+    }
+
+    #[inline(always)]
+    fn blocks8(src: &[u8], stride: usize, w: usize, x0: usize, y0: usize, out: &mut [u8]) {
+        let bytes0: Simd<u8, 64> = Simd::from_slice(&src[y0 * stride + x0 * 4..][..64]);
+        let bytes1: Simd<u8, 64> = Simd::from_slice(&src[(y0 + 1) * stride + x0 * 4..][..64]);
+
+        let f = |v: Simd<u8, 8>| v.cast::<u32>().cast::<f32>();
+        let n8 = |v: U| v.cast::<u8>();
+
+        let r00 = f(ch!(bytes0, 0));
+        let g00 = f(ch!(bytes0, 1));
+        let b00 = f(ch!(bytes0, 2));
+        let r01 = f(ch!(bytes0, 4));
+        let g01 = f(ch!(bytes0, 5));
+        let b01 = f(ch!(bytes0, 6));
+        let r10 = f(ch!(bytes1, 0));
+        let g10 = f(ch!(bytes1, 1));
+        let b10 = f(ch!(bytes1, 2));
+        let r11 = f(ch!(bytes1, 4));
+        let g11 = f(ch!(bytes1, 5));
+        let b11 = f(ch!(bytes1, 6));
+
+        let y00 = y_of(r00, g00, b00);
+        let y01 = y_of(r01, g01, b01);
+        let y10 = y_of(r10, g10, b10);
+        let y11 = y_of(r11, g11, b11);
+
+        let zero = Simd::splat(0.0);
+        let mut scb = zero + cb_term(r00, g00, b00);
+        scb = scb + cb_term(r01, g01, b01);
+        scb = scb + cb_term(r10, g10, b10);
+        scb = scb + cb_term(r11, g11, b11);
+        let mut scr = zero + cr_term(r00, g00, b00);
+        scr = scr + cr_term(r01, g01, b01);
+        scr = scr + cr_term(r10, g10, b10);
+        scr = scr + cr_term(r11, g11, b11);
+        let u = rounds(scb * Simd::splat(0.25) + Simd::splat(128.0));
+        let v = rounds(scr * Simd::splat(0.25) + Simd::splat(128.0));
+
+        let (r0e, g0e, b0e) = recon(y00, u, v);
+        let (r0o, g0o, b0o) = recon(y01, u, v);
+        let (r1e, g1e, b1e) = recon(y10, u, v);
+        let (r1o, g1o, b1o) = recon(y11, u, v);
+
+        let ev0 = pack_quads(
+            pack_pairs(n8(r0e), n8(g0e)),
+            pack_pairs(n8(b0e), ch!(bytes0, 3)),
+        );
+        let od0 = pack_quads(
+            pack_pairs(n8(r0o), n8(g0o)),
+            pack_pairs(n8(b0o), ch!(bytes0, 7)),
+        );
+        let ev1 = pack_quads(
+            pack_pairs(n8(r1e), n8(g1e)),
+            pack_pairs(n8(b1e), ch!(bytes1, 3)),
+        );
+        let od1 = pack_quads(
+            pack_pairs(n8(r1o), n8(g1o)),
+            pack_pairs(n8(b1o), ch!(bytes1, 7)),
+        );
+
+        let row0 = pack_rows(ev0, od0);
+        let row1 = pack_rows(ev1, od1);
+        let ob0 = y0 * w * 4 + x0 * 4;
+        let ob1 = (y0 + 1) * w * 4 + x0 * 4;
+        out[ob0..ob0 + 64].copy_from_slice(&row0.to_array());
+        out[ob1..ob1 + 64].copy_from_slice(&row1.to_array());
+    }
+
+    #[inline(always)]
+    fn roundtrip_inner(src: &[u8], stride: usize, w: usize, h: usize, out: &mut [u8]) {
+        for y0 in (0..h).step_by(2) {
+            if y0 + 1 < h {
+                let full_groups = w / 16;
+                for g in 0..full_groups {
+                    blocks8(src, stride, w, g * 16, y0, out);
+                }
+                let mut x0 = full_groups * 16;
+                while x0 < w {
+                    scalar_block(src, stride, w, h, x0, y0, out);
+                    x0 += 2;
+                }
+            } else {
+                let mut x0 = 0;
+                while x0 < w {
+                    scalar_block(src, stride, w, h, x0, y0, out);
+                    x0 += 2;
+                }
+            }
+        }
+    }
+
+    pub fn hf_extract_roundtrip_packed(
+        src: &[u8],
+        stride: usize,
+        w: usize,
+        h: usize,
+        out: &mut [u8],
+    ) {
+        roundtrip_inner(src, stride, w, h, out);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn hf_extract_roundtrip_packed_avx2(
+        src: &[u8],
+        stride: usize,
+        w: usize,
+        h: usize,
+        out: &mut [u8],
+    ) {
+        roundtrip_inner(src, stride, w, h, out);
+    }
 }
 
 /// Whether a source pixel format has an alpha plane. Formats without one

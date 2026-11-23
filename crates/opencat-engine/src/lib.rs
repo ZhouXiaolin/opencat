@@ -4,6 +4,8 @@
 //! Public surface is host-owned: open/render/inspect/execute against an
 //! explicit lifecycle pipeline. Core internals are not re-exported for tests.
 
+#![feature(portable_simd)]
+
 pub mod fonts;
 // GPU 执行与呈现模块。Linux/Windows 离线 GPU 渲染固定使用 Vulkan：WebGL2
 // 经 ANGLE，WebGPU 经 wgpu。macOS 离线 GPU 渲染留待后续 Metal 平台批次；桌面

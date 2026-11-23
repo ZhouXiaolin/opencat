@@ -216,7 +216,8 @@ pub fn encode_rgba_frames(
     // most FRAME_QUEUE_DEPTH rendered frames queue up while the encoder works
     // through earlier ones — encode overlaps render instead of serializing
     // behind it.
-    let (frame_tx, frame_rx) = sync_channel::<Vec<u8>>(FRAME_QUEUE_DEPTH);
+    let (frame_tx, frame_rx) =
+        sync_channel::<Vec<u8>>(crate::render::target::feed_depth("OC_FEED_ENCODE_Q", FRAME_QUEUE_DEPTH));
 
     let encode_thread = std::thread::Builder::new()
         .name("opencat-encode".to_string())

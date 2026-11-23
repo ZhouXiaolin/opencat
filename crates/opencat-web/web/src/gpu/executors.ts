@@ -24,6 +24,12 @@ let wgpuInitError: string | null = null;
 /// prunes unconsumed ones from the previous frame to bound the maps).
 export async function executeGpuStreamsForFrame(irBytes: Uint8Array): Promise<string[]> {
   const gpu = decodeGpuSection(splitSections(irBytes));
+  if ((globalThis as { __ocOracleLog?: boolean }).__ocOracleLog) {
+    console.log('[gpu-streams]', JSON.stringify({
+      irBytes: irBytes.byteLength,
+      streams: gpu?.streams.map((s) => ({ target: s.targetId, backend: s.backend, opBytes: s.ops.ops.byteLength })) ?? [],
+    }));
+  }
   if (!gpu || gpu.streams.length === 0) return [];
   const injected: string[] = [];
   for (const stream of gpu.streams) {

@@ -368,6 +368,13 @@
     if (typeof globalThis.HTMLVideoElement === 'undefined') {
         globalThis.HTMLVideoElement = function HTMLVideoElement() {};
     }
+    // three.js `Source.getSize` probes `data instanceof VideoFrame` without a
+    // typeof guard (HTMLVideoElement and ImageBitmap get one, VideoFrame does
+    // not) — a missing constructor is a ReferenceError, not a false. Same
+    // type-face stub contract as above: instanceof returns false, no behavior.
+    if (typeof globalThis.VideoFrame === 'undefined') {
+        globalThis.VideoFrame = function VideoFrame() {};
+    }
 
     // ── wasm platform shim ─────────────────────────────────────────
     // The engine boots V8 with a 0-worker platform
@@ -457,13 +464,62 @@
         if (ctx && typeof ctx.__ocEnsureOpen === 'function') ctx.__ocEnsureOpen();
     }
 
+    // ── pre-configure device commands (pending buffer) ─────────────
+    // WebGPU's device outlives any canvas: Dawn accepts device commands
+    // before the first getContext('webgpu')/configure. three.js r168+
+    // WebGPUBackend evaluates `context` lazily, so its first render target
+    // textures are created BEFORE configure — the recording face must park
+    // those commands and flush them to the canvas stream head, in order,
+    // when that device's canvas configures. Not three-specific: any page
+    // that drives the device before configure records identically.
+    var pendingDevice = null;
+
     function emit(targetId, opcode, payload) {
+        if (targetId === null) {
+            payload[0] = opcode;
+            pendingDevice.__ocPending.push(Array.prototype.slice.call(payload));
+            return;
+        }
         ensureOpenFor(targetId);
         payload[0] = opcode;
         __gl_stream_emit(targetId, Array.prototype.slice.call(payload));
     }
 
     function intern(targetId, bytes) {
+        if (targetId === null) {
+            if (!(bytes instanceof Uint8Array)) {
+                throw new Error('intern: non-U8 ' + (bytes && bytes.constructor ? bytes.constructor.name : typeof bytes));
+            }
+            // Park the bytes with content dedup, mirroring the core stream's
+            // content-addressed intern (store.rs intern_bytes): identical
+            // blobs share one parked slot and one pseudo range id. Dedup is
+            // EXACT byte equality: the sampled key below only buckets
+            // candidates, and every bucket hit is verified byte-for-byte —
+            // a sampled-key collision (same length, same ends, different
+            // middle) parks as its own slot, never silently aliasing a
+            // previous blob's range id. The flush then interns them, in
+            // order, into the stream's EMPTY pool — the core's
+            // first-occurrence index equals the parked pseudo id. Any drift
+            // (non-empty target pool) fails the flush assertion instead of
+            // silently mis-wiring a command payload.
+            var key = pendingInternKey(bytes);
+            var bucket = pendingDevice.__ocPendingInternIndex[key];
+            if (bucket !== undefined) {
+                for (var i = 0; i < bucket.length; i++) {
+                    if (bytesEqual(pendingDevice.__ocPendingInterns[bucket[i]], bytes)) {
+                        return bucket[i];
+                    }
+                }
+            }
+            var id = pendingDevice.__ocPendingInterns.length;
+            pendingDevice.__ocPendingInterns.push(Array.prototype.slice.call(bytes));
+            if (bucket === undefined) {
+                bucket = [];
+                pendingDevice.__ocPendingInternIndex[key] = bucket;
+            }
+            bucket.push(id);
+            return id;
+        }
         ensureOpenFor(targetId);
         if (typeof __opencatGLIntern === 'function') {
             if (!(bytes instanceof Uint8Array)) {
@@ -472,6 +528,38 @@
             return __opencatGLIntern(targetId, bytes);
         }
         return __gl_stream_intern(targetId, Array.prototype.slice.call(bytes));
+    }
+
+    // Bucket key for parked intern blobs: length plus both ends. It is NOT an
+    // identity — a bucket hit is only a candidate; intern() verifies exact
+    // byte equality before returning a parked id (see bytesEqual). Two
+    // distinct blobs with the same sampled key (e.g. two 256-byte zero
+    // buffers differing at byte 128) must park as separate slots: aliasing
+    // them would mis-wire the second command's range id to the first blob's
+    // data, silently, before any flush could notice.
+    function pendingInternKey(bytes) {
+        var len = bytes.length;
+        var head = len < 48 ? len : 48;
+        var parts = [len];
+        for (var i = 0; i < head; i++) parts.push(bytes[i]);
+        var tailStart = len > 96 ? len - 48 : head;
+        for (var j = tailStart; j < len; j++) parts.push(bytes[j]);
+        return parts.join(',');
+    }
+
+    function bytesEqual(a, b) {
+        if (a.length !== b.length) return false;
+        for (var i = 0; i < a.length; i++) {
+            if (a[i] !== b[i]) return false;
+        }
+        return true;
+    }
+
+    // WebGPU 的 GPUOrigin2D/GPUOrigin3D/GPUExtent3D 允许 dict 或定长序列
+    // 两种形态；统一成 dict（序列缺省字段按 spec 缺省值补）。
+    function dictOrSeq(v) {
+        if (Array.isArray(v)) return { x: v[0], y: v[1], z: v[2] };
+        return v;
     }
 
     function utf8(str) {
@@ -668,7 +756,18 @@
         if (registeredCount === 1) {
             for (var k in registeredCanvasCtx) return k;
         }
-        throw new Error('webgpu recording: no canvas for device command (no configure yet)');
+        // No canvas at all yet (three.js creates render-target textures before
+        // getContext/configure): route the command into this device's pending
+        // buffer. `null` target = park; `configure` flushes in call order.
+        // A drained pending buffer (fresh device in a replayed frame) is
+        // replaceable — only a device still holding parked state conflicts.
+        if (pendingDevice !== null && pendingDevice !== device) {
+            if (pendingDevice.__ocPending.length || pendingDevice.__ocPendingInterns.length) {
+                throw new Error('webgpu recording: device commands with no canvas while another device is pending — one pending device at a time');
+            }
+        }
+        pendingDevice = device;
+        return null;
     }
 
     function makeIndexFormat(v) {
@@ -711,11 +810,57 @@
 
         device.__ocTargets = [];
         device.__ocMapped = mapped;
+        // Pre-configure device commands (see emit/intern pending routing):
+        // `__ocPending` holds encoded [opcode][payload] commands, in call
+        // order; `__ocPendingInterns` holds interned byte blobs whose pseudo
+        // range ids are their array indices. `configure` flushes both to the
+        // canvas stream head before CANVAS_CONFIGURE, so the recorded stream
+        // matches the page's Dawn call sequence one-to-one.
+        device.__ocPending = [];
+        device.__ocPendingInterns = [];
+        device.__ocPendingInternIndex = Object.create(null);
+        device.__ocFlushPending = function (canvasId) {
+            if (pendingDevice === device) pendingDevice = null;
+            if (!device.__ocPending.length && !device.__ocPendingInterns.length) return;
+            // The target stream's intern pool must be empty here: pending only
+            // parks while NO canvas is registered (registeredCount === 0), so
+            // the flush target's stream cannot carry prior interns. Interning
+            // into that empty pool, in park order, with parked blobs already
+            // deduped by EXACT byte equality, makes the core's
+            // first-occurrence index equal each parked pseudo id. A mismatch
+            // means that invariant broke (non-empty target pool) — fail loud
+            // instead of mis-wiring command payloads.
+            for (var i = 0; i < device.__ocPendingInterns.length; i++) {
+                var real = intern(canvasId, new Uint8Array(device.__ocPendingInterns[i]));
+                if (real !== i) {
+                    throw new Error('webgpu recording: pending intern id drift (real ' + real + ' != parked ' + i + ') — target stream pool not empty or dedup diverged');
+                }
+            }
+            device.__ocPendingInterns = [];
+            device.__ocPendingInternIndex = Object.create(null);
+            for (var j = 0; j < device.__ocPending.length; j++) {
+                var cmd = device.__ocPending[j];
+                emit(canvasId, cmd[0], new Uint8Array(cmd));
+            }
+            device.__ocPending = [];
+        };
 
         // spec surface g-device-api reads
         device.limits = DEFAULT_LIMITS;
         device.features = makeSet([]);
         device.lost = new Promise(function () {}); // never resolves (no loss in recording)
+        device.__ocListeners = {};
+        device.addEventListener = function (type, listener) {
+            var list = this.__ocListeners[type] || (this.__ocListeners[type] = []);
+            if (list.indexOf(listener) < 0) list.push(listener);
+        };
+        device.removeEventListener = function (type, listener) {
+            var list = this.__ocListeners[type];
+            if (list) {
+                var i = list.indexOf(listener);
+                if (i >= 0) list.splice(i, 1);
+            }
+        };
         device.onuncapturederror = null;
         device.ongpucontextlost = null;
         device.ongpucontextrestored = null;
@@ -764,8 +909,127 @@
                 var sizeRange = internDesc(tid, size);
                 emit(tid, W.QUEUE_WRITE_TEXTURE, new Encoder(16).u32(destRange).u32(dataRange).u32(sizeRange).u32(layoutRange).done(W.QUEUE_WRITE_TEXTURE));
             },
-            copyExternalImageToTexture: function () {
-                throw new Error('webgpu recording: queue.copyExternalImageToTexture unsupported — ImageBitmap sources have no pixels in the recording realm');
+            copyExternalImageToTexture: function (source, destination, copySize) {
+                var tid = target();
+                var who = 'queue.copyExternalImageToTexture';
+                if (!source) throw new Error(who + ': source required');
+                if (!destination || !destination.texture) throw new Error(who + ': destination.texture required');
+                // 只实现录制面可精确表示的语义；其余显式报错，不静默降质。
+                if (destination.colorSpace !== undefined && destination.colorSpace !== 'srgb') {
+                    throw new Error(who + ': unsupported destination colorSpace ' + destination.colorSpace);
+                }
+                if (destination.aspect !== undefined && destination.aspect !== 'all') {
+                    throw new Error(who + ': unsupported destination aspect ' + destination.aspect);
+                }
+                var fmt = destination.texture.format;
+                if (fmt === undefined || fmt === null) {
+                    throw new Error(who + ': destination texture has no recorded format');
+                }
+                fmt = String(fmt);
+                var swapRB = fmt === 'bgra8unorm' || fmt === 'bgra8unorm-srgb';
+                if (!swapRB && fmt !== 'rgba8unorm' && fmt !== 'rgba8unorm-srgb') {
+                    throw new Error(who + ': unsupported destination format ' + fmt);
+                }
+
+                // GPUImageCopyExternalImage：{source: <image>, origin, flipY}。
+                var image = source.source;
+                if (!image) throw new Error(who + ': source.source required');
+                // 源像素，按形状判定（视频 face / 解码位图 face / 2D
+                // surface），与 webgl_api.js texImage2D 的同款桥，无 ID 或
+                // 路径特判。VideoTexture 跨帧供帧按当前 seek 时刻走
+                // __ocVideoEnsureFrame（webgl 的惰性解码先例）。
+                if (image.__ocVideoFace === true && typeof image.__ocVideoEnsureFrame === 'function') {
+                    image.__ocVideoEnsureFrame(typeof __ocSeekT !== 'undefined' ? __ocSeekT : 0);
+                }
+                var src = null, sw = 0, sh = 0;
+                var px = image.__ocPixels;
+                if (px && px.rgba) {
+                    sw = px.width;
+                    sh = px.height;
+                    src = px.rgba;
+                } else if (image.__opencatSurface === true || typeof image.getContext === 'function') {
+                    var s2d = image.__opencatSurface === true ? image : image.getContext('2d');
+                    var cw0 = image.width || (s2d && s2d.width);
+                    var ch0 = image.height || (s2d && s2d.height);
+                    if (!s2d || typeof s2d.getImageData !== 'function' || !cw0 || !ch0) {
+                        throw new Error(who + ': canvas source has no readable 2D pixels');
+                    }
+                    var full = s2d.getImageData(0, 0, cw0, ch0);
+                    sw = full.width;
+                    sh = full.height;
+                    src = new Uint8Array(full.data.buffer, full.data.byteOffset, full.data.byteLength);
+                } else {
+                    throw new Error(who + ': unsupported source (no pixels in the recording realm)');
+                }
+
+                // GPUOrigin2D/GPUExtent3D 都允许 dict 或 [x,y(,z)] 序列形态。
+                var srcOrigin = dictOrSeq(source.origin);
+                var dstOrigin = dictOrSeq(destination.origin);
+                var extent = copySize;
+                if (Array.isArray(extent)) extent = { width: extent[0], height: extent[1], depthOrArrayLayers: extent[2] };
+                var ox = (srcOrigin && srcOrigin.x) | 0;
+                var oy = (srcOrigin && srcOrigin.y) | 0;
+                var cw = extent && extent.width !== undefined ? extent.width | 0 : sw - ox;
+                var ch = extent && extent.height !== undefined ? extent.height | 0 : sh - oy;
+                var layers = extent && extent.depthOrArrayLayers !== undefined ? extent.depthOrArrayLayers | 0 : 1;
+                if (cw <= 0 || ch <= 0) throw new Error(who + ': bad copySize ' + cw + 'x' + ch);
+                if (layers !== 1) {
+                    throw new Error(who + ': external image sources are 2D — depthOrArrayLayers must be 1, got ' + layers);
+                }
+                if (ox < 0 || oy < 0 || ox + cw > sw || oy + ch > sh) {
+                    throw new Error(who + ': source rect [' + ox + ',' + oy + ' ' + cw + 'x' + ch + '] outside ' + sw + 'x' + sh);
+                }
+                var flipY = source.flipY === true;
+                var premul = destination.premultipliedAlpha === true;
+
+                // 源行序 → 目标行序（flipY：目标第 j 行取源第 ch-1-j 行，
+                // origin 保持源坐标）；RGBA→BGRA 按 swizzle；unpremultiplied
+                // → premultiplied 按需。全图直传且无变换时零拷贝引用源。
+                var bytes;
+                if (ox === 0 && oy === 0 && cw === sw && ch === sh && !flipY && !premul && !swapRB) {
+                    bytes = src;
+                } else {
+                    bytes = new Uint8Array(cw * ch * 4);
+                    for (var row = 0; row < ch; row++) {
+                        var sy = oy + (flipY ? ch - 1 - row : row);
+                        var rowBase = (sy * sw + ox) * 4;
+                        var dstBase = row * cw * 4;
+                        for (var x = 0; x < cw; x++) {
+                            var si = rowBase + x * 4;
+                            var di = dstBase + x * 4;
+                            var r = src[si], g = src[si + 1], b = src[si + 2], a = src[si + 3];
+                            if (premul && a !== 255) {
+                                r = Math.round((r * a) / 255);
+                                g = Math.round((g * a) / 255);
+                                b = Math.round((b * a) / 255);
+                            }
+                            if (swapRB) {
+                                bytes[di] = b;
+                                bytes[di + 1] = g;
+                                bytes[di + 2] = r;
+                            } else {
+                                bytes[di] = r;
+                                bytes[di + 1] = g;
+                                bytes[di + 2] = b;
+                            }
+                            bytes[di + 3] = a;
+                        }
+                    }
+                }
+
+                var dataRange = intern(tid, bytes);
+                var destRange = internDesc(tid, {
+                    texture: destination.texture,
+                    mipLevel: destination.mipLevel | 0,
+                    origin: {
+                        x: (dstOrigin && dstOrigin.x) | 0,
+                        y: (dstOrigin && dstOrigin.y) | 0,
+                        z: (dstOrigin && (dstOrigin.z !== undefined ? dstOrigin.z : 0)) | 0,
+                    },
+                });
+                var layoutRange = internDesc(tid, { bytesPerRow: cw * 4, rowsPerImage: ch });
+                var sizeRange = internDesc(tid, { width: cw, height: ch, depthOrArrayLayers: 1 });
+                emit(tid, W.QUEUE_WRITE_TEXTURE, new Encoder(16).u32(destRange).u32(dataRange).u32(sizeRange).u32(layoutRange).done(W.QUEUE_WRITE_TEXTURE));
             },
             submit: function (commandBuffers) {
                 var tid = target();
@@ -836,9 +1100,11 @@
             var id = alloc('texture');
             emit(tid, W.TEXTURE_CREATE, new Encoder(8).u32(id).u32(internDesc(tid, descriptor)).done(W.TEXTURE_CREATE));
             var stub = makeStub(GPUTexture, 'texture', id);
-            stub.width = descriptor.size ? descriptor.size.width : descriptor.width;
-            stub.height = descriptor.size ? descriptor.size.height : descriptor.height;
-            stub.depthOrArrayLayers = descriptor.size ? (descriptor.size.depthOrArrayLayers || 1) : 1;
+            // GPUExtent3D both forms: [w, h, d] array or {width, height, depthOrArrayLayers}
+            var esz = descriptor.size;
+            stub.width = Array.isArray(esz) ? esz[0] : (esz ? esz.width : descriptor.width);
+            stub.height = Array.isArray(esz) ? esz[1] : (esz ? esz.height : descriptor.height);
+            stub.depthOrArrayLayers = Array.isArray(esz) ? (esz[2] || 1) : (esz ? (esz.depthOrArrayLayers || 1) : 1);
             stub.mipLevelCount = descriptor.mipLevelCount || 1;
             stub.sampleCount = descriptor.sampleCount || 1;
             stub.dimension = descriptor.dimension || '2d';
@@ -956,6 +1222,10 @@
             return makeStub(GPUBindGroup, 'bindGroup', id);
         };
 
+        device.createRenderBundleEncoder = function (descriptor) {
+            return makeRenderBundleEncoder(descriptor);
+        };
+
         device.createCommandEncoder = function (descriptor) {
             void descriptor;
             var id = alloc('commandEncoder');
@@ -1046,6 +1316,78 @@
             return pass;
         }
 
+        // 渲染 bundle 录制面：命令先缓冲成 {op, build(pid)}，executeBundles 时
+        // 在目标 pass 上按序发出（详见 render pass 的 executeBundles）。
+        function makeRenderBundleEncoder(desc) {
+            void desc; // colorFormats/depthStencilFormat/sampleCount 只用于 Dawn 校验
+            var cmds = [];
+            var enc = makeStub(GPURenderBundleEncoder, 'renderBundleEncoder', alloc('renderBundleEncoder'));
+            var push = function (op, build) { cmds.push({ op: op, build: build }); };
+            enc.setPipeline = function (pipeline) {
+                var h = stubId(pipeline, 'setPipeline');
+                push(W.PASS_SET_PIPELINE, function (pid) { return new Encoder(8).u32(pid).u32(h).done(W.PASS_SET_PIPELINE); });
+            };
+            enc.setBindGroup = function (index, bindGroup, dynamicOffsets) {
+                if (dynamicOffsets && dynamicOffsets.length) {
+                    throw new Error('webgpu recording: dynamicOffsets unsupported');
+                }
+                var h = stubId(bindGroup, 'setBindGroup');
+                push(W.PASS_SET_BIND_GROUP, function (pid) { return new Encoder(12).u32(pid).u32(index | 0).u32(h).done(W.PASS_SET_BIND_GROUP); });
+            };
+            enc.setVertexBuffer = function (slot, buffer, offset) {
+                var h = stubId(buffer, 'setVertexBuffer');
+                push(W.PASS_SET_VERTEX_BUFFER, function (pid) { return new Encoder(20).u32(pid).u32(slot | 0).u32(h).u64(offset || 0).done(W.PASS_SET_VERTEX_BUFFER); });
+            };
+            enc.setIndexBuffer = function (buffer, indexFormat, offset) {
+                var h = stubId(buffer, 'setIndexBuffer');
+                var f = makeIndexFormat(indexFormat);
+                push(W.PASS_SET_INDEX_BUFFER, function (pid) { return new Encoder(17).u32(pid).u32(h).u8(f).u64(offset || 0).done(W.PASS_SET_INDEX_BUFFER); });
+            };
+            enc.setViewport = function (x, y, w, h, minDepth, maxDepth) {
+                push(W.PASS_SET_VIEWPORT, function (pid) { return new Encoder(28).u32(pid)
+                    .f32(x).f32(y).f32(w).f32(h).f32(minDepth).f32(maxDepth).done(W.PASS_SET_VIEWPORT); });
+            };
+            enc.setScissorRect = function (x, y, w, h) {
+                push(W.PASS_SET_SCISSOR_RECT, function (pid) { return new Encoder(20).u32(pid).u32(x | 0).u32(y | 0).u32(w | 0).u32(h | 0).done(W.PASS_SET_SCISSOR_RECT); });
+            };
+            enc.setBlendConstant = function (color) {
+                var c = Array.isArray(color) ? color : [color.r, color.g, color.b, color.a];
+                push(W.PASS_SET_BLEND_CONSTANT, function (pid) { return new Encoder(20).u32(pid)
+                    .f32(Number(c[0]) || 0).f32(Number(c[1]) || 0).f32(Number(c[2]) || 0).f32(Number(c[3]) || 0).done(W.PASS_SET_BLEND_CONSTANT); });
+            };
+            enc.setStencilReference = function (reference) {
+                push(W.PASS_SET_STENCIL_REFERENCE, function (pid) { return new Encoder(8).u32(pid).u32(reference >>> 0).done(W.PASS_SET_STENCIL_REFERENCE); });
+            };
+            enc.draw = function (vertexCount, instanceCount, firstVertex, firstInstance) {
+                push(W.PASS_DRAW, function (pid) { return new Encoder(20).u32(pid)
+                    .u32(vertexCount | 0).u32(instanceCount === undefined ? 1 : instanceCount | 0)
+                    .u32(firstVertex || 0).u32(firstInstance || 0).done(W.PASS_DRAW); });
+            };
+            enc.drawIndexed = function (indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
+                push(W.PASS_DRAW_INDEXED, function (pid) { return new Encoder(24).u32(pid)
+                    .u32(indexCount | 0).u32(instanceCount === undefined ? 1 : instanceCount | 0)
+                    .u32(firstIndex || 0).i32(baseVertex || 0).u32(firstInstance || 0).done(W.PASS_DRAW_INDEXED); });
+            };
+            enc.drawIndirect = function (indirectBuffer, indirectOffset) {
+                var h = stubId(indirectBuffer, 'drawIndirect');
+                push(W.PASS_DRAW_INDIRECT, function (pid) { return new Encoder(16).u32(pid).u32(h).u64(indirectOffset || 0).done(W.PASS_DRAW_INDIRECT); });
+            };
+            enc.drawIndexedIndirect = function (indirectBuffer, indirectOffset) {
+                var h = stubId(indirectBuffer, 'drawIndexedIndirect');
+                push(W.PASS_DRAW_INDEXED_INDIRECT, function (pid) { return new Encoder(16).u32(pid).u32(h).u64(indirectOffset || 0).done(W.PASS_DRAW_INDEXED_INDIRECT); });
+            };
+            enc.pushDebugGroup = function () {};
+            enc.popDebugGroup = function () {};
+            enc.insertDebugMarker = function () {};
+            enc.finish = function (descriptor) {
+                void descriptor;
+                var bundle = makeStub(GPURenderBundle, 'renderBundle', alloc('renderBundle'));
+                bundle.__ocCmds = cmds.slice();
+                return bundle;
+            };
+            return enc;
+        }
+
         function makeRenderPassEncoder(pid) {
             var pass = makeStub(GPURenderPassEncoder, 'renderPass', pid);
             var t = function () { return target(); };
@@ -1101,8 +1443,19 @@
             pass.end = function () {
                 emit(t(), W.PASS_END, new Encoder(4).u32(pid).done(W.PASS_END));
             };
-            pass.executeBundles = function () {
-                throw new Error('webgpu recording: executeBundles unsupported');
+            // Render bundle：录制期把命令缓冲在 bundle 里，executeBundles 时按
+            // 当前 pass 句柄顺序内联发出。WebGPU 里 bundle 只是预录的 draw 状态
+            // 序列（不跨 pass、无副作用），内联到执行点语义等价；这样 IR 不需要
+            // 新 opcode，engine 与 web 两条执行路径同时生效。three 的 mipmap
+            // 生成器（PMREM 输出纹理）就走这条路径。
+            pass.executeBundles = function (bundles) {
+                for (var i = 0; i < bundles.length; i++) {
+                    var cmds = bundles[i] && bundles[i].__ocCmds;
+                    if (!cmds) throw new Error('executeBundles: not a recorded render bundle');
+                    for (var j = 0; j < cmds.length; j++) {
+                        emit(t(), cmds[j].op, cmds[j].build(pid));
+                    }
+                }
             };
             pass.setVertexBuffer_done = null;
             pass.beginOcclusionQuery = function () {
@@ -1140,15 +1493,36 @@
         // emit/intern 层的 ensureOpenFor 用（configure 前的 fallback 资源
         // 创建命令也要求流已开，见 ensureOpenFor 注释）。
         self.__ocEnsureOpen = ensureOpen;
+        // Live resize (getContext re-entry with a new drawingBuffer size):
+        // the frame stream re-opens per getCurrentTexture via ensureOpen with
+        // these values, so an update lands on the next frame's stream header.
+        self.__ocResize = function (w, h) {
+            if (w > 0 && h > 0 && (w !== width || h !== height)) {
+                width = w;
+                height = h;
+                if (swapTexture) {
+                    swapTexture.width = width;
+                    swapTexture.height = height;
+                }
+            }
+        };
 
         self.canvas = { id: canvasId };
+        // configure 记录的 swapchain 格式（getCurrentTexture 建 swapTexture
+        // 时挂上；copyExternalImageToTexture 等格式敏感入口读取）。
+        var configuredFormat = null;
         self.configure = function (config) {
             if (!config || !config.device) throw new Error('canvas configure: device required');
             device = config.device;
             var fmt = String(config.format || 'bgra8unorm');
+            configuredFormat = fmt;
             var alphaMode = ALPHA_MODE[config.alphaMode || 'opaque'];
             if (alphaMode === undefined) throw new Error('canvas configure: bad alphaMode ' + config.alphaMode);
             if (device.__ocTargets.indexOf(canvasId) < 0) device.__ocTargets.push(canvasId);
+            // Flush device commands recorded before any canvas existed, in
+            // call order, ahead of CANVAS_CONFIGURE (three.js WebGPURenderer
+            // creates its first render-target textures before configure).
+            if (typeof device.__ocFlushPending === 'function') device.__ocFlushPending(canvasId);
             ensureOpen();
             var range = internString(canvasId, fmt);
             emit(canvasId, W.CANVAS_CONFIGURE, new Encoder(9).u32(range).u8(alphaMode).u32(config.usage >>> 0).done(W.CANVAS_CONFIGURE));
@@ -1160,11 +1534,12 @@
         self.getCurrentTexture = function () {
             if (!configured) throw new Error('getCurrentTexture: canvas not configured');
             ensureOpen();
-            if (!swapTexture) {
-                var tid = __gl_alloc_handle();
-                swapTexture = makeStub(GPUTexture, 'texture', tid);
-                swapTexture.width = width;
-                swapTexture.height = height;
+                if (!swapTexture) {
+                    var tid = __gl_alloc_handle();
+                    swapTexture = makeStub(GPUTexture, 'texture', tid);
+                    swapTexture.width = width;
+                    swapTexture.height = height;
+                    swapTexture.format = configuredFormat;
                 swapTexture.__ocSwapchain = true;
                 swapTexture.createView = function (viewDescriptor) {
                     if (!swapView) {
@@ -1196,7 +1571,7 @@
         if (typeof navigator === 'undefined') return;
         if (navigator.gpu) return; // existing surface wins (never in this realm)
         var adapter = makeStub(GPUAdapter, 'adapter', 0);
-        adapter.features = makeSet([]);
+        adapter.features = makeSet(['indirect-first-instance']);
         adapter.limits = DEFAULT_LIMITS;
         adapter.info = { vendor: 'opencat', architecture: 'recording', device: 'recording', description: 'OpenCat WebGPU recorder' };
         adapter.isFallbackAdapter = false;
@@ -1204,8 +1579,15 @@
             return Promise.resolve(adapter.info);
         };
         adapter.requestDevice = function (descriptor) {
-            void descriptor; // requiredFeatures/limits recorded against spec defaults — corpus needs none
-            return Promise.resolve(makeRecordingDevice());
+            var req = descriptor && descriptor.requiredFeatures ? descriptor.requiredFeatures : [];
+            for (var i = 0; i < req.length; i++) {
+                if (!adapter.features.has(req[i])) {
+                    return Promise.reject(new Error('webgpu recording: requiredFeature not supported by adapter: ' + req[i]));
+                }
+            }
+            var device = makeRecordingDevice();
+            device.features = makeSet(req);
+            return Promise.resolve(device);
         };
 
         var gpu = {
@@ -1232,7 +1614,18 @@
     function getGPUCanvasContext(nodeId, sizeW, sizeH, originX, originY) {
         var key = String(nodeId);
         var existing = registeredCanvasCtx[key];
-        if (existing) return existing;
+        if (existing) {
+            // Live resize: HTML canvas.width/height writes reset the surface,
+            // and pages may probe getContext('webgpu') before sizing it (three
+            // renders first, sizes via renderer.setSize at any point). The
+            // frame stream re-opens per getCurrentTexture with the newest
+            // size; the executor rebuilds its output texture from the stream
+            // header each frame, so the update takes effect next frame.
+            if (typeof existing.__ocResize === 'function') {
+                existing.__ocResize(Number(sizeW) > 0 ? Math.floor(Number(sizeW)) : 0, Number(sizeH) > 0 ? Math.floor(Number(sizeH)) : 0);
+            }
+            return existing;
+        }
         // drawingBuffer 尺寸 = canvas 的 width/height 内容属性（HTML 语义，
         // 与布局盒无关）；取不到再落布局盒，最后 1×1 兜底。
         var width = Number(sizeW) > 0 ? Math.floor(Number(sizeW)) : 0;

@@ -1002,6 +1002,41 @@
                 this.videoWidth = frame.width;
                 this.videoHeight = frame.height;
             };
+            // VideoTexture 的逐帧「有新帧」信号：three 只认
+            // requestVideoFrameCallback（`'requestVideoFrameCallback' in video`），
+            // 浏览器由视频管线回调；录制面没有真实解码时钟，按渲染帧节拍
+            // （rAF 队列）回调一次，语义等价于「本帧有一帧可用」。
+            var vfcSeq = 0;
+            var vfcActive = null;
+            el.requestVideoFrameCallback = function (cb) {
+                vfcSeq += 1;
+                var id = vfcSeq;
+                if (typeof globalThis.requestAnimationFrame !== 'function') return id;
+                var tick = function () {
+                    if (!vfcActive || vfcActive.id !== id) return;
+                    var t = Number(globalThis.__ocSeekT) || 0;
+                    cb(id, {
+                        mediaTime: t,
+                        presentationTime: t * 1e6,
+                        expectedDisplayTime: t * 1e6,
+                        width: el.videoWidth || 0,
+                        height: el.videoHeight || 0,
+                        presentedFrames: 1,
+                        processingDuration: 0,
+                    });
+                    if (vfcActive && vfcActive.id === id) globalThis.requestAnimationFrame(tick);
+                };
+                vfcActive = { id: id };
+                globalThis.requestAnimationFrame(tick);
+                return id;
+            };
+            el.cancelVideoFrameCallback = function () { vfcActive = null; };
+            // loadedmetadata 语义：videoWidth/videoHeight 在页面脚本拿到元素前
+            // 就已可用。必须提前取一帧——WebGPU 纹理按 videoWidth/videoHeight
+            // 建（three 的 copyExternalImageToTexture 的 copySize 取纹理尺寸），
+            // 若此时还是 0，纹理建成 1x1 后再也不会重建，视频面永远采样到
+            // 那一个像素。
+            el.__ocVideoEnsureFrame(0);
         }
     }
 
@@ -1890,6 +1925,25 @@
             );
             return self.__glCtx;
         }
+        // WebGPU：同一条 ctx.getContext 链（webgpu_api.js 覆盖的分支）。
+        // three 的 WebGPURenderer（r168+）经此处拿到命令流上下文——与
+        // webgl2 分支同构：元素身份、尺寸透传、句柄缓存。
+        if (k === 'webgpu') {
+            if (self.__wgpuCtx) return self.__wgpuCtx;
+            if (typeof ctx === 'undefined' || !ctx || typeof ctx.getContext !== 'function') return null;
+            var ww = Math.max(1, Number(self.__payload.width) || 300);
+            var wh = Math.max(1, Number(self.__payload.height) || 150);
+            self.__wgpuCtx = ctx.getContext(
+                self.__payload.id,
+                'webgpu',
+                {},
+                ww,
+                wh,
+                0,
+                0
+            );
+            return self.__wgpuCtx;
+        }
         if (k !== '2d') return null;
         if (self.__ctx2d) return self.__ctx2d;
         if (typeof ctx === 'undefined' || !ctx || typeof ctx.getContext !== 'function') return null;
@@ -1978,12 +2032,30 @@
     }
     Object.defineProperty(HtmlElement.prototype, 'width', {
         get: function () { return Number(this.__payload.width) || (this.__payload.type === 'canvas' ? 300 : undefined); },
-        set: function (v) { this.__payload.width = Number(v); resetCanvasBitmap(this); },
+        set: function (v) {
+            this.__payload.width = Number(v);
+            resetCanvasBitmap(this);
+            forwardCanvasSurfaceResize(this);
+        },
     });
     Object.defineProperty(HtmlElement.prototype, 'height', {
         get: function () { return Number(this.__payload.height) || (this.__payload.type === 'canvas' ? 150 : undefined); },
-        set: function (v) { this.__payload.height = Number(v); resetCanvasBitmap(this); },
+        set: function (v) {
+            this.__payload.height = Number(v);
+            resetCanvasBitmap(this);
+            forwardCanvasSurfaceResize(this);
+        },
     });
+    // HTML 规范：canvas.width/height 赋值重置画布表面。GPU 命令流录制面把
+    // swapchain 尺寸绑定在 getContext 注册时——页面先拿上下文、后设尺寸
+    // （three 的 renderer.setSize 任意时刻可调）必须把新 drawingBuffer 尺寸
+    // 带给录制面，下一帧流头按新尺寸重开（执行端输出纹理逐帧按流头重建）。
+    function forwardCanvasSurfaceResize(el) {
+        var ctx = el.__wgpuCtx;
+        if (ctx && typeof ctx.__ocResize === 'function') {
+            ctx.__ocResize(Number(el.__payload.width) || 0, Number(el.__payload.height) || 0);
+        }
+    }
 
     // ── 种子物化 ─────────────────────────────────────────────────
     // 协议字段归一由 HyperFrames 扩展层提供；标准层不写属性名。

@@ -63,6 +63,7 @@ export function setWasmBaseUrl(url: string): void {
 
 export async function initWasm(wasmBaseUrl?: string): Promise<void> {
   if (wasmModule) return;
+  installBrowserRealmHost();
   const base = wasmBaseUrl || configuredWasmBaseUrl || '';
   const mod = await import(/* @vite-ignore */ `${base}opencat_web.js`);
   // init resolves to the wasm instance exports, whose `memory` is the linear
@@ -75,6 +76,45 @@ export async function initWasm(wasmBaseUrl?: string): Promise<void> {
   wasmModule = mod as unknown as WasmModule;
   renderer = new wasmModule.WebRenderer();
   await loadDefaultFontsIntoWasm(renderer);
+}
+
+// The engine envelope lowers import.meta to {url: <logical module key>}.
+// Complete that host-specific metadata at the module-table boundary, not by
+// relaxing the browser's URL constructor or rewriting author asset paths.
+function installBrowserRealmHost(): void {
+  const host = globalThis as typeof globalThis & {
+    __ocNativeWebGPU?: boolean;
+    __ocModuleSources?: Record<string, string>;
+    __ocStderr?: (message: string) => void;
+    __ocWebRuntimeErrors?: string[];
+    __ocOracleLog?: boolean;
+  };
+  const BrowserURL = URL;
+  let moduleSources: Record<string, string> = {};
+  Object.defineProperty(host, '__ocModuleSources', {
+    configurable: true,
+    get: () => moduleSources,
+    set: (sources: Record<string, string>) => {
+      for (const [key, source] of Object.entries(sources)) {
+        const logicalMeta = `({ url: ${JSON.stringify(key)} })`;
+        const absoluteUrl = new BrowserURL(key, document.baseURI).href;
+        sources[key] = source.replaceAll(logicalMeta, `({ url: ${JSON.stringify(absoluteUrl)} })`);
+        if (host.__ocOracleLog) console.log('[module-url]', key, absoluteUrl);
+      }
+      moduleSources = sources;
+    },
+  });
+  host.__ocWebRuntimeErrors = [];
+  host.__ocStderr = (message: string) => {
+    host.__ocWebRuntimeErrors!.push(message);
+    console.error('[realm-stderr]', message);
+  };
+  // The recorder only installs when navigator.gpu is absent. A real device
+  // cannot configure a recording canvas (its resource handles belong to a
+  // different namespace). The native probe deliberately keeps both native.
+  if (!host.__ocNativeWebGPU) {
+    Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
+  }
 }
 
 // ── 资源预加载（下载 + 元数据探测在 Rust 侧完成） ──

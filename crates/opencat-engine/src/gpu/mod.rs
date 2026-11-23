@@ -34,6 +34,9 @@ pub mod session;
 pub mod stream_executor;
 /// WebGPU 命令流执行器（`wgpu_opcode` → wgpu crate 一对一映射）。
 pub mod wgpu_executor;
+// WebGPU 录制面 realm 级回归（V8 装配生产 runtime，真 wgpu/Vulkan 执行）。
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
+mod webgpu_realm_tests;
 
 pub use registry::{TextureId, TextureRegistry};
 

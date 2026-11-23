@@ -2,6 +2,8 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow};
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod async_rb;
 pub mod executor;
 pub mod frame;
 pub mod target;
@@ -208,6 +210,8 @@ fn dump_gpu_streams(dir: &std::path::Path, gpu: &opencat_core::ir::GpuSection, l
 pub struct VkRenderSession {
     // 先析构 Skia 合成器，再析构 ANGLE。二者可能共用一个 VkDevice。
     compositor: crate::gpu::compositor::GpuCompositor,
+    rb_async: Option<async_rb::AsyncReadback>,
+    retired_outputs: Vec<crate::gpu::stream_executor::StreamOutput>,
     /// ANGLE Vulkan 会话：WebGL2 流的执行端。
     gl_session: crate::gpu::session::GlSession,
     gpu_executor: crate::gpu::stream_executor::GpuStreamExecutor,
@@ -232,6 +236,15 @@ impl VkRenderSession {
         // Vulkan device；两种配置都必须保留这个会话。
         let gl_session = crate::gpu::session::GlSession::offscreen()?;
         let handles = gl_session.angle_context().vulkan_handles();
+        let rb_handles = handles.as_ref().map(|h| {
+            (
+                h.instance as u64,
+                h.physical_device as u64,
+                h.device as u64,
+                h.queue as u64,
+                h.queue_family_index,
+            )
+        });
         let (session, queue_family, zero_copy) = if let Some(handles) = handles {
             let queue_family = handles.queue_family_index;
             let session = crate::gpu::vk::VkSession::from_angle(&handles)?;
@@ -243,8 +256,26 @@ impl VkRenderSession {
             (session, queue_family, false)
         };
         let compositor = crate::gpu::compositor::GpuCompositor::new(session, width, height)?;
+        let rb_async = match rb_handles {
+            Some((instance, physical, device, queue, family))
+                if cfg!(target_os = "linux") && zero_copy && async_rb::requested() =>
+            {
+                match async_rb::AsyncReadback::new(
+                    instance, physical, device, queue, family, width, height,
+                ) {
+                    Ok(rb) => Some(rb),
+                    Err(e) => {
+                        tracing::warn!("异步回读初始化失败: {e:#}");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         Ok(Self {
             compositor,
+            rb_async,
+            retired_outputs: Vec::new(),
             gl_session,
             gpu_executor: crate::gpu::stream_executor::GpuStreamExecutor::new(),
             wgpu_executor: crate::gpu::wgpu_executor::WgpuStreamExecutor::new(),
@@ -273,7 +304,7 @@ impl VkRenderSession {
     ) -> Result<Option<Vec<u8>>> {
         let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
         let t0 = timing.then(std::time::Instant::now);
-        let prev_px = self.compositor.take_prev_pixels(px_recycle)?;
+        let prev_px = self.take_prev_pixels(px_recycle)?;
         self.gl_session.make_current()?;
         let t_prev = t0.map(|t| t.elapsed());
         let t_script: Option<std::time::Duration> = None;
@@ -359,7 +390,20 @@ impl VkRenderSession {
 
         // 合成已提交（像素下一帧读回）：输出归还复用池，归还凭据。
         let outputs = std::mem::take(&mut self.stream_outputs);
-        self.gpu_executor.recycle(outputs);
+        if self.rb_async.is_some() {
+            self.retired_outputs = outputs;
+        } else {
+            self.gpu_executor.recycle(outputs);
+        }
+        if let Some(rb) = self.rb_async.as_mut() {
+            if !rb.failed()
+                && let Some(surface) = self.compositor.pending_surface()
+                && let Err(e) = rb.begin(surface)
+            {
+                tracing::warn!("异步回读停用: {e:#}");
+                rb.disable();
+            }
+        }
         for id in gpu_handles {
             self.textures.release(id);
         }
@@ -378,7 +422,51 @@ impl VkRenderSession {
         Ok(if prev_px.is_empty() { None } else { Some(prev_px) })
     }
 
+    fn take_prev_pixels(
+        &mut self,
+        px_recycle: Option<&std::sync::mpsc::Receiver<Vec<u8>>>,
+    ) -> Result<Vec<u8>> {
+        let mut synced = false;
+        let mut px = Vec::new();
+        if self.rb_async.is_some() {
+            if let Some(rb) = self.rb_async.as_mut() {
+                if !rb.failed() {
+                    match rb.take(px_recycle) {
+                        Ok(v) => {
+                            px = v;
+                            synced = true;
+                        }
+                        Err(e) => {
+                            tracing::warn!("异步回读停用: {e:#}");
+                            rb.disable();
+                        }
+                    }
+                }
+            }
+            if !synced {
+                px = self.compositor.take_prev_pixels(px_recycle)?;
+            }
+            let retired = std::mem::take(&mut self.retired_outputs);
+            self.gpu_executor.recycle(retired);
+        } else {
+            px = self.compositor.take_prev_pixels(px_recycle)?;
+        }
+        Ok(px)
+    }
+
     pub fn drain_render(&mut self) -> Result<Vec<u8>> {
+        if let Some(rb) = self.rb_async.as_mut() {
+            if !rb.failed() {
+                match rb.take(None) {
+                    Ok(px) if !px.is_empty() => return Ok(px),
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!("异步回读停用: {e:#}");
+                        rb.disable();
+                    }
+                }
+            }
+        }
         self.compositor.drain()
     }
 }
@@ -631,6 +719,7 @@ pub fn render_from_source_with_base(
             let mut script_error: Option<anyhow::Error> = None;
             let mut produce_ref: Option<std::time::Instant> = None;
             let range_end = range.end;
+            let script_lookahead = target::feed_depth("OC_FEED_LOOKAHEAD", 2);
             let encode_result = encode_rgba_frames(
                 output_path,
                 aligned_info.0,
@@ -649,7 +738,7 @@ pub fn render_from_source_with_base(
                     let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
                     let mut script_ms = 0.0f64;
                     loop {
-                        if script_next >= range_end || runner.queue_len() >= 2 {
+                        if script_next >= range_end || runner.queue_len() >= script_lookahead {
                             break;
                         }
                         let ts = timing.then(std::time::Instant::now);

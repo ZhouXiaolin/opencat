@@ -256,6 +256,14 @@ pub fn make_render_target(
     Ok(target)
 }
 
+pub fn feed_depth(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|v| (1..=64).contains(v))
+        .unwrap_or(default)
+}
+
 /// 三级重叠流水线的执行端运输带（原 GPU 分支手写编排的收编）：
 ///
 /// `script 线程产 RenderFrame → (flume, 背压 6) → 执行线程
@@ -297,8 +305,11 @@ impl StreamRunner {
         F: FnOnce() -> Result<T> + Send + 'static,
     {
         let hints = prefetch.map(|pool| (Arc::clone(&loader), pool));
-        let (tx_frame, rx_frame) = flume::bounded::<(u32, RenderFrame, FrameKind)>(6);
-        let (tx_px, rx_px) = flume::bounded::<Vec<u8>>(6);
+        let (tx_frame, rx_frame) = flume::bounded::<(u32, RenderFrame, FrameKind)>(feed_depth(
+            "OC_FEED_FRAME_Q",
+            6,
+        ));
+        let (tx_px, rx_px) = flume::bounded::<Vec<u8>>(feed_depth("OC_FEED_PX_Q", 6));
         let error: Arc<Mutex<Option<String>>> = Arc::default();
         let err_slot = error.clone();
         let handle = std::thread::Builder::new()

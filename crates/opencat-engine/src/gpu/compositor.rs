@@ -125,6 +125,10 @@ impl GpuCompositor {
         }
     }
 
+    pub(crate) fn pending_surface(&mut self) -> Option<&mut Surface> {
+        self.pending.as_mut()
+    }
+
     pub(crate) fn drain(&mut self) -> Result<Vec<u8>> {
         match self.pending.take() {
             Some(mut s) => Self::read_pixels(&mut s, self.width, self.height),

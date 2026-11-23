@@ -13,6 +13,7 @@ pub mod audio;
 
 pub mod decode;
 pub mod encode;
+pub mod prefetch;
 pub mod realtime;
 pub mod seek;
 pub mod svg;

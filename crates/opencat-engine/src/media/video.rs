@@ -160,6 +160,7 @@ pub struct MediaContext {
     /// 实时解码线程。挂上后 [`Self::get_video_frame`] 先查它的帧窗口，命中就
     /// 完全不等解码。离线渲染不挂它。
     realtime: Option<Arc<VideoRealtimeDecoder>>,
+    prefetch: Option<Arc<crate::media::prefetch::VideoPrefetchPool>>,
 }
 
 impl MediaContext {
@@ -182,6 +183,7 @@ impl MediaContext {
             video_preview_quality: VideoPreviewQuality::Realtime,
             composition_fps: 30,
             realtime: None,
+            prefetch: None,
         }
     }
 
@@ -198,6 +200,10 @@ impl MediaContext {
     /// 帧窗口，取帧命中窗口即零等待）。
     pub fn attach_realtime_decoder(&mut self, decoder: Arc<VideoRealtimeDecoder>) {
         self.realtime = Some(decoder);
+    }
+
+    pub fn attach_prefetch_pool(&mut self, pool: Arc<crate::media::prefetch::VideoPrefetchPool>) {
+        self.prefetch = Some(pool);
     }
 
     /// 预热一个视频素材：打开、探测、解一帧丢掉，让解码线程在开播前就位。
@@ -221,6 +227,18 @@ impl MediaContext {
     ) {
         if let Some(decoder) = &self.realtime {
             decoder.prefetch(path, time_secs, target_size, color_matrix);
+        }
+    }
+
+    pub fn prefetch_video_micros(
+        &self,
+        path: &Path,
+        time_micros: u64,
+        target_size: Option<(u32, u32)>,
+        color_matrix: Option<opencat_core::media::VideoColorMatrix>,
+    ) {
+        if let Some(pool) = &self.prefetch {
+            pool.hint(path, time_micros, target_size, color_matrix);
         }
     }
 
@@ -279,9 +297,22 @@ impl MediaContext {
         {
             return Ok((cached, out_w, out_h, true));
         }
+        let pool_key = self
+            .prefetch
+            .as_ref()
+            .map(|pool| crate::media::prefetch::PrefetchKey::new(path, target_time_secs, scale_target));
+        if let (Some(pool), Some(key)) = (&self.prefetch, &pool_key) {
+            if let Some(data) = pool.acquire(key) {
+                return Ok((data, out_w, out_h, true));
+            }
+            pool.note_fallback_decode();
+        }
         let data = self
             .videos
             .get_frame(path, target_time_secs, request.quality, scale_target)?;
+        if let (Some(pool), Some(key)) = (&self.prefetch, &pool_key) {
+            pool.store(key.clone(), data.clone());
+        }
         if !opencat_core::ablate::ablated(opencat_core::ablate::Ablation::VideoFrames) {
             self.video_frame_cache
                 .insert(path, target_time_secs, scale_target, data.clone());

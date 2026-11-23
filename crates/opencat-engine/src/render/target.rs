@@ -79,9 +79,17 @@ impl VkRenderTarget {
     /// 建会话与线程专属协作者。`width`/`height` 用编排层算好的对齐尺寸
     /// （x264 偶数要求，收编前 = `aligned_info`）；`fps` 进 `MediaContext`
     /// （实时解码窗口用）。
-    pub fn new(width: u32, height: u32, fps: u32) -> Result<Self> {
+    pub fn new(
+        width: u32,
+        height: u32,
+        fps: u32,
+        prefetch: Option<std::sync::Arc<crate::media::prefetch::VideoPrefetchPool>>,
+    ) -> Result<Self> {
         let mut media_ctx = MediaContext::new();
         media_ctx.set_composition_fps(fps);
+        if let Some(pool) = prefetch {
+            media_ctx.attach_prefetch_pool(pool);
+        }
         Ok(Self {
             session: VkRenderSession::new(width, height)?,
             executor: EngineDrawExecutor::new(),
@@ -128,9 +136,17 @@ pub struct CpuRenderTarget {
 }
 
 impl CpuRenderTarget {
-    pub fn new(width: u32, height: u32, fps: u32) -> Result<Self> {
+    pub fn new(
+        width: u32,
+        height: u32,
+        fps: u32,
+        prefetch: Option<std::sync::Arc<crate::media::prefetch::VideoPrefetchPool>>,
+    ) -> Result<Self> {
         let mut media_ctx = MediaContext::new();
         media_ctx.set_composition_fps(fps);
+        if let Some(pool) = prefetch {
+            media_ctx.attach_prefetch_pool(pool);
+        }
         Ok(Self {
             executor: EngineDrawExecutor::new(),
             generated_cache: generated_image_cache_from_env(),
@@ -222,15 +238,21 @@ impl RenderTarget for CpuRenderTarget {
 
 /// 按 GPU 开关建执行端。Windows/Linux 的 GPU backend 固定为 Vulkan；
 /// `OC_ANGLE_SWIFTSHADER` 只选择 Vulkan device。
-pub fn make_render_target(width: u32, height: u32, fps: u32) -> Result<Box<dyn RenderTarget>> {
+pub fn make_render_target(
+    width: u32,
+    height: u32,
+    fps: u32,
+    prefetch: Option<std::sync::Arc<crate::media::prefetch::VideoPrefetchPool>>,
+) -> Result<Box<dyn RenderTarget>> {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let target: Box<dyn RenderTarget> = if crate::gpu::requested() {
-        Box::new(VkRenderTarget::new(width, height, fps)?)
+        Box::new(VkRenderTarget::new(width, height, fps, prefetch)?)
     } else {
-        Box::new(CpuRenderTarget::new(width, height, fps)?)
+        Box::new(CpuRenderTarget::new(width, height, fps, prefetch)?)
     };
     #[cfg(target_os = "macos")]
-    let target: Box<dyn RenderTarget> = Box::new(CpuRenderTarget::new(width, height, fps)?);
+    let target: Box<dyn RenderTarget> =
+        Box::new(CpuRenderTarget::new(width, height, fps, prefetch)?);
     Ok(target)
 }
 
@@ -247,6 +269,10 @@ pub struct StreamRunner {
     rx_px: flume::Receiver<Vec<u8>>,
     error: Arc<Mutex<Option<String>>>,
     handle: Option<std::thread::JoinHandle<()>>,
+    hints: Option<(
+        Arc<EngineLoader>,
+        Arc<crate::media::prefetch::VideoPrefetchPool>,
+    )>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -264,11 +290,13 @@ impl StreamRunner {
         make_target: F,
         loader: Arc<EngineLoader>,
         px_recycle: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+        prefetch: Option<Arc<crate::media::prefetch::VideoPrefetchPool>>,
     ) -> Result<Self>
     where
         T: RenderTarget + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
+        let hints = prefetch.map(|pool| (Arc::clone(&loader), pool));
         let (tx_frame, rx_frame) = flume::bounded::<(u32, RenderFrame, FrameKind)>(6);
         let (tx_px, rx_px) = flume::bounded::<Vec<u8>>(6);
         let error: Arc<Mutex<Option<String>>> = Arc::default();
@@ -326,16 +354,23 @@ impl StreamRunner {
             rx_px,
             error,
             handle: Some(handle),
+            hints,
         })
     }
 
     pub fn submit(&self, label: u32, render: RenderFrame, kind: FrameKind) {
+        if let Some((loader, pool)) = &self.hints {
+            pool.hint_render_frame(&render, loader);
+        }
         if let Some(tx) = &self.tx_frame {
             let _ = tx.send((label, render, kind));
         }
     }
 
     pub fn try_submit(&self, label: u32, render: RenderFrame, kind: FrameKind) -> bool {
+        if let Some((loader, pool)) = &self.hints {
+            pool.hint_render_frame(&render, loader);
+        }
         match &self.tx_frame {
             Some(tx) => tx.try_send((label, render, kind)).is_ok(),
             None => false,

@@ -876,6 +876,109 @@ fn raster_canvas_png(
     rv.set_int32(png.len() as i32);
 }
 
+fn video_frame(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_, Value>,
+) {
+    let Some(state) = native_state(scope) else {
+        throw(scope, "video.frame: realm native state missing");
+        return;
+    };
+    let path = args.get(0).to_rust_string_lossy(scope);
+    let time_secs = args
+        .get(1)
+        .to_number(scope)
+        .map(|n| n.value())
+        .unwrap_or(0.0);
+    let decoded = {
+        let Ok(mut store) = state.store.lock() else {
+            throw(scope, "video.frame: store lock poisoned");
+            return;
+        };
+        store.video_frame_decode(&path, time_secs)
+    };
+    let (rgba, width, height) = match decoded {
+        Ok(v) => v,
+        Err(_) => {
+            rv.set_null();
+            return;
+        }
+    };
+    set_pixels_result(scope, &mut rv, rgba, width, height);
+}
+
+fn image_decode(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_, Value>,
+) {
+    let Some(state) = native_state(scope) else {
+        throw(scope, "image.decode: realm native state missing");
+        return;
+    };
+    let bytes_v8: Local<v8::Uint8Array> = match args.get(0).try_into() {
+        Ok(array) => array,
+        Err(_) => {
+            throw(scope, "image.decode: `bytes` must be a Uint8Array");
+            return;
+        }
+    };
+    let mut bytes = vec![0u8; bytes_v8.byte_length()];
+    let copied = v8::ArrayBufferView::copy_contents(&bytes_v8, &mut bytes);
+    bytes.truncate(copied);
+    let decoded = {
+        let Ok(mut store) = state.store.lock() else {
+            throw(scope, "image.decode: store lock poisoned");
+            return;
+        };
+        store.image_decode(&bytes)
+    };
+    let (width, height, rgba) = match decoded {
+        Ok(v) => v,
+        Err(_) => {
+            rv.set_null();
+            return;
+        }
+    };
+    set_pixels_result(scope, &mut rv, rgba, width, height);
+}
+
+fn set_pixels_result(
+    scope: &mut PinScope<'_, '_>,
+    rv: &mut v8::ReturnValue<'_, Value>,
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+) {
+    let obj = v8::Object::new(scope);
+    let num = v8::Number::new(scope, f64::from(width)).into();
+    let _ = obj.set(
+        scope,
+        V8String::new(scope, "width").unwrap().into(),
+        num,
+    );
+    let num = v8::Number::new(scope, f64::from(height)).into();
+    let _ = obj.set(
+        scope,
+        V8String::new(scope, "height").unwrap().into(),
+        num,
+    );
+    let bs = v8::ArrayBuffer::new_backing_store_from_vec(rgba);
+    let len = bs.byte_length();
+    let ab = v8::ArrayBuffer::with_backing_store(scope, &bs.make_shared());
+    let Some(ta) = v8::Uint8Array::new(scope, ab, 0, len) else {
+        throw(scope, "pixels result: uint8 alloc failed");
+        return;
+    };
+    let _ = obj.set(
+        scope,
+        V8String::new(scope, "rgba").unwrap().into(),
+        ta.into(),
+    );
+    rv.set(obj.into());
+}
+
 /// `__opencatGLIntern(targetId, bytes)` — binary fast path for GL stream
 /// intern payloads (VBO/texture bytes, up to tens of MB). Returns the range id.
 fn gl_intern(
@@ -1579,6 +1682,14 @@ impl JsContext for V8JsContext {
 
             // GL stream / asset / image natives (binary fast paths, same shape
             // as the two above).
+            let vframe = Function::new(scope, video_frame)
+                .ok_or_else(|| anyhow!("v8: failed to create __opencatVideoFrame"))?;
+            set_global(scope, "__opencatVideoFrame", vframe.into())?;
+
+            let idec = Function::new(scope, image_decode)
+                .ok_or_else(|| anyhow!("v8: failed to create __opencatImageDecode"))?;
+            set_global(scope, "__opencatImageDecode", idec.into())?;
+
             let intern = Function::new(scope, gl_intern)
                 .ok_or_else(|| anyhow!("v8: failed to create __opencatGLIntern"))?;
             set_global(scope, "__opencatGLIntern", intern.into())?;

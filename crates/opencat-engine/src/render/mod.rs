@@ -8,7 +8,7 @@ pub mod executor;
 pub mod frame;
 pub mod target;
 
-use target::{CpuRenderTarget, FrameJob, FrameKind, RenderTarget, StreamRunner, make_render_target};
+use target::{FrameJob, FrameKind, RenderTarget, StreamRunner, make_render_target};
 
 pub use crate::media::Mp4Config;
 
@@ -205,7 +205,8 @@ fn dump_gpu_streams(dir: &std::path::Path, gpu: &opencat_core::ir::GpuSection, l
 /// Vulkan 渲染会话：Skia 固定走 Vulkan。WebGL2 流固定由 ANGLE 执行；
 /// WebGPU 流固定由 wgpu 执行。ANGLE 能交出共享 VkDevice 时，WebGL 输出
 /// 经 VkImage 直接采样；否则 ANGLE 与 Skia 各自持有 Vulkan device，
-/// WebGL 输出先 CPU 回读。`OC_ANGLE_SWIFTSHADER` 只切换 Vulkan device。
+/// WebGL 输出先 CPU 回读。软腿（`OC_ANGLE_SWIFTSHADER`）不建本会话：
+/// Skia 2D 走 CPU 光栅，ANGLE/wgpu 落 SwiftShader（见 `render/target.rs`）。
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub struct VkRenderSession {
     // 先析构 Skia 合成器，再析构 ANGLE。二者可能共用一个 VkDevice。
@@ -227,13 +228,12 @@ pub struct VkRenderSession {
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 impl VkRenderSession {
-    /// 建 Vulkan 渲染会话。
+    /// 建 Vulkan 渲染会话（硬件腿专用）。
     ///
-    /// 硬件与 SwiftShader 都走 Vulkan。SwiftShader 配置通过
-    /// `OC_ANGLE_SWIFTSHADER` 选择 device。
+    /// Skia、ANGLE、wgpu 都落同一个硬件 Vulkan device。软腿不会走到这里。
     pub fn new(width: u32, height: u32) -> Result<Self> {
-        // ANGLE 是 WebGL2 的唯一执行面。硬件与 SwiftShader 切换它的
-        // Vulkan device；两种配置都必须保留这个会话。
+        // ANGLE 是 WebGL2 的唯一执行面。硬件腿下它的 Vulkan device
+        // 与 Skia 共享或各自持有。
         let gl_session = crate::gpu::session::GlSession::offscreen()?;
         let handles = gl_session.angle_context().vulkan_handles();
         let rb_handles = handles.as_ref().map(|h| {
@@ -595,66 +595,7 @@ pub fn render_from_source_with_base(
                 (info.width, info.height)
             };
 
-            if !crate::gpu::requested() {
-                // CPU 后端：无 GPU 执行线程可拆，串行 script→execute 同步走。
-                let mut target =
-                    CpuRenderTarget::new(aligned_info.0, aligned_info.1, info.fps, prefetch_pool.clone())?;
-                // 段首预热一帧再丢弃：进程内第一帧的脚本相位（TLA 模块的
-                // hf-seek 等）与连续渲染不同，预热后段内各帧与整片同相位。
-                if range.start > 0 {
-                    let warm = pipeline.render_frame(range.start - 1)?;
-                    if let Some(pool) = &prefetch_pool {
-                        pool.hint_render_frame(&warm, pipeline.loader());
-                    }
-                    target.execute(FrameJob {
-                        render: warm,
-                        loader: pipeline.loader(),
-                        label: range.start - 1,
-                    })?;
-                }
-                let start = range.start;
-                let seg_frames = range.end - range.start;
-                encode_rgba_frames(
-                    output_path,
-                    aligned_info.0,
-                    aligned_info.1,
-                    info.fps,
-                    seg_frames,
-                    mp4_config,
-                    audio_track.as_ref(),
-                    None,
-                    |_, _| {},
-                    |encode_index| {
-                        if encode_index >= seg_frames {
-                            return target.drain();
-                        }
-                        let label = start + encode_index;
-                        let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
-                        let ts = timing.then(std::time::Instant::now);
-                        let render = pipeline.render_frame(label)?;
-                        if let Some(t) = ts {
-                            eprintln!(
-                                "[timing-script] f{label} script={:.1}ms",
-                                t.elapsed().as_secs_f64() * 1e3
-                            );
-                        }
-                        if let Some(pool) = &prefetch_pool {
-                            pool.hint_render_frame(&render, pipeline.loader());
-                        }
-                        target.execute(FrameJob {
-                            render,
-                            loader: pipeline.loader(),
-                            label,
-                        })
-                    },
-                )?;
-                if let Some(pool) = &prefetch_pool {
-                    pool.log_stats();
-                }
-                return Ok(());
-            }
-
-            // ── flume 三级流水线（GPU 路径）────────────────────────────
+            // ── flume 三级流水线（Vulkan 与 CPU 光栅同一条）────────────
             // script（主线程；V8 isolate 非 Send 不能搬家）→ gpu 执行线程
             // （ANGLE/Skia 上下文 + media_ctx 归它所有）→ x264（编码在
             // `encode_rgba_frames` 内与渲染交错）。帧序 = channel FIFO，
@@ -663,7 +604,8 @@ pub fn render_from_source_with_base(
             // Skia 的 GrDirectContext 非 Send（rust-skia 保守禁跨线程）——
             // 执行线程经 StreamRunner 自建 target（会话/缓存/media_ctx 归
             // 它所有），主线程零 GPU 状态。Png、MP4 与单帧统一经工厂选择
-            // Vulkan 或 CPU；硬件与 SwiftShader 不改变 backend。
+            // Vulkan 或 CPU；CPU 后端同样吃这条流水线（光栅 106ms/帧 时
+            // 与 script、x264 重叠，inspector 242→223s，md5 不变）。
             let (rb_tx, rb_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
             let runner = StreamRunner::spawn(
                 {

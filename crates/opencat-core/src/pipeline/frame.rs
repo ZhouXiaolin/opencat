@@ -12,6 +12,9 @@ use crate::analyze::fingerprint::compute_display_tree_fingerprints;
 use crate::display::build::DisplayBuildSession;
 use crate::frame_ctx::{FrameCtx, ScriptFrameCtx};
 use crate::ir::{DrawOpFrame, FrameMediaPlan};
+use crate::ir::draw_op::DrawOp;
+use crate::ir::draw_types::{ImageRef, RuntimeEffectChildRef};
+use crate::ir::generated_image::GeneratedImageId;
 use crate::layout::LayoutSession;
 use crate::parse::composition::Composition;
 use crate::probe::catalog::PreparedResourceCatalog;
@@ -128,6 +131,7 @@ pub fn render_frame_with_state(
     catalog: &mut PreparedResourceCatalog,
     script: &mut dyn ScriptHost,
     generated_images: &mut crate::ir::GeneratedImageTable,
+    gpu_targets_executed: &mut std::collections::HashSet<String>,
 ) -> Result<(DrawOpFrame, FrameMediaPlan, Option<crate::ir::GpuSection>)> {
     #[cfg(feature = "profile")]
     let _frame_span = span!(
@@ -179,7 +183,7 @@ pub fn render_frame_with_state(
         }
     }
     // GPU 命令流段（getContext 录制面 + 占位 DrawOps 已在 draw 流）。
-    let gpu = script.take_gpu_streams();
+    let mut gpu = script.take_gpu_streams();
     let frame_ctx = evaluation.frame_ctx;
     let element_root = evaluation.element_root;
     let layout_tree = evaluation.layout_tree;
@@ -320,6 +324,7 @@ pub fn render_frame_with_state(
         debug_stack_balance(&frame.ops);
     }
     let media_plan = build_media_plan(&frame, generated_images, &video_color_matrices(catalog));
+    prune_unconsumed_gpu_streams(&frame, &mut gpu, gpu_targets_executed);
     Ok((frame, media_plan, gpu))
 }
 
@@ -367,4 +372,76 @@ fn report_first_negative(ops: &[crate::ir::draw_op::DrawOp], first_neg: Option<u
             eprintln!("[stack]   op[{}] = {:?}", lo + j, op);
         }
     }
+}
+
+fn collect_generated_image_refs(
+    ops: &[DrawOp],
+    into: &mut std::collections::HashSet<GeneratedImageId>,
+) {
+    for op in ops {
+        match op {
+            DrawOp::Image {
+                image: ImageRef::Generated { id },
+                ..
+            }
+            | DrawOp::ImageRect {
+                image: ImageRef::Generated { id },
+                ..
+            } => {
+                into.insert(*id);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn gpu_stream_has_draw_call(ops: &[u8]) -> bool {
+    use crate::ir::gpu_stream::gl_opcode::{self, PAYLOAD_LEN};
+    let mut o = 0usize;
+    while o < ops.len() {
+        let op = ops[o];
+        let Some(len) = PAYLOAD_LEN.get(op as usize).copied().flatten() else {
+            return false;
+        };
+        if matches!(
+            op,
+            gl_opcode::DRAW_ARRAYS
+                | gl_opcode::DRAW_ELEMENTS
+                | gl_opcode::DRAW_ARRAYS_INSTANCED
+                | gl_opcode::DRAW_ELEMENTS_INSTANCED
+        ) {
+            return true;
+        }
+        o += 1 + len as usize;
+    }
+    false
+}
+
+fn prune_unconsumed_gpu_streams(
+    frame: &DrawOpFrame,
+    gpu: &mut Option<crate::ir::GpuSection>,
+    targets_executed: &mut std::collections::HashSet<String>,
+) {
+    let Some(section) = gpu.as_mut() else {
+        return;
+    };
+    let mut consumed = std::collections::HashSet::new();
+    collect_generated_image_refs(&frame.ops, &mut consumed);
+    for subtree in &frame.subtrees {
+        collect_generated_image_refs(subtree, &mut consumed);
+    }
+    for child in &frame.children {
+        if let RuntimeEffectChildRef::Image(ImageRef::Generated { id }) = child {
+            consumed.insert(*id);
+        }
+    }
+    section.streams.retain(|stream| {
+        let keep = consumed.contains(&stream.image_id)
+            || !gpu_stream_has_draw_call(&stream.ops.ops)
+            || !targets_executed.contains(&stream.target_id);
+        if keep {
+            targets_executed.insert(stream.target_id.clone());
+        }
+        keep
+    });
 }

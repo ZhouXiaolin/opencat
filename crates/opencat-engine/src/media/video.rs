@@ -16,6 +16,7 @@ use opencat_core::probe::bitmap_source::{BitmapSourceKind, bitmap_source_kind};
 
 pub use crate::media::decode::VideoInfo;
 pub use opencat_core::media::VideoFrameTiming;
+pub(crate) use opencat_core::media::{TARGET_SIZE_ALIGN, quantize_bucket};
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,11 +63,6 @@ impl From<&VideoInfo> for opencat_core::probe::catalog::VideoInfoMeta {
     }
 }
 
-/// Bucket size for `target_size`. Keeping target sizes on a 16-pixel grid bounds
-/// the number of distinct sws scaling contexts and cache entries we generate
-/// for an animation that drifts continuously across sizes.
-pub(crate) const TARGET_SIZE_ALIGN: u32 = 16;
-
 /// svg 绘制尺寸光栅的单轴上限（超出部分由 CTM 放大补足）。
 const SVG_RASTER_MAX: u32 = 4096;
 /// svg 绘制尺寸光栅缓存条数：补间缩放逐帧跨桶，只需留近几帧的桶。
@@ -86,41 +82,11 @@ fn rasterize_svg_image(encoded: &[u8], target: Option<(u32, u32)>) -> Option<Ima
         .filter(|img| img.width() == w as i32 && img.height() == h as i32)
 }
 
-/// Quantize a requested size onto the 16-pixel grid, clamped to `max` per axis.
-/// Returns `None` when the request is already at or above `max` (no shrink).
-fn quantize_bucket(tw: u32, th: u32, max_w: u32, max_h: u32) -> Option<(u32, u32)> {
-    if tw >= max_w && th >= max_h {
-        return None;
-    }
-    let bucket = |v: u32, max: u32| -> u32 {
-        // 上限本身小于网格宽度（微型视频资产，如 12px 缩略图）时 clamp
-        // 的 min>max 会 panic：直接取 max。
-        if max <= TARGET_SIZE_ALIGN {
-            return max;
-        }
-        let aligned = v.div_ceil(TARGET_SIZE_ALIGN) * TARGET_SIZE_ALIGN;
-        aligned.clamp(TARGET_SIZE_ALIGN, max)
-    };
-    let qw = bucket(tw, max_w);
-    let qh = bucket(th, max_h);
-    if qw >= max_w && qh >= max_h {
-        None
-    } else {
-        Some((qw, qh))
-    }
-}
-
-/// Normalize a caller-requested size against the actual source video.
-///
-/// Returns `None` when the request would scale to source resolution or larger
-/// (decode at native size, no sws scale). Otherwise returns a 16-pixel-aligned
-/// bucket clamped to the source dimensions.
 pub(crate) fn quantize_target_size(
     requested: Option<(u32, u32)>,
     info: &VideoInfo,
 ) -> Option<(u32, u32)> {
-    let (tw, th) = requested?;
-    quantize_bucket(tw, th, info.width, info.height)
+    opencat_core::media::quantize_target_size(requested, (info.width, info.height))
 }
 
 pub struct VideoBitmap {
@@ -216,20 +182,6 @@ impl MediaContext {
         }
     }
 
-    /// 告诉实时解码线程播放头现在在哪。线程随后把该素材的窗口补到播放头前方，
-    /// 下一帧取帧就命中窗口。没有挂线程时是空操作。
-    pub fn prefetch_video(
-        &self,
-        path: &Path,
-        time_secs: f64,
-        target_size: Option<(u32, u32)>,
-        color_matrix: Option<opencat_core::media::VideoColorMatrix>,
-    ) {
-        if let Some(decoder) = &self.realtime {
-            decoder.prefetch(path, time_secs, target_size, color_matrix);
-        }
-    }
-
     pub fn prefetch_video_micros(
         &self,
         path: &Path,
@@ -237,6 +189,9 @@ impl MediaContext {
         target_size: Option<(u32, u32)>,
         color_matrix: Option<opencat_core::media::VideoColorMatrix>,
     ) {
+        if let Some(decoder) = &self.realtime {
+            decoder.prefetch(path, time_micros as f64 / 1_000_000.0, target_size, color_matrix);
+        }
         if let Some(pool) = &self.prefetch {
             pool.hint(path, time_micros, target_size, color_matrix);
         }
@@ -272,6 +227,7 @@ impl MediaContext {
     ) -> Result<(Arc<Vec<u8>>, u32, u32, bool)> {
         let info = self.video_info(path)?;
         let meta: opencat_core::probe::catalog::VideoInfoMeta = (&info).into();
+        let target_time_micros = request.timeline_request().resolve_time_micros(&meta).0;
         let target_time_secs = request.resolve_time_secs(&meta);
         let scale_target = quantize_target_size(request.target_size, &info);
         let (out_w, out_h) = scale_target.unwrap_or((info.width, info.height));
@@ -300,7 +256,9 @@ impl MediaContext {
         let pool_key = self
             .prefetch
             .as_ref()
-            .map(|pool| crate::media::prefetch::PrefetchKey::new(path, target_time_secs, scale_target));
+            .map(|pool| {
+                crate::media::prefetch::PrefetchKey::new(path, target_time_micros, scale_target)
+            });
         if let (Some(pool), Some(key)) = (&self.prefetch, &pool_key) {
             if let Some(data) = pool.acquire(key) {
                 return Ok((data, out_w, out_h, true));

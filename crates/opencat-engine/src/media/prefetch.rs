@@ -8,11 +8,9 @@ use flume::{Sender, unbounded};
 use opencat_core::cache::lru::BoundedLruCache;
 use opencat_core::ir::RenderFrame;
 use opencat_core::ir::asset_id::{AssetId, ResourceKind};
-use opencat_core::ir::draw_types::ImageRef;
-use opencat_core::media::{VideoColorMatrix, VideoFrameRequest};
+use opencat_core::media::{VideoColorMatrix, quantize_pts_from_micros};
 
 use crate::media::video::{MediaContext, quantize_target_size};
-use crate::media::video_cache::quantize_pts;
 use crate::resource::loader::EngineLoader;
 
 const DEFAULT_CACHE_FRAMES: usize = 64;
@@ -26,10 +24,10 @@ pub struct PrefetchKey {
 }
 
 impl PrefetchKey {
-    pub fn new(path: &Path, resolved_time_secs: f64, bucket: Option<(u32, u32)>) -> Self {
+    pub fn new(path: &Path, time_micros: u64, bucket: Option<(u32, u32)>) -> Self {
         Self {
             path: path.to_path_buf(),
-            pts_quantized: quantize_pts(resolved_time_secs),
+            pts_quantized: quantize_pts_from_micros(time_micros),
             bucket,
         }
     }
@@ -208,24 +206,12 @@ impl VideoPrefetchPool {
     }
 
     pub fn hint_render_frame(&self, render: &RenderFrame, loader: &EngineLoader) {
-        for image_ref in &render.media.video_frames {
-            let ImageRef::VideoFrame {
-                asset_id,
-                time_micros,
-            } = image_ref
-            else {
-                continue;
-            };
-            let aid = AssetId::new(ResourceKind::Video, asset_id.clone());
+        for hint in render.media.media_hints() {
+            let aid = AssetId::new(ResourceKind::Video, hint.asset_id.to_string());
             let Some(path) = loader.handle(&aid).and_then(|h| h.local_path()) else {
                 continue;
             };
-            self.hint(
-                path,
-                *time_micros,
-                render.media.image_draw_sizes.get(image_ref).copied(),
-                render.media.video_color_matrices.get(asset_id).copied(),
-            );
+            self.hint(path, hint.time_micros, hint.draw_size, hint.color_matrix);
         }
     }
 
@@ -253,13 +239,7 @@ impl VideoPrefetchPool {
         let time_secs = hint.time_micros as f64 / 1_000_000.0;
         let info = ctx.video_info(&hint.path).ok()?;
         let bucket = quantize_target_size(hint.target, &info);
-        let meta: opencat_core::probe::catalog::VideoInfoMeta = (&info).into();
-        let resolved = VideoFrameRequest {
-            composition_time_secs: time_secs.max(0.0),
-            timing: Default::default(),
-        }
-        .resolve_time_secs(&meta);
-        let key = PrefetchKey::new(&hint.path, resolved, bucket);
+        let key = PrefetchKey::new(&hint.path, hint.time_micros, bucket);
         {
             let mut inner = self.inner.lock().unwrap();
             if inner.entries.get_cloned(&key).is_some() || !inner.pending.insert(key.clone()) {

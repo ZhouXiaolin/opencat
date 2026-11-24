@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use opencat_core::cache::lru::BoundedLruCache;
+use opencat_core::media::quantize_pts_from_micros;
+use opencat_core::time::secs_to_micros;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct VideoFrameKey {
@@ -29,7 +31,7 @@ impl VideoFrameCache {
     ) -> Option<Arc<Vec<u8>>> {
         self.entries.get_cloned(&VideoFrameKey::new(
             path,
-            quantize_pts(time_secs),
+            quantize_pts_from_micros(secs_to_micros(time_secs)),
             target_size,
         ))
     }
@@ -42,7 +44,11 @@ impl VideoFrameCache {
         frame: Arc<Vec<u8>>,
     ) {
         self.entries.insert(
-            VideoFrameKey::new(path, quantize_pts(time_secs), target_size),
+            VideoFrameKey::new(
+                path,
+                quantize_pts_from_micros(secs_to_micros(time_secs)),
+                target_size,
+            ),
             frame,
         );
     }
@@ -56,8 +62,4 @@ impl VideoFrameKey {
             target_size,
         }
     }
-}
-
-pub fn quantize_pts(time_secs: f64) -> u64 {
-    (time_secs.max(0.0) * 10_000.0).round() as u64
 }

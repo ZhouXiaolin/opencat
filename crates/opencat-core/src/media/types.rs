@@ -170,3 +170,46 @@ fn clamp_video_time_micros(time_secs: f64, duration: Option<DurationMicros>) -> 
         _ => TimestampMicros(micros),
     }
 }
+
+/// Bucket size for `target_size`. Keeping target sizes on a 16-pixel grid bounds
+/// the number of distinct sws scaling contexts and cache entries we generate
+/// for an animation that drifts continuously across sizes.
+pub const TARGET_SIZE_ALIGN: u32 = 16;
+
+/// Quantize a requested size onto the 16-pixel grid, clamped to `max` per axis.
+/// Returns `None` when the request is already at or above `max` (no shrink).
+pub fn quantize_bucket(tw: u32, th: u32, max_w: u32, max_h: u32) -> Option<(u32, u32)> {
+    if tw >= max_w && th >= max_h {
+        return None;
+    }
+    let bucket = |v: u32, max: u32| -> u32 {
+        // 上限本身小于网格宽度（微型视频资产，如 12px 缩略图）时 clamp
+        // 的 min>max 会 panic：直接取 max。
+        if max <= TARGET_SIZE_ALIGN {
+            return max;
+        }
+        let aligned = v.div_ceil(TARGET_SIZE_ALIGN) * TARGET_SIZE_ALIGN;
+        aligned.clamp(TARGET_SIZE_ALIGN, max)
+    };
+    let qw = bucket(tw, max_w);
+    let qh = bucket(th, max_h);
+    if qw >= max_w && qh >= max_h {
+        None
+    } else {
+        Some((qw, qh))
+    }
+}
+
+/// Normalize a caller-requested size against the actual source video.
+///
+/// Returns `None` when the request would scale to source resolution or larger
+/// (decode at native size, no sws scale). Otherwise returns a 16-pixel-aligned
+/// bucket clamped to the source dimensions.
+pub fn quantize_target_size(requested: Option<(u32, u32)>, src: (u32, u32)) -> Option<(u32, u32)> {
+    let (tw, th) = requested?;
+    quantize_bucket(tw, th, src.0, src.1)
+}
+
+pub fn quantize_pts_from_micros(time_micros: u64) -> u64 {
+    ((time_micros as f64 / 1_000_000.0).max(0.0) * 10_000.0).round() as u64
+}

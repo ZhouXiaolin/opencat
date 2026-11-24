@@ -47,7 +47,9 @@ pub struct ScriptTargetRegistry {
     /// mutations not applied). SplitText reads element boxes, and a box needs
     /// shaping — which needs the style. `ComputedTextStyle` has no `PartialEq`,
     /// so it lives here rather than inside `ScriptNodeFacts`.
-    pub text_styles: std::collections::HashMap<String, crate::style::ComputedTextStyle>,
+    pub text_styles: std::sync::Arc<
+        std::collections::HashMap<String, crate::style::ComputedTextStyle>,
+    >,
 }
 
 impl ScriptTargetRegistry {
@@ -101,9 +103,11 @@ pub trait ScriptHost {
     }
     /// 声明树的计算文本样式（脚本写入未施加）。同步布局探针把它带进
     /// 重入的 resolver，使文本盒测量按当前样式而非默认字号整形。
-    fn text_styles(&self) -> &std::collections::HashMap<String, crate::style::ComputedTextStyle> {
+    fn text_styles(
+        &self,
+    ) -> &std::sync::Arc<std::collections::HashMap<String, crate::style::ComputedTextStyle>> {
         static EMPTY: std::sync::OnceLock<
-            std::collections::HashMap<String, crate::style::ComputedTextStyle>,
+            std::sync::Arc<std::collections::HashMap<String, crate::style::ComputedTextStyle>>,
         > = std::sync::OnceLock::new();
         EMPTY.get_or_init(Default::default)
     }

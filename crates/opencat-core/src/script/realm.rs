@@ -249,9 +249,12 @@ impl<C: JsContext> ScriptRealm<C> {
 }
 
 impl<C: JsContext> ScriptHost for ScriptRealm<C> {
-    fn text_styles(&self) -> &HashMap<String, crate::style::ComputedTextStyle> {
-        static EMPTY: std::sync::OnceLock<HashMap<String, crate::style::ComputedTextStyle>> =
-            std::sync::OnceLock::new();
+    fn text_styles(
+        &self,
+    ) -> &std::sync::Arc<HashMap<String, crate::style::ComputedTextStyle>> {
+        static EMPTY: std::sync::OnceLock<
+            std::sync::Arc<HashMap<String, crate::style::ComputedTextStyle>>,
+        > = std::sync::OnceLock::new();
         self.target_registry
             .as_ref()
             .map(|registry| &registry.text_styles)

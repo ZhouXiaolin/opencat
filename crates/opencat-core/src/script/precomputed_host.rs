@@ -9,7 +9,7 @@ use std::collections::HashMap;
 /// Web side runs scripts natively in JS and passes mutations via insert().
 pub struct PrecomputedScriptHost {
     mutations: HashMap<ScriptDriverId, StyleMutations>,
-    text_styles: std::collections::HashMap<String, crate::style::ComputedTextStyle>,
+    text_styles: std::sync::Arc<HashMap<String, crate::style::ComputedTextStyle>>,
 }
 
 impl PrecomputedScriptHost {
@@ -33,7 +33,7 @@ impl PrecomputedScriptHost {
 
     pub fn set_text_styles(
         &mut self,
-        styles: std::collections::HashMap<String, crate::style::ComputedTextStyle>,
+        styles: std::sync::Arc<HashMap<String, crate::style::ComputedTextStyle>>,
     ) {
         self.text_styles = styles;
     }
@@ -58,7 +58,7 @@ impl Default for PrecomputedScriptHost {
 }
 
 impl ScriptHost for PrecomputedScriptHost {
-    fn text_styles(&self) -> &HashMap<String, crate::style::ComputedTextStyle> {
+    fn text_styles(&self) -> &std::sync::Arc<HashMap<String, crate::style::ComputedTextStyle>> {
         &self.text_styles
     }
 

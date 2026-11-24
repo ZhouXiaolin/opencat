@@ -7,7 +7,8 @@
 //!   执行端对「这是第几帧」零依赖。`FrameJob::label` 只是日志/dump 标签。
 //! - 后端实现不碰 [`OutputFormat`](super::OutputFormat)/flume——运输带
 //!   细节全部住 [`StreamRunner`]。
-//! - `OC_GPU_PIPELINE` 只选择 GPU 或 CPU。GPU backend 固定为 Vulkan。
+//! - `OC_GPU_PIPELINE` 只选择 GPU 或 CPU。真 GPU 的 backend 固定为 Vulkan；
+//!   SwiftShader 只服务 ANGLE/wgpu 的 GL/WEBGPU 流，Skia 2D 走 CPU 光栅。
 //!
 //! 原生 EGL/Metal/WGL 不再是离线 engine 的生产渲染 backend。
 
@@ -236,8 +237,10 @@ impl RenderTarget for CpuRenderTarget {
     }
 }
 
-/// 按 GPU 开关建执行端。Windows/Linux 的 GPU backend 固定为 Vulkan；
-/// `OC_ANGLE_SWIFTSHADER` 只选择 Vulkan device。
+/// 按 GPU 开关建执行端。真 GPU 走 Vulkan 合成器（Skia 与 ANGLE/wgpu 共享设备）；
+/// `OC_ANGLE_SWIFTSHADER`（无 GPU 的软渲染腿）只把 ANGLE/wgpu 留在 SwiftShader，
+/// Skia 2D 换 Skia 自有 CPU 光栅——SwiftShader 把同样的 2D 流光栅在 Vulkan 上会
+/// 慢一倍以上（inspector 66k 点阵实测 241ms vs 106ms），且像素更远离 swgl 参考。
 pub fn make_render_target(
     width: u32,
     height: u32,
@@ -245,7 +248,9 @@ pub fn make_render_target(
     prefetch: Option<std::sync::Arc<crate::media::prefetch::VideoPrefetchPool>>,
 ) -> Result<Box<dyn RenderTarget>> {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    let target: Box<dyn RenderTarget> = if crate::gpu::requested() {
+    let target: Box<dyn RenderTarget> = if crate::gpu::requested()
+        && !crate::gpu::angle::swiftshader_requested()
+    {
         Box::new(VkRenderTarget::new(width, height, fps, prefetch)?)
     } else {
         Box::new(CpuRenderTarget::new(width, height, fps, prefetch)?)

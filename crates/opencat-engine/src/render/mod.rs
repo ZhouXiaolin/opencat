@@ -4,6 +4,7 @@ use anyhow::{Result, anyhow};
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod async_rb;
+pub mod charter;
 pub mod executor;
 pub mod frame;
 pub mod target;
@@ -551,12 +552,22 @@ pub fn render_from_source_with_base(
             for &i in frames.iter().filter(|&&i| i < frame_count) {
                 let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
                 let ts = timing.then(std::time::Instant::now);
-                let render = pipeline.render_frame(i)?;
+                let mut render = pipeline.render_frame(i)?;
                 if let Some(t) = ts {
                     eprintln!(
                         "[timing-script] f{i} script={:.1}ms",
                         t.elapsed().as_secs_f64() * 1e3
                     );
+                }
+                // CPU 光栅不自己执行 GPU 流：主线程先行跑有序 GPU 段回填
+                // plan（同线程 TLS，与收编前 target 内执行等价）。
+                if !target.consumes_gpu_streams()
+                    && let Some(gpu) = render.gpu.as_ref()
+                {
+                    if let Some(dir) = std::env::var_os("OC_DUMP_GPU_STREAM") {
+                        dump_gpu_streams(std::path::Path::new(&dir), gpu, i);
+                    }
+                    cpu_execute_gpu_streams(&mut render.media, gpu)?;
                 }
                 let rgba = target.execute(FrameJob {
                     render,
@@ -595,26 +606,46 @@ pub fn render_from_source_with_base(
                 (info.width, info.height)
             };
 
-            // ── flume 三级流水线（Vulkan 与 CPU 光栅同一条）────────────
-            // script（主线程；V8 isolate 非 Send 不能搬家）→ gpu 执行线程
-            // （ANGLE/Skia 上下文 + media_ctx 归它所有）→ x264（编码在
-            // `encode_rgba_frames` 内与渲染交错）。帧序 = channel FIFO，
-            // 各阶段内部严格串行——frame=f(t) 确定性不变。loader 是 open 后
-            // 只读的 Arc 共享，纹理登记处归执行线程；背压 2 帧。
+            // ── flume 流水线（Vulkan 与 CPU 光栅同一条）────────────
+            // script（主线程；V8 isolate 非 Send 不能搬家）→ GPU 中转线程
+            // （唯一有序：GL/wgpu 流执行回填 plan；Vulkan 腿纯转发，流执行
+            // 留在 VK 执行线程的 ANGLE 上下文）→ N 个 2D 光栅 worker（每份
+            // 独立 target/缓存）→ x264（编码在 `encode_rgba_frames` 内与
+            // 渲染交错）。帧序 = lane 化 channel FIFO（`label % N` 分发）+
+            // recv_px 重排，各阶段内部严格串行——frame=f(t) 确定性不变。
+            // loader 是 open 后只读的 Arc 共享，纹理登记处归执行线程；背压
+            // 2 帧。
             // Skia 的 GrDirectContext 非 Send（rust-skia 保守禁跨线程）——
             // 执行线程经 StreamRunner 自建 target（会话/缓存/media_ctx 归
             // 它所有），主线程零 GPU 状态。Png、MP4 与单帧统一经工厂选择
             // Vulkan 或 CPU；CPU 后端同样吃这条流水线（光栅 106ms/帧 时
-            // 与 script、x264 重叠，inspector 242→223s，md5 不变）。
+            // 与 script、x264 重叠，inspector 242→223s，md5 不变）。CPU 软
+            // 光栅按自动推导（`OC_RASTER_WORKERS` 可覆盖）帧级并行 2D 段；
+            // Vulkan 腿固定 workers=1。
             let (rb_tx, rb_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
+            let vulkan_leg = crate::gpu::requested() && !crate::gpu::angle::swiftshader_requested();
+            let charter = charter::init(
+                if vulkan_leg {
+                    charter::Leg::Vulkan
+                } else {
+                    charter::Leg::CpuRaster
+                },
+                aligned_info.0,
+                aligned_info.1,
+            );
+            charter::log(charter);
+            let workers = charter.workers;
             let runner = StreamRunner::spawn(
                 {
                     let pool = prefetch_pool.clone();
-                    move || make_render_target(aligned_info.0, aligned_info.1, info.fps, pool)
+                    move || make_render_target(aligned_info.0, aligned_info.1, info.fps, pool.clone())
                 },
                 pipeline.loader_arc().clone(),
                 Some(rb_rx),
                 prefetch_pool.clone(),
+                workers,
+                !vulkan_leg,
+                range.start,
             )?;
 
             // 段首预热一帧再丢弃：进程内第一帧的脚本相位（TLA 模块的
@@ -641,7 +672,7 @@ pub fn render_from_source_with_base(
                                 t.elapsed().as_secs_f64() * 1e3
                             );
                         }
-                        let kind = if range.start + 1 == range.end {
+                        let kind = if range.start + workers as u32 >= range.end {
                             FrameKind::Last
                         } else {
                             FrameKind::Normal
@@ -661,7 +692,12 @@ pub fn render_from_source_with_base(
             let mut script_error: Option<anyhow::Error> = None;
             let mut produce_ref: Option<std::time::Instant> = None;
             let range_end = range.end;
-            let script_lookahead = target::feed_depth("OC_FEED_LOOKAHEAD", 2);
+            // 在途帧下限 workers+2（仅 CPU 并行腿）：pending 机制让 worker
+            // 的第 i+1 帧执行才吐第 i 帧像素——recv_px(k) 要求 f_{k+N} 已提
+            // 交，lookahead 小于 N+2 且 GPU 中转慢（SwiftShader 流段）时
+            // script 节流停在 f_{k+N} 之前，三方互等死锁。Vulkan 腿维持
+            // 原值 2。
+            let script_lookahead = charter.lookahead;
             let encode_result = encode_rgba_frames(
                 output_path,
                 aligned_info.0,
@@ -684,7 +720,7 @@ pub fn render_from_source_with_base(
                             break;
                         }
                         let ts = timing.then(std::time::Instant::now);
-                        let kind = if script_next + 1 == range_end {
+                        let kind = if script_next + workers as u32 >= range_end {
                             FrameKind::Last
                         } else {
                             FrameKind::Normal
@@ -770,7 +806,16 @@ pub fn render_single_frame_from_source_with_base(
     }
 
     let mut target = make_render_target(info.width, info.height, info.fps, None)?;
-    let render = pipeline.render_frame(frame_index)?;
+    let mut render = pipeline.render_frame(frame_index)?;
+    // CPU 光栅不自己执行 GPU 流：调用线程先行跑有序 GPU 段回填 plan。
+    if !target.consumes_gpu_streams()
+        && let Some(gpu) = render.gpu.as_ref()
+    {
+        if let Some(dir) = std::env::var_os("OC_DUMP_GPU_STREAM") {
+            dump_gpu_streams(std::path::Path::new(&dir), gpu, frame_index);
+        }
+        cpu_execute_gpu_streams(&mut render.media, gpu)?;
+    }
     let exec_result = target.execute(FrameJob {
         render,
         loader: pipeline.loader(),

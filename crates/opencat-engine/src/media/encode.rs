@@ -28,8 +28,8 @@ use crate::media::decode::AudioTrack;
 pub struct Mp4Config {
     pub crf: u8,
     pub preset: String,
-    /// libx264 编码线程数；`None` = ffmpeg 默认（按核数自动，单进程渲染正合适）。
-    /// 多线程并行渲染时每段钳小，避免 N 个 worker × 24 编码线程超额。
+    /// libx264 编码线程数；`None` = 渲染章程按腿与帧尺寸推导
+    /// （`OC_X264_THREADS` 可覆盖）。多线程并行渲染时每段钳小。
     pub threads: Option<u32>,
 }
 
@@ -188,9 +188,10 @@ pub fn encode_rgba_frames(
     if video_codec.id() == codec::Id::H264 {
         encode_options.set("crf", &config.crf.to_string());
         encode_options.set("preset", &config.preset);
-        if let Some(threads) = config.threads {
-            encode_options.set("threads", &threads.to_string());
-        }
+        let threads = config
+            .threads
+            .unwrap_or_else(|| crate::render::charter::encode_threads());
+        encode_options.set("threads", &threads.to_string());
     }
     let video_encoder = video_encoder_ctx.open_as_with(video_codec, encode_options)?;
     let video_packet_time_base = nominal_time_base;

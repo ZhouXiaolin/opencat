@@ -131,14 +131,19 @@ pub struct MediaContext {
 
 impl MediaContext {
     pub fn new() -> Self {
-        Self::with_video_frame_cache(64)
+        Self::with_media_caps(64, 4)
     }
 
     /// 自定义解码帧 LRU 容量。实时解码线程传 0 关掉帧缓存（它的帧窗口
     /// 本身就是缓存，再叠一层只会多占内存）。
     pub fn with_video_frame_cache(video_frames: usize) -> Self {
+        Self::with_media_caps(video_frames, 4)
+    }
+
+    /// 解码帧 LRU 与每素材 lane 上限都按渲染章程收紧（多 worker 分摊总驻留）。
+    pub fn with_media_caps(video_frames: usize, lanes_per_asset: usize) -> Self {
         Self {
-            videos: VideoDecodeCache::new(),
+            videos: VideoDecodeCache::with_max_lanes_per_asset(lanes_per_asset),
             images: HashMap::new(),
             static_images: HashMap::new(),
             scaled_images: HashMap::new(),

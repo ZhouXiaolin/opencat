@@ -118,11 +118,11 @@ impl VideoDecoder {
         let time_base = stream.time_base();
 
         let mut codec_ctx = ffmpeg::codec::context::Context::from_parameters(stream.parameters())?;
-        let num_cpus = num_cpus::get().clamp(1, 16);
-        if num_cpus > 1 {
+        let decode_threads = crate::render::charter::decode_threads();
+        if decode_threads > 1 {
             codec_ctx.set_threading(Config {
                 kind: Type::Frame,
-                count: num_cpus,
+                count: decode_threads,
                 ..Default::default()
             });
         }
@@ -859,11 +859,11 @@ pub fn decode_audio_to_f32_stereo(path: &Path, target_rate: u32) -> Result<Audio
     let stream_index = stream.index();
 
     let mut codec_ctx = codec::context::Context::from_parameters(stream.parameters())?;
-    let num_cpus = num_cpus::get().clamp(1, 16);
-    if num_cpus > 1 {
+    let decode_threads = crate::render::charter::decode_threads();
+    if decode_threads > 1 {
         codec_ctx.set_threading(Config {
             kind: Type::Frame,
-            count: num_cpus,
+            count: decode_threads,
             ..Default::default()
         });
     }

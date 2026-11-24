@@ -40,6 +40,7 @@ pub struct DefaultPipeline<S: JsContext> {
     /// time. Hosts consume the current frame's entries via
     /// [`crate::ir::FrameMediaPlan::generated_images`], not this field.
     generated_images: GeneratedImageTable,
+    gpu_targets_executed: std::collections::HashSet<String>,
 }
 
 impl<S: JsContext> DefaultPipeline<S> {
@@ -66,6 +67,7 @@ impl<S: JsContext> DefaultPipeline<S> {
             display_build_session: DisplayBuildSession::new(),
             font_db,
             generated_images: GeneratedImageTable::with_max_age(DEFAULT_GENERATED_IMAGE_MAX_AGE),
+            gpu_targets_executed: std::collections::HashSet::new(),
         })
     }
 
@@ -173,6 +175,7 @@ impl<S: JsContext> Pipeline for DefaultPipeline<S> {
             &mut self.catalog,
             &mut self.scripts,
             &mut self.generated_images,
+            &mut self.gpu_targets_executed,
         )?;
         // GPU 流段由 pipeline 组装时从脚本侧取走（见 frame.rs）。
         Ok(RenderFrame { draw, media, gpu })

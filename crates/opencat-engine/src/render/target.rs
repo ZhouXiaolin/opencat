@@ -2,9 +2,10 @@
 //!
 //! 红线（评审拍板）：
 //! - [`RenderTarget::execute`] 吃一帧纯数据 [`FrameJob`]，**不收帧号**——
-//!   帧序由调用方（script 侧 frame=f(t)）与 [`StreamRunner`] 的通道 FIFO
-//!   承载；重叠流水线（render(N+1) 与 execute(N) 分线程重叠）的命脉就是
-//!   执行端对「这是第几帧」零依赖。`FrameJob::label` 只是日志/dump 标签。
+//!   帧序由调用方（script 侧 frame=f(t)）与 [`StreamRunner`] 的 lane 化
+//!   通道 FIFO + `recv_px` 重排承载；重叠流水线（render(N+1) 与
+//!   execute(N) 分线程重叠）的命脉就是执行端对「这是第几帧」零依赖。
+//!   `FrameJob::label` 只是日志/dump 标签与 lane 分发/重排凭据。
 //! - 后端实现不碰 [`OutputFormat`](super::OutputFormat)/flume——运输带
 //!   细节全部住 [`StreamRunner`]。
 //! - `OC_GPU_PIPELINE` 只选择 GPU 或 CPU。真 GPU 的 backend 固定为 Vulkan；
@@ -46,6 +47,12 @@ pub trait RenderTarget {
     fn set_pixel_recycle(&mut self, rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>) {
         let _ = rx;
     }
+    /// 本 target 是否自己消费 `RenderFrame.gpu`（Vulkan 腿在 execute_render
+    /// 里执行 GL/wgpu 流）。CPU 光栅返回 false：调用方必须先跑有序 GPU
+    /// 阶段（回填 plan）再 execute。
+    fn consumes_gpu_streams(&self) -> bool {
+        false
+    }
 }
 
 /// 工厂产物（`Box<dyn RenderTarget>`）直接当 target 用：StreamRunner 的
@@ -61,6 +68,9 @@ impl RenderTarget for Box<dyn RenderTarget> {
     }
     fn set_pixel_recycle(&mut self, rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>) {
         (**self).set_pixel_recycle(rx)
+    }
+    fn consumes_gpu_streams(&self) -> bool {
+        (**self).consumes_gpu_streams()
     }
 }
 
@@ -86,7 +96,10 @@ impl VkRenderTarget {
         fps: u32,
         prefetch: Option<std::sync::Arc<crate::media::prefetch::VideoPrefetchPool>>,
     ) -> Result<Self> {
-        let mut media_ctx = MediaContext::new();
+        let mut media_ctx = MediaContext::with_media_caps(
+            super::charter::media_frames_per_worker(),
+            super::charter::lanes_per_asset(),
+        );
         media_ctx.set_composition_fps(fps);
         if let Some(pool) = prefetch {
             media_ctx.attach_prefetch_pool(pool);
@@ -119,14 +132,20 @@ impl RenderTarget for VkRenderTarget {
         self.px_recycle = rx;
     }
 
+    fn consumes_gpu_streams(&self) -> bool {
+        true
+    }
+
     fn drain(&mut self) -> Result<Option<Vec<u8>>> {
         let px = self.session.drain_render()?;
         Ok(if px.is_empty() { None } else { Some(px) })
     }
 }
 
-/// CPU 软光栅目标（三平台通用）：Skia raster surface 直接画，无 GPU 流
-/// 执行器（GPU 命令流走 CPU 回读路径 `cpu_execute_gpu_streams`）。
+/// CPU 软光栅目标（三平台通用）：Skia raster surface 直接画 2D。GPU 命令
+/// 流不在此执行——GL/wgpu 上下文线程本地且跨帧有状态，流段由调用方的
+/// 有序 GPU 阶段（[`StreamRunner`] 的中转线程 / Png、单帧的主线程）先行
+/// 执行回填 plan，到这里时 `RenderFrame.gpu` 已被消费。
 pub struct CpuRenderTarget {
     executor: EngineDrawExecutor,
     generated_cache: GeneratedImageCache,
@@ -134,6 +153,7 @@ pub struct CpuRenderTarget {
     surface_w: u32,
     surface_h: u32,
     pending: Option<Vec<u8>>,
+    px_recycle: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
 }
 
 impl CpuRenderTarget {
@@ -143,7 +163,10 @@ impl CpuRenderTarget {
         fps: u32,
         prefetch: Option<std::sync::Arc<crate::media::prefetch::VideoPrefetchPool>>,
     ) -> Result<Self> {
-        let mut media_ctx = MediaContext::new();
+        let mut media_ctx = MediaContext::with_media_caps(
+            super::charter::media_frames_per_worker(),
+            super::charter::lanes_per_asset(),
+        );
         media_ctx.set_composition_fps(fps);
         if let Some(pool) = prefetch {
             media_ctx.attach_prefetch_pool(pool);
@@ -155,6 +178,7 @@ impl CpuRenderTarget {
             surface_w: width,
             surface_h: height,
             pending: None,
+            px_recycle: None,
         })
     }
 }
@@ -164,14 +188,7 @@ impl RenderTarget for CpuRenderTarget {
         let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
         let t0 = timing.then(std::time::Instant::now);
         let mut frame = job.render.draw;
-        let mut media_plan = job.render.media;
-        if let Some(gpu) = &job.render.gpu {
-            if let Some(dir) = std::env::var_os("OC_DUMP_GPU_STREAM") {
-                super::dump_gpu_streams(std::path::Path::new(&dir), gpu, job.label);
-            }
-            super::cpu_execute_gpu_streams(&mut media_plan, gpu)?;
-        }
-        let t_gpu = t0.map(|t| t.elapsed());
+        let media_plan = &job.render.media;
 
         let mut surface = skia_safe::surfaces::raster_n32_premul((
             self.surface_w as i32,
@@ -188,7 +205,7 @@ impl RenderTarget for CpuRenderTarget {
 
         super::frame::execute_render_frame(
             &mut frame,
-            &media_plan,
+            media_plan,
             job.loader,
             super::frame::FrameExec {
                 executor: &mut self.executor,
@@ -206,7 +223,13 @@ impl RenderTarget for CpuRenderTarget {
             skia_safe::AlphaType::Premul,
             None,
         );
-        let mut rgba = vec![0u8; (self.surface_w as usize) * (self.surface_h as usize) * 4];
+        let px_len = (self.surface_w as usize) * (self.surface_h as usize) * 4;
+        let mut rgba = self
+            .px_recycle
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+            .filter(|buf| buf.len() == px_len)
+            .unwrap_or_else(|| vec![0u8; px_len]);
         let read_ok = image.read_pixels(
             &image_info,
             rgba.as_mut_slice(),
@@ -219,12 +242,12 @@ impl RenderTarget for CpuRenderTarget {
         }
         if let Some(t0) = t0 {
             let t_end = t0.elapsed();
-            // script 分段由编排层打（[timing-script]）；本行只覆盖执行段。
+            // script 分段由编排层打（[timing-script]）；GPU 流段由有序 GPU
+            // 阶段打（[timing-gpu]）；本行只覆盖 2D 光栅段。
             eprintln!(
-                "[timing-cpu] f{} gpu-stream={:.1}ms draw={:.1}ms readback={:.1}ms total={:.1}ms",
+                "[timing-cpu] f{} draw={:.1}ms readback={:.1}ms total={:.1}ms",
                 job.label,
-                (t_gpu.unwrap_or_default()).as_secs_f64() * 1e3,
-                (t_draw.unwrap_or_default() - t_gpu.unwrap_or_default()).as_secs_f64() * 1e3,
+                (t_draw.unwrap_or_default()).as_secs_f64() * 1e3,
                 (t_end - t_draw.unwrap_or_default()).as_secs_f64() * 1e3,
                 t_end.as_secs_f64() * 1e3,
             );
@@ -234,6 +257,10 @@ impl RenderTarget for CpuRenderTarget {
 
     fn drain(&mut self) -> Result<Option<Vec<u8>>> {
         Ok(self.pending.take())
+    }
+
+    fn set_pixel_recycle(&mut self, rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>) {
+        self.px_recycle = rx;
     }
 }
 
@@ -269,19 +296,56 @@ pub fn feed_depth(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-/// 三级重叠流水线的执行端运输带（原 GPU 分支手写编排的收编）：
+/// CPU 软光栅 worker 数的自动推导：只用静态事实（核数 × 帧尺寸），
+/// 不读运行时负载——同一输入必须产出同样字节，参数不许随机器忙闲漂移。
+/// `OC_RASTER_WORKERS`（1..=8）只作覆盖开关。每 worker 常驻一份
+/// surface + 读回缓冲（1080p ≈ 16MB）与各自的解码/图缓存，尺寸翻倍
+/// 收敛一档以限制常驻增量的增长。
+pub fn auto_raster_workers(width: u32, height: u32) -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let pixels = u64::from(width) * u64::from(height);
+    let by_size = if pixels <= 2_073_600 {
+        4
+    } else if pixels <= 4_147_200 {
+        2
+    } else {
+        1
+    };
+    let by_cpus = (cpus / 4).clamp(1, 4);
+    by_size.min(by_cpus).max(1)
+}
+
+pub fn raster_workers_from_env(width: u32, height: u32) -> usize {
+    std::env::var("OC_RASTER_WORKERS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|v| (1..=8).contains(v))
+        .unwrap_or_else(|| auto_raster_workers(width, height))
+}
+
+/// 执行端运输带的拓扑（原 GPU 分支手写编排的收编 + 帧级 2D 并行）：
 ///
-/// `script 线程产 RenderFrame → (flume, 背压 6) → 执行线程
-/// execute(FrameJob) → (flume, 背压 6) → 像素`。
+/// `script 主线程产 RenderFrame → (flume, 背压 6) → GPU 中转线程
+/// （唯一有序：GL/wgpu 流执行回填，`label % N` 分发）→ (flume×N, 背压 6)
+/// → N 个 2D 光栅 worker（纯 CPU：Skia raster + 各自的 media_ctx/缓存）
+/// → (flume×N, 像素合计背压 6) → `recv_px` 按帧序重排`。
 ///
-/// 帧序 = 双通道 FIFO，各阶段内部严格串行——frame=f(t) 确定性不变。
-/// 会话在线程闭包内经 `make_target` 自建（GL/Skia 上下文非 Send）；
-/// 错误经槽位传递，`recv_px`/`finish` 处显式浮出。
+/// GL/wgpu 上下线程本地且跨帧有状态（纹理/FBO/program 句柄跨帧引用），
+/// 流执行必须全局单线程有序；worker 只复制纯 CPU 缓存，吃回填后的帧。
+/// Vulkan 腿（`execute_gpu_stage=false`）中转线程纯转发——流执行仍在
+/// VK 执行线程自己的 ANGLE 上下文里，N 固定 1。
+/// 像素带 `label` 出站，`recv_px` 按 `expected % N` 选 lane 取头部并断言
+/// label，乱序即报错。错误经槽位传递，`recv_px`/`finish` 处显式浮出。
 pub struct StreamRunner {
-    tx_frame: Option<flume::Sender<(u32, RenderFrame, FrameKind)>>,
-    rx_px: flume::Receiver<Vec<u8>>,
+    tx_gpu: Option<flume::Sender<(u32, RenderFrame, FrameKind)>>,
+    tx_lanes: Vec<flume::Sender<(u32, RenderFrame, FrameKind)>>,
+    rx_pxs: Vec<flume::Receiver<(u32, Vec<u8>)>>,
+    /// 编码端下一次要的帧序号（`recv_px` 只被主线程回调调用）。
+    next_px: std::cell::Cell<u32>,
     error: Arc<Mutex<Option<String>>>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handles: Vec<std::thread::JoinHandle<()>>,
     hints: Option<(
         Arc<EngineLoader>,
         Arc<crate::media::prefetch::VideoPrefetchPool>,
@@ -296,89 +360,179 @@ pub enum FrameKind {
 }
 
 impl StreamRunner {
-    /// 启动执行线程。`make_target` 在线程内调用（产物留在该线程直到
-    /// `finish`）；背压与通道拓扑固定——编码回调每推进一帧 script、
-    /// 取一帧像素的节奏由编排层保持（submit 先于 recv_px）。
+    /// 启动 1 个 GPU 中转线程 + `workers` 个 2D 光栅线程（≥1）。
+    /// `execute_gpu_stage=true`（CPU 软光栅腿）时中转线程执行 GL/wgpu
+    /// 流段（线程本地 CPU_GL 懒建，全局唯一上下文集合）；false（Vulkan
+    /// 腿）时纯转发，流执行留在 VK 执行线程。`make_target` 在各光栅线程
+    /// 内调用（产物留在该线程直到 `finish`）；背压与通道拓扑固定——GPU
+    /// 与帧通道各深 `OC_FEED_FRAME_Q`，像素通道合计深 `OC_FEED_PX_Q`（按
+    /// worker 均分）。编码回调每推进一帧 script、取一帧像素的节奏由编排
+    /// 层保持（submit 先于 recv_px）。`first_label` 是像素消费起点（段首
+    /// 预热帧不产像素）；`px_recycle` 只接给 0 号 lane（回收 receiver
+    /// 单消费者，Vulkan 腿 workers=1 与原行为一致）。
     pub fn spawn<T, F>(
         make_target: F,
         loader: Arc<EngineLoader>,
-        px_recycle: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+        mut px_recycle: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
         prefetch: Option<Arc<crate::media::prefetch::VideoPrefetchPool>>,
+        workers: usize,
+        execute_gpu_stage: bool,
+        first_label: u32,
     ) -> Result<Self>
     where
         T: RenderTarget + 'static,
-        F: FnOnce() -> Result<T> + Send + 'static,
+        F: Fn() -> Result<T> + Clone + Send + 'static,
     {
+        let workers = workers.max(1);
         let hints = prefetch.map(|pool| (Arc::clone(&loader), pool));
-        let (tx_frame, rx_frame) = flume::bounded::<(u32, RenderFrame, FrameKind)>(feed_depth(
-            "OC_FEED_FRAME_Q",
-            6,
-        ));
-        let (tx_px, rx_px) = flume::bounded::<Vec<u8>>(feed_depth("OC_FEED_PX_Q", 6));
+        let c = super::charter::current();
+        let gpu_depth = c.gpu_q;
+        let frame_depth = c.frame_q;
+        let px_depth = c.px_q;
+        let (tx_gpu, rx_gpu) = flume::bounded::<(u32, RenderFrame, FrameKind)>(gpu_depth);
+        let mut tx_lanes = Vec::with_capacity(workers);
+        let mut px_txs = Vec::with_capacity(workers);
+        let mut rx_pxs = Vec::with_capacity(workers);
+        let mut rx_lanes = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let (tx, rx) = flume::bounded::<(u32, RenderFrame, FrameKind)>(frame_depth);
+            tx_lanes.push(tx);
+            rx_lanes.push(rx);
+            let (tx_px, rx_px) = flume::bounded::<(u32, Vec<u8>)>(px_depth);
+            px_txs.push(tx_px);
+            rx_pxs.push(rx_px);
+        }
         let error: Arc<Mutex<Option<String>>> = Arc::default();
-        let err_slot = error.clone();
-        let handle = std::thread::Builder::new()
-            .name("oc-gpu-exec".into())
-            .spawn(move || {
-                let mut target = match make_target() {
-                    Ok(t) => t,
-                    Err(e) => {
-                        *err_slot.lock().unwrap() = Some(format!("会话创建: {e:#}"));
-                        return;
-                    }
-                };
-                if let Some(rx) = px_recycle {
-                    target.set_pixel_recycle(Some(rx));
-                }
-                let mut prev_discard = true;
-                while let Ok((label, rf, kind)) = rx_frame.recv() {
-                    let job = FrameJob {
-                        render: rf,
-                        loader: loader.as_ref(),
-                        label,
-                    };
-                    match target.execute(job) {
-                        Ok(px) => {
-                            if !prev_discard {
-                                if let Some(px) = px {
-                                    if tx_px.send(px).is_err() {
-                                        break; // 编码端提前收场
-                                    }
+        let mut handles = Vec::with_capacity(workers + 1);
+        {
+            let err_slot = error.clone();
+            let lane_txs = tx_lanes.clone();
+            handles.push(
+                std::thread::Builder::new()
+                    .name("oc-gpu-stage".into())
+                    .spawn(move || {
+                        while let Ok((label, mut rf, kind)) = rx_gpu.recv() {
+                            if execute_gpu_stage
+                                && let Some(gpu) = rf.gpu.take()
+                            {
+                                let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                                let t0 = timing.then(std::time::Instant::now);
+                                if let Some(dir) = std::env::var_os("OC_DUMP_GPU_STREAM") {
+                                    super::dump_gpu_streams(std::path::Path::new(&dir), &gpu, label);
+                                }
+                                if let Err(e) =
+                                    super::cpu_execute_gpu_streams(&mut rf.media, &gpu)
+                                {
+                                    *err_slot.lock().unwrap() =
+                                        Some(format!("f{label}: gpu 流段: {e:#}"));
+                                    break;
+                                }
+                                if let Some(t0) = t0 {
+                                    eprintln!(
+                                        "[timing-gpu] f{} streams={:.1}ms",
+                                        label,
+                                        t0.elapsed().as_secs_f64() * 1e3
+                                    );
                                 }
                             }
-                            prev_discard = kind == FrameKind::Warmup;
-                            if kind == FrameKind::Last {
-                                if !prev_discard {
-                                    if let Ok(Some(px)) = target.drain() {
-                                        let _ = tx_px.send(px);
-                                    }
-                                }
-                                break;
+                            let lane = (label as usize) % lane_txs.len();
+                            if lane_txs[lane].send((label, rf, kind)).is_err() {
+                                break; // 下游收场
                             }
                         }
-                        Err(e) => {
-                            *err_slot.lock().unwrap() = Some(format!("f{label}: {e:#}"));
-                            break;
+                        // lane_txs 随闭包结束 drop：worker 端 recv 失败退出。
+                    })?,
+            );
+        }
+        for (lane, rx_frame) in rx_lanes.into_iter().enumerate() {
+            let err_slot = error.clone();
+            let loader = Arc::clone(&loader);
+            let make = make_target.clone();
+            let tx_px = px_txs[lane].clone();
+            let px_recycle = if lane == 0 { px_recycle.take() } else { None };
+            handles.push(
+                std::thread::Builder::new()
+                    .name(format!("oc-raster-{lane}"))
+                    .spawn(move || {
+                        let mut target = match make() {
+                            Ok(t) => t,
+                            Err(e) => {
+                                *err_slot.lock().unwrap() = Some(format!("会话创建: {e:#}"));
+                                return;
+                            }
+                        };
+                        if let Some(rx) = px_recycle {
+                            target.set_pixel_recycle(Some(rx));
                         }
-                    }
-                }
-                // tx_px 随闭包结束 drop：script 端 send 失败、编码端
-                // recv 失败，都能感知收场。
-            })?;
+                        let mut prev_discard = true;
+                        let mut prev_label: Option<u32> = None;
+                        while let Ok((label, rf, kind)) = rx_frame.recv() {
+                            let job = FrameJob {
+                                render: rf,
+                                loader: loader.as_ref(),
+                                label,
+                            };
+                            match target.execute(job) {
+                                Ok(px) => {
+                                    if !prev_discard {
+                                        if let Some(px) = px {
+                                            let out_label = prev_label.expect(
+                                                "execute 返回像素意味着上一帧已执行",
+                                            );
+                                            if tx_px.send((out_label, px)).is_err() {
+                                                break; // 编码端提前收场
+                                            }
+                                        }
+                                    }
+                                    prev_label = Some(label);
+                                    prev_discard = kind == FrameKind::Warmup;
+                                    if kind == FrameKind::Last {
+                                        if !prev_discard {
+                                            if let Ok(Some(px)) = target.drain() {
+                                                let _ = tx_px.send((label, px));
+                                            }
+                                        }
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    *err_slot.lock().unwrap() = Some(format!("f{label}: {e:#}"));
+                                    break;
+                                }
+                            }
+                        }
+                        // 帧通道关闭（finish）而本 lane 未收过 Last：
+                        // 序列末帧像素还在 pending 里，补发后退出。
+                        if !prev_discard
+                            && let (Some(out_label), Ok(Some(px))) = (prev_label, target.drain())
+                        {
+                            let _ = tx_px.send((out_label, px));
+                        }
+                        // tx_px 随闭包结束 drop：script 端 send 失败、编码端
+                        // recv 失败，都能感知收场。
+                    })?,
+            );
+        }
         Ok(Self {
-            tx_frame: Some(tx_frame),
-            rx_px,
+            tx_gpu: Some(tx_gpu),
+            tx_lanes,
+            rx_pxs,
+            next_px: std::cell::Cell::new(first_label),
             error,
-            handle: Some(handle),
+            handles,
             hints,
         })
+    }
+
+    fn lane_of(&self, label: u32) -> usize {
+        (label as usize) % self.rx_pxs.len()
     }
 
     pub fn submit(&self, label: u32, render: RenderFrame, kind: FrameKind) {
         if let Some((loader, pool)) = &self.hints {
             pool.hint_render_frame(&render, loader);
         }
-        if let Some(tx) = &self.tx_frame {
+        if let Some(tx) = &self.tx_gpu {
             let _ = tx.send((label, render, kind));
         }
     }
@@ -387,24 +541,37 @@ impl StreamRunner {
         if let Some((loader, pool)) = &self.hints {
             pool.hint_render_frame(&render, loader);
         }
-        match &self.tx_frame {
+        match &self.tx_gpu {
             Some(tx) => tx.try_send((label, render, kind)).is_ok(),
             None => false,
         }
     }
 
     pub fn queue_len(&self) -> usize {
-        self.tx_frame.as_ref().map(|tx| tx.len()).unwrap_or(0)
+        self.tx_gpu.as_ref().map(|tx| tx.len()).unwrap_or(0)
+            + self.tx_lanes.iter().map(|tx| tx.len()).sum::<usize>()
     }
 
-    /// 取下一帧像素（执行线程死了则报槽位错误）。
+    /// 取下一帧像素（执行线程死了则报槽位错误）。像素按帧序号重排：
+    /// `expected % N` 选 lane，lane FIFO 头部 label 必须等于 expected，
+    /// 任何乱序/丢帧在此硬报错。
     pub fn recv_px(&self) -> Result<Vec<u8>> {
         if let Some(e) = self.error.lock().unwrap().as_ref() {
             anyhow::bail!("gpu 执行线程: {e}");
         }
-        self.rx_px
+        let expected = self.next_px.get();
+        let lane = self.lane_of(expected);
+        let (label, px) = self
+            .rx_pxs
+            .get(lane)
+            .ok_or_else(|| anyhow!("像素 lane {lane} 不存在（workers={}）", self.rx_pxs.len()))?
             .recv()
-            .map_err(|_| anyhow!("gpu 执行线程提前收场（无更多像素）"))
+            .map_err(|_| anyhow!("gpu 执行线程提前收场（无更多像素）"))?;
+        if label != expected {
+            anyhow::bail!("像素乱序: 期望 f{expected}，lane {lane} 实得 f{label}");
+        }
+        self.next_px.set(expected + 1);
+        Ok(px)
     }
 
     /// 显式检查执行端错误（编码回调里每帧先查再取，与收编前一致）。
@@ -417,8 +584,9 @@ impl StreamRunner {
 
     /// 收场：drop 帧通道让执行线程 recv 失败自然退出，join 并浮出错误。
     pub fn finish(mut self) -> Result<()> {
-        self.tx_frame = None; // script 已推进完（或中途错），执行线程自然退出
-        if let Some(handle) = self.handle.take() {
+        self.tx_gpu = None; // script 已推进完（或中途错），执行线程自然退出
+        self.tx_lanes.clear();
+        for handle in self.handles.drain(..) {
             let _ = handle.join();
         }
         match self.error.lock().unwrap().take() {

@@ -118,6 +118,7 @@ impl EngineDrawExecutor {
     }
 
     pub fn begin_frame(&mut self) {
+        self.compiled_pictures.clear();
         self.current_path = None;
         self.current_fill_paint = Paint::default();
         let mut sp = Paint::default();

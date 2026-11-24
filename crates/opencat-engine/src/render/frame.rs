@@ -478,14 +478,17 @@ fn prepare_frame(
 // `RuntimeEffect`）：同一效果逐帧绘制时不再重复编译。宿主在会话结束/
 // 换 composition 时可调 `clear_runtime_effect_cache` 归还内存。
 thread_local! {
-    static RUNTIME_EFFECT_CACHE: std::cell::RefCell<HashMap<u64, RuntimeEffect>> =
-        std::cell::RefCell::new(HashMap::new());
+    static RUNTIME_EFFECT_CACHE: std::cell::RefCell<
+        opencat_core::cache::lru::BoundedLruCache<u64, RuntimeEffect>,
+    > = std::cell::RefCell::new(opencat_core::cache::lru::BoundedLruCache::new(128));
 }
 
 /// 清空 SKSL 编译 memo（会话切换时宿主可选调用；不清也不影响正确性，
 /// 只是常驻内存）。
 pub fn clear_runtime_effect_cache() {
-    RUNTIME_EFFECT_CACHE.with(|c| c.borrow_mut().clear());
+    RUNTIME_EFFECT_CACHE.with(|c| {
+        *c.borrow_mut() = opencat_core::cache::lru::BoundedLruCache::new(128);
+    });
 }
 
 pub(crate) fn compile_runtime_effect_cached(
@@ -504,13 +507,14 @@ pub(crate) fn compile_runtime_effect_cached(
         return Ok(compile()?);
     }
     RUNTIME_EFFECT_CACHE.with(|c| {
-        if let Some(hit) = c.borrow().get(&hash) {
+        let mut cache = c.borrow_mut();
+        if let Some(hit) = cache.get_cloned(&hash) {
             // skia-safe 对象非 Clone；这里复用引用计数？RuntimeEffect 内部是
             // refcounted handle —— 直接 clone 句柄即可。
-            return Ok(hit.clone());
+            return Ok(hit);
         }
         let effect = compile()?;
-        c.borrow_mut().insert(hash, effect.clone());
+        cache.insert(hash, effect.clone());
         Ok(effect)
     })
 }

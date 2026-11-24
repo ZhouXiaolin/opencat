@@ -16,7 +16,14 @@ import { clearVideoCache } from './media/video-decoder';
 import { injectVideoFramesForRender, prepareCatalogVideoSources } from './media/video-frame-injector';
 import { renderEncodedDrawFrame } from './draw-ir';
 import { warmStaticSvgImage } from './draw-ir/ck-adapter';
-import { generatedImageCanvas, generatedImageRgba } from './draw-ir/decode';
+import {
+  generatedImageCanvas,
+  generatedImageRgba,
+  parseOps,
+  parseSubtrees,
+  splitSections,
+} from './draw-ir/decode';
+import { GLOP, GLOP_PAYLOAD_LEN, IMAGE_REF_TAG, OP, SECTION } from './generated/ocir-schema.generated';
 import { executeGpuStreamsForFrame, disposeGpuExecutors } from './gpu/executors';
 import { getReusableSurface, releaseReusableSurface } from './media/surface';
 import type { CompositionInfo } from './types';
@@ -73,6 +80,103 @@ function assertFrameGates(frame: number, elapsedMs: number): void {
   if (wasmBytes !== undefined && wasmBytes > wasmCapBytes) {
     throw new Error(`[gate] frame ${frame} core wasm memory ${Math.round(wasmBytes / 1048576)}MB > cap ${Math.round(wasmCapBytes / 1048576)}MB (tune ?wasmCapMB=)`);
   }
+}
+
+function collectGeneratedIds(ops: Uint8Array, into: Set<string>): void {
+  const view = new DataView(ops.buffer, ops.byteOffset, ops.byteLength);
+  for (const entry of parseOps(ops)) {
+    if (entry.opcode !== OP.IMAGE && entry.opcode !== OP.IMAGE_RECT) continue;
+    const p = entry.payloadOffset;
+    if (ops[p] !== IMAGE_REF_TAG.GENERATED) continue;
+    into.add(view.getBigUint64(p + 1, true).toString());
+  }
+}
+
+const GLOP_DRAW: ReadonlySet<number> = new Set([GLOP.DRAW_ARRAYS, GLOP.DRAW_ELEMENTS, GLOP.DRAW_ARRAYS_INSTANCED, GLOP.DRAW_ELEMENTS_INSTANCED]);
+
+function streamHasDrawCall(ops: Uint8Array): boolean {
+  let o = 0;
+  while (o < ops.byteLength) {
+    const op = ops[o];
+    const len = GLOP_PAYLOAD_LEN[op];
+    if (len === undefined) return false;
+    if (GLOP_DRAW.has(op)) return true;
+    o += 1 + Math.max(len, 0);
+  }
+  return false;
+}
+
+function filterGpuStreamsToConsumed(ir: Uint8Array): Uint8Array {
+  const sections = splitSections(ir);
+  const streamSection = sections.get(SECTION.GPU_STREAMS);
+  if (!streamSection) return ir;
+  const hv = new DataView(ir.buffer, ir.byteOffset, ir.byteLength);
+  const consumed = new Set<string>();
+  const ops = sections.get(SECTION.OPS);
+  if (ops) collectGeneratedIds(ops, consumed);
+  const subtrees = sections.get(SECTION.SUBTREES);
+  if (subtrees) for (const sub of parseSubtrees(subtrees)) collectGeneratedIds(sub, consumed);
+  const children = sections.get(SECTION.CHILDREN);
+  if (children) {
+    const r = new DataView(children.buffer, children.byteOffset, children.byteLength);
+    let o = 0;
+    const count = r.getUint32(o, true); o += 4;
+    for (let i = 0; i < count; i++) {
+      const len = r.getUint32(o, true); o += 4;
+      const rec = o;
+      if (children[rec] === 0 && children[rec + 1] === IMAGE_REF_TAG.GENERATED) {
+        consumed.add(r.getBigUint64(rec + 2, true).toString());
+      }
+      o += len;
+    }
+  }
+  const sv = new DataView(streamSection.buffer, streamSection.byteOffset, streamSection.byteLength);
+  let o = 0;
+  const streamCount = sv.getUint32(o, true); o += 4;
+  const kept: Uint8Array[] = [];
+  for (let i = 0; i < streamCount; i++) {
+    const start = o;
+    o += 8;
+    const tlen = sv.getUint32(o, true); o += 4 + tlen + 8 + 2;
+    const opsLen = sv.getUint32(o, true); o += 4 + opsLen;
+    const bytesLen = sv.getUint32(o, true); o += 4 + bytesLen;
+    const rangeCount = sv.getUint32(o, true); o += 4 + rangeCount * 8;
+    const record = streamSection.subarray(start, o);
+    const imageId = sv.getBigUint64(start, true).toString();
+    const opBytes = record.subarray(26 + tlen, 26 + tlen + opsLen);
+    if (consumed.has(imageId) || !streamHasDrawCall(opBytes)) kept.push(record);
+  }
+  if (kept.length === streamCount) return ir;
+  const sectionCount = hv.getUint32(8, true);
+  const dirEnd = 12 + sectionCount * 12;
+  const newStream = new Uint8Array(4 + kept.reduce((a, s) => a + s.byteLength, 0));
+  const nv = new DataView(newStream.buffer);
+  nv.setUint32(0, kept.length, true);
+  let w = 4;
+  for (const s of kept) { newStream.set(s, w); w += s.byteLength; }
+  const dir: [number, Uint8Array][] = [];
+  for (let i = 0; i < sectionCount; i++) {
+    const base = 12 + i * 12;
+    const id = hv.getUint32(base, true);
+    const off = hv.getUint32(base + 4, true);
+    const len = hv.getUint32(base + 8, true);
+    dir.push([id, id === SECTION.GPU_STREAMS ? newStream : ir.subarray(off, off + len)]);
+  }
+  let total = dirEnd;
+  for (const [, bytes] of dir) total += bytes.byteLength;
+  const out = new Uint8Array(total);
+  out.set(ir.subarray(0, dirEnd), 0);
+  const ov = new DataView(out.buffer);
+  ov.setUint32(8, sectionCount, true);
+  let off = dirEnd;
+  for (let i = 0; i < dir.length; i++) {
+    const base = 12 + i * 12;
+    ov.setUint32(base + 4, off, true);
+    ov.setUint32(base + 8, dir[i][1].byteLength, true);
+    out.set(dir[i][1], off);
+    off += dir[i][1].byteLength;
+  }
+  return out;
 }
 
 export class RenderSession {
@@ -181,7 +285,7 @@ export class RenderSession {
       generatedImageCanvas.delete(key);
     }
     ocLog(`rs f${frame} gl-start`);
-    this.gpuInjectedKeys = await executeGpuStreamsForFrame(result.ir);
+    this.gpuInjectedKeys = await executeGpuStreamsForFrame(filterGpuStreamsToConsumed(result.ir));
     ocLog(`rs f${frame} gl-done`);
 
     // SVG 位图资产先走浏览器 img 预解码（CanvasKit 无 svg codec）——

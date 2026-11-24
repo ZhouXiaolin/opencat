@@ -1,0 +1,5 @@
+dist/
+node_modules/
+out/
+# 构建产物：含本机绝对路径与构建时间戳，每次 build 重写，不入库
+build-manifest.json

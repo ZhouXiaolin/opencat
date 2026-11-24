@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>Liquid Pop — HeyGen WebGPU Prism Sting</title>
+    <link rel="preload" href="assets/media/heygen-prism.glb" as="fetch" crossorigin />
+    <link rel="preload" href="assets/media/heygen-wordmark-official.svg" as="image" crossorigin />
+    <link rel="preload" href="assets/media/equirect-garden.jpg" as="image" crossorigin />
+    <link rel="preload" href="assets/media/audio/heygen-liquid-pop-sfx.wav" as="audio" type="audio/wav" />
+    <script src="assets/media/gsap.min.js"></script>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { width: 1920px; height: 1080px; margin: 0; overflow: hidden; background: #f4f2ea; }
+      #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; }
+      #liquid-pop-canvas { position: absolute; inset: 0; display: block; width: 1920px; height: 1080px; }
+      .facet-src { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="liquid-pop-heygen-webgl" data-brand="heygen-webgl" data-wordmark-src="assets/media/heygen-wordmark-official.svg" data-start="0" data-duration="6" data-fps="30" data-width="1920" data-height="1080">
+      <video id="facet-video-0" class="clip facet-src" data-start="0" data-duration="6" data-track-index="10" src="assets/media/01.mp4" muted playsinline></video>
+      <video id="facet-video-1" class="clip facet-src" data-start="0" data-duration="6" data-track-index="11" src="assets/media/02.mp4" muted playsinline></video>
+      <video id="facet-video-2" class="clip facet-src" data-start="0" data-duration="6" data-track-index="12" src="assets/media/03.mp4" muted playsinline></video>
+      <video id="facet-video-3" class="clip facet-src" data-start="0" data-duration="6" data-track-index="13" src="assets/media/04.mp4" muted playsinline></video>
+      <video id="facet-video-4" class="clip facet-src" data-start="0" data-duration="6" data-track-index="14" src="assets/media/05.mp4" muted playsinline></video>
+      <video id="facet-video-5" class="clip facet-src" data-start="0" data-duration="6" data-track-index="15" src="assets/media/06.mp4" muted playsinline></video>
+      <video id="facet-video-6" class="clip facet-src" data-start="0" data-duration="6" data-track-index="16" src="assets/media/07.mp4" muted playsinline></video>
+      <video id="facet-video-7" class="clip facet-src" data-start="0" data-duration="6" data-track-index="17" src="assets/media/08.mp4" muted playsinline></video>
+      <audio id="sfx-master" data-start="0" data-duration="6" data-track-index="30" data-volume="1" src="assets/media/audio/heygen-liquid-pop-sfx.wav"></audio>
+      <canvas id="liquid-pop-canvas" class="clip" data-start="0" data-duration="6" data-track-index="1" aria-hidden="true"></canvas>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__liquidTimelineState = { time: 0 };
+      const liquidTimeline = gsap.timeline({ paused: true });
+      liquidTimeline.to(window.__liquidTimelineState, { time: 6, duration: 6, ease: "none" });
+      window.__timelines["liquid-pop-heygen-webgl"] = liquidTimeline;
+      liquidTimeline.seek(0);
+    </script>
+    <script type="module" src="./assets/main.js"></script>
+  </body>
+</html>

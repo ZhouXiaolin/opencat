@@ -83,6 +83,30 @@ pub struct FrameMediaPlan {
     pub image_draw_sizes: std::collections::HashMap<ImageRef, (u32, u32)>,
 }
 
+pub struct MediaHint<'a> {
+    pub asset_id: &'a str,
+    pub time_micros: u64,
+    pub draw_size: Option<(u32, u32)>,
+    pub color_matrix: Option<crate::media::VideoColorMatrix>,
+}
+
+impl FrameMediaPlan {
+    pub fn media_hints(&self) -> impl Iterator<Item = MediaHint<'_>> {
+        self.video_frames.iter().filter_map(|image_ref| match image_ref {
+            ImageRef::VideoFrame {
+                asset_id,
+                time_micros,
+            } => Some(MediaHint {
+                asset_id,
+                time_micros: *time_micros,
+                draw_size: self.image_draw_sizes.get(image_ref).copied(),
+                color_matrix: self.video_color_matrices.get(asset_id).copied(),
+            }),
+            _ => None,
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // wire JSON 契约（M3-④ 生成化）
 // ---------------------------------------------------------------------------

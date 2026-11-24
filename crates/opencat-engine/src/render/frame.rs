@@ -596,26 +596,11 @@ fn prefetch_frame_media(
     loader: &crate::resource::loader::EngineLoader,
     media_ctx: &MediaContext,
 ) {
-    for image_ref in &plan.video_frames {
-        let ImageRef::VideoFrame {
-            asset_id,
-            time_micros,
-        } = image_ref
-        else {
-            continue;
-        };
-        let aid = AssetId::new(ResourceKind::Video, asset_id.clone());
+    for hint in plan.media_hints() {
+        let aid = AssetId::new(ResourceKind::Video, hint.asset_id.to_string());
         let Some(path) = loader.handle(&aid).and_then(|h| h.local_path()) else {
             continue;
         };
-        let target = plan.image_draw_sizes.get(image_ref).copied();
-        let matrix = plan.video_color_matrices.get(asset_id).copied();
-        media_ctx.prefetch_video(
-            path,
-            *time_micros as f64 / 1_000_000.0,
-            target,
-            matrix,
-        );
-        media_ctx.prefetch_video_micros(path, *time_micros, target, matrix);
+        media_ctx.prefetch_video_micros(path, hint.time_micros, hint.draw_size, hint.color_matrix);
     }
 }

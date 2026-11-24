@@ -1380,7 +1380,7 @@ struct TreeAndText {
     /// 声明树里每个节点的文本样式（脚本变更未施加），realm 级。
     /// `getBoundingClientRect` 要给 SplitText 报盒子，盒子来自整形，整形要
     /// 样式 —— 样式只在这一侧可得。
-    text_styles: HashMap<String, crate::style::ComputedTextStyle>,
+    text_styles: std::sync::Arc<HashMap<String, crate::style::ComputedTextStyle>>,
     /// 脚本侧 DOM 覆盖层：动态节点（realm 级身份）+ 帧级子级视图。
     /// 节点表不随帧清空（插件的模块级草稿元素要跨帧存活），结构每帧
     /// 由 `begin_frame` 从声明树重建。
@@ -2048,7 +2048,10 @@ impl MutationRecorder for MutationStore {
     fn tree_overlay_mut(&mut self) -> Option<&mut TreeOverlay> {
         Some(&mut self.tree_text.tree)
     }
-    fn set_text_styles(&mut self, styles: &HashMap<String, crate::style::ComputedTextStyle>) {
+    fn set_text_styles(
+        &mut self,
+        styles: &std::sync::Arc<HashMap<String, crate::style::ComputedTextStyle>>,
+    ) {
         self.tree_text.text_styles = styles.clone();
     }
     fn set_viewport(&mut self, width: f32, height: f32) {

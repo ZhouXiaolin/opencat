@@ -90,7 +90,7 @@ pub trait MutationRecorder {
     /// the style; recorders that do not shape keep the default no-op.
     fn set_text_styles(
         &mut self,
-        _styles: &std::collections::HashMap<String, crate::style::ComputedTextStyle>,
+        _styles: &std::sync::Arc<std::collections::HashMap<String, crate::style::ComputedTextStyle>>,
     ) {
     }
     fn text_style(&self, _id: &str) -> Option<&crate::style::ComputedTextStyle> {

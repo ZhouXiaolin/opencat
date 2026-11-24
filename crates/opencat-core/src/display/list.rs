@@ -312,7 +312,7 @@ pub struct SvgPathDisplayItem {
 pub struct SvgDisplayItem {
     pub bounds: DisplayRect,
     pub src: std::path::PathBuf,
-    pub inline: Option<String>,
+    pub inline: Option<std::sync::Arc<str>>,
     pub preserve_aspect_ratio: Option<String>,
     /// 按视口裁剪内容。内联 svg 的浏览器默认（UA 样式 `svg:not(:root)
     /// {overflow:hidden}`）是裁；作者显式 `overflow: visible` 时置 false。

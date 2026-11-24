@@ -61,7 +61,7 @@ struct ProbeScope {
     /// 构建上下文快照（resolve 侧 child override 重建子树用）。探针测量
     /// 要看到挂载后的结构，否则 appendChild 后量出的宿主高度缺子树。
     html_build: Option<std::sync::Arc<crate::parse::document::HtmlBuildCtx>>,
-    text_styles: std::collections::HashMap<String, crate::style::ComputedTextStyle>,
+    text_styles: std::sync::Arc<std::collections::HashMap<String, crate::style::ComputedTextStyle>>,
     /// 本 scope 源子树的全部元素 id（`:t`/`:anon` 槽不算）。mutation diff
     /// 的 key 不在其中时，它对本 scope 的 resolve 是无害噪声，忽略之。
     source_ids: std::collections::HashSet<String>,
@@ -407,7 +407,7 @@ pub(crate) fn with_scope<R>(
     script_frame_ctx: ScriptFrameCtx,
     assets: PreparedResourceCatalog,
     html_build: Option<std::sync::Arc<crate::parse::document::HtmlBuildCtx>>,
-    text_styles: std::collections::HashMap<String, crate::style::ComputedTextStyle>,
+    text_styles: std::sync::Arc<std::collections::HashMap<String, crate::style::ComputedTextStyle>>,
     f: impl FnOnce() -> R,
 ) -> R {
     if DEPTH.with(|depth| depth.get()) > 0 {

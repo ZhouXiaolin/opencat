@@ -98,7 +98,7 @@ pub struct ElementSvgPath {
 #[derive(Clone, Debug)]
 pub struct ElementSvg {
     pub src: std::path::PathBuf,
-    pub inline: Option<String>,
+    pub inline: Option<std::sync::Arc<str>>,
     pub width: Option<f32>,
     pub height: Option<f32>,
     pub preserve_aspect_ratio: Option<String>,

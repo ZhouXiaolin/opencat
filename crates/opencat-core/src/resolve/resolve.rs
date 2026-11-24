@@ -1034,7 +1034,7 @@ fn resolve_canvas(canvas: &Canvas, cx: &mut ResolveContext<'_>) -> Result<Elemen
         let kind = match svg_markup {
             Some(markup) => ElementKind::Svg(ElementSvg {
                 src: std::path::PathBuf::new(),
-                inline: Some(markup),
+                inline: Some(std::sync::Arc::from(markup)),
                 width: None,
                 height: None,
                 preserve_aspect_ratio: None,
@@ -1360,7 +1360,11 @@ fn resolve_svg(svg: &Svg, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
                 }
                 None => markup.to_string(),
             };
-            inherit_svg_paint(&markup, style.svg_paint_css.as_deref(), &computed)
+            std::sync::Arc::from(inherit_svg_paint(
+                &markup,
+                style.svg_paint_css.as_deref(),
+                computed.text.color,
+            ))
         });
         let intrinsic_size = match &inline {
             Some(markup) => crate::render::svg::load_tree_markup(markup)
@@ -1398,7 +1402,11 @@ fn resolve_svg(svg: &Svg, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
 /// 注入根元素 style：markup 由 DOM 原样序列化、不带页面层叠，usvg 只按
 /// svg 内部继承下发——`.row svg{fill:none;stroke:currentColor}` 这类图标规则
 /// 不注入就画成黑色实心。已有 style 属性时追加在后（同属性后者胜出）。
-fn inherit_svg_paint(markup: &str, paint_css: Option<&str>, computed: &ComputedStyle) -> String {
+fn inherit_svg_paint(
+    markup: &str,
+    paint_css: Option<&str>,
+    color: crate::style::ColorToken,
+) -> String {
     let mut decls = String::new();
     let root_tag_end = markup.find('>').unwrap_or(markup.len());
     // 根上自带 `color` 属性时尊重它，不用层叠色覆盖。
@@ -1408,7 +1416,7 @@ fn inherit_svg_paint(markup: &str, paint_css: Option<&str>, computed: &ComputedS
             || markup.contains("currentcolor")
             || paint_css.is_some_and(|css| css.to_ascii_lowercase().contains("currentcolor")));
     if uses_current {
-        let (r, g, b, a) = computed.text.color.rgba();
+        let (r, g, b, a) = color.rgba();
         decls.push_str(&format!("color:rgba({r},{g},{b},{});", a as f32 / 255.0));
     }
     if let Some(css) = paint_css {
@@ -2102,14 +2110,16 @@ fn collect_visual_script_targets_at(
             });
         // 盒子查询要整形，整形要样式：声明树上的计算文本样式（声明值 +
         // 沿祖先继承）。脚本逐帧改写的祖先字号不在其中——那是 mutation 层。
-        registry.text_styles.insert(id_s.clone(), text_style.clone());
+        std::sync::Arc::make_mut(&mut registry.text_styles)
+            .insert(id_s.clone(), text_style.clone());
         if matches!(node.kind(), NodeKind::Text(_)) {
             let Some(parent) = parent else {
                 return;
             };
             let slot = format!("{parent}:t");
             if !id.ends_with(":t") {
-                registry.text_styles.insert(slot, text_style.clone());
+                std::sync::Arc::make_mut(&mut registry.text_styles)
+                    .insert(slot, text_style.clone());
             }
         }
     }

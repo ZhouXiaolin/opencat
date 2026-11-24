@@ -1,0 +1,13 @@
+{
+  "name": "liquid-brand-refraction-webgpu",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "liquid-brand-refraction 的真 WebGPURenderer 迁移（three 0.181.2，依赖解析自原始工程 node_modules，不安装）",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "three": "0.181.2"
+  }
+}

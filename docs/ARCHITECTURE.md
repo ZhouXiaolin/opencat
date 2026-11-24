@@ -35,7 +35,7 @@
                opencat-engine         opencat-web（wasm32）
                桌面离线渲染            浏览器渲染
                skia + mozangle + wgpu CanvasKit + 原生 WebGL2/WebGPU
-               backend 固定 Vulkan    GPU 指令由浏览器原生执行
+               硬件 Vulkan / 软 CPU   GPU 指令由浏览器原生执行
                        │                   │
                        ▼                   ▼
                     RGBA 帧 / MP4       RGBA 帧 / MP4（WebCodecs）
@@ -188,24 +188,31 @@ API。`stream_executor` 经 glow 调用 ANGLE。离屏会话
 读回像素后再合成。WebGPU 输出由 wgpu 读回像素。桌面 presenter 各自管理
 窗口 surface。
 
-### 3.2 图形后端：Vulkan
+### 3.2 图形后端：硬件 Vulkan 与软件两件套
 
-离线渲染的 backend 固定为 Vulkan（`gpu/mod.rs`）。mozangle 落 Vulkan
-device，wgpu 落 Vulkan，Skia 在 Vulkan session 上。硬件 GPU 与
-SwiftShader 是 device 选择，不是两个 backend：
+离线渲染有两条腿，选择只看「有没有真 GPU」（`render/target.rs::make_render_target`）：
 
-- 硬件 Vulkan：系统 ICD。
-- 软渲染：`OC_ANGLE_SWIFTSHADER` 时从 `OC_ANGLE_DIR` 推
-  `vk_swiftshader_icd.json`（`gpu/vk.rs::bootstrap_icd`）。
-  `VK_ICD_FILENAMES` 是进程级变量，Skia / mozangle / wgpu 三家必须
-  看到同一份 ICD。
+- **硬件腿**：backend 固定为 Vulkan（`gpu/mod.rs`）。mozangle 落 Vulkan
+  device，wgpu 落 Vulkan，Skia 在同一个 Vulkan session 上——GL 输出经
+  `TextureRegistry` 零拷贝进 Skia。ICD 用系统默认。
+- **软腿**（`OC_ANGLE_SWIFTSHADER`）：**Skia 2D 走 Skia 自有 CPU 光栅**
+  （`CpuRenderTarget`），SwiftShader 只服务 WebGL/WebGPU 流：ANGLE 与
+  wgpu 落 SwiftShader，输出读回后由 CPU 合成。`OC_ANGLE_DIR` 推出
+  `vk_swiftshader_icd.json`（`gpu/vk.rs::bootstrap_icd`）；
+  `VK_ICD_FILENAMES` 是进程级变量，mozangle / wgpu 两家必须看到同一份 ICD。
 
-平台现状矩阵（2026-11-19）：
+软腿不把 Skia 2D 交给 SwiftShader：同一份 2D 流在 SwiftShader 的 Vulkan
+光栅上慢一倍以上，像素也更远离 swgl 参考（inspector 66k 点阵实测：
+SwiftShader 455 s / avg_p8 0.150，Skia CPU 光栅 224 s / avg_p8 0.077）。
+两条腿共用同一条三级流水线（script ‖ 执行 ‖ x264），CPU 光栅与 script、
+编码重叠。
+
+平台现状矩阵（2026-11-25）：
 
 | 平台 | 离线渲染 | 桌面预览 |
 |------|----------|----------|
-| Linux | 固定 Vulkan（mozangle/wgpu/Skia） | EGL(X11) + Skia GL（`present/linux.rs`） |
-| Windows | 固定 Vulkan | Skia Vulkan + Win32 presenter |
+| Linux | 硬件 Vulkan（mozangle/wgpu/Skia 同设备）；软腿 Skia CPU 光栅 + SwiftShader（mozangle/wgpu） | EGL(X11) + Skia GL（`present/linux.rs`） |
+| Windows | 硬件 Vulkan；软腿同上 | Skia Vulkan + Win32 presenter |
 | macOS | **Vulkan 未接入**（挂账） | CAMetalLayer + Skia Metal（`present/macos.rs`） |
 
 ### 3.3 媒体：ffmpeg + faac

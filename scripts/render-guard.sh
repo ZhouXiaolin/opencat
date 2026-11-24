@@ -5,8 +5,8 @@
 # 内存口径 = 私有提交（PrivateMemorySize64），不是工作集：ANGLE/Vulkan 的
 # 暂存资源与未触碰的分配只记提交、不进工作集——工作集 2.3G 时提交已顶满
 # 系统提交上限（本机页文件小），表现为 `memory allocation of N bytes failed`。
-# 离线 Engine backend 固定为 Vulkan；ANGLE 承载 WebGL2，wgpu 承载 WebGPU。
-# AMD 与 SwiftShader 是 Vulkan device 选择，不是 backend。
+# 硬件腿的 backend 是 Vulkan；ANGLE 承载 WebGL2，wgpu 承载 WebGPU，AMD 与
+# SwiftShader 是 device 选择。软腿（OC_ANGLE_SWIFTSHADER）的 Skia 2D 走 CPU 光栅。
 set -uo pipefail
 
 TIMEOUT=600

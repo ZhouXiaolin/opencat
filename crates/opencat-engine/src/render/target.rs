@@ -99,6 +99,7 @@ impl VkRenderTarget {
         let mut media_ctx = MediaContext::with_media_caps(
             super::charter::media_frames_per_worker(),
             super::charter::lanes_per_asset(),
+            super::charter::video_assets_budget(),
         );
         media_ctx.set_composition_fps(fps);
         if let Some(pool) = prefetch {
@@ -166,6 +167,7 @@ impl CpuRenderTarget {
         let mut media_ctx = MediaContext::with_media_caps(
             super::charter::media_frames_per_worker(),
             super::charter::lanes_per_asset(),
+            super::charter::video_assets_budget(),
         );
         media_ctx.set_composition_fps(fps);
         if let Some(pool) = prefetch {
@@ -298,7 +300,7 @@ pub fn feed_depth(name: &str, default: usize) -> usize {
 
 /// CPU 软光栅 worker 数的自动推导：只用静态事实（核数 × 帧尺寸），
 /// 不读运行时负载——同一输入必须产出同样字节，参数不许随机器忙闲漂移。
-/// `OC_RASTER_WORKERS`（1..=8）只作覆盖开关。每 worker 常驻一份
+/// `OC_RASTER_WORKERS`（1..=32）只作覆盖开关。每 worker 常驻一份
 /// surface + 读回缓冲（1080p ≈ 16MB）与各自的解码/图缓存，尺寸翻倍
 /// 收敛一档以限制常驻增量的增长。
 pub fn auto_raster_workers(width: u32, height: u32) -> usize {
@@ -307,13 +309,13 @@ pub fn auto_raster_workers(width: u32, height: u32) -> usize {
         .unwrap_or(1);
     let pixels = u64::from(width) * u64::from(height);
     let by_size = if pixels <= 2_073_600 {
-        4
+        6
     } else if pixels <= 4_147_200 {
         2
     } else {
         1
     };
-    let by_cpus = (cpus / 4).clamp(1, 4);
+    let by_cpus = (cpus / 4).clamp(1, 6);
     by_size.min(by_cpus).max(1)
 }
 
@@ -321,7 +323,7 @@ pub fn raster_workers_from_env(width: u32, height: u32) -> usize {
     std::env::var("OC_RASTER_WORKERS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|v| (1..=8).contains(v))
+        .filter(|v| (1..=32).contains(v))
         .unwrap_or_else(|| auto_raster_workers(width, height))
 }
 
@@ -408,10 +410,33 @@ impl StreamRunner {
             let err_slot = error.clone();
             let lane_txs = tx_lanes.clone();
             handles.push(
-                std::thread::Builder::new()
+                    std::thread::Builder::new()
                     .name("oc-gpu-stage".into())
                     .spawn(move || {
-                        while let Ok((label, mut rf, kind)) = rx_gpu.recv() {
+                        let sum_timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                        let mut busy = 0.0f64;
+                        let mut idle = 0.0f64;
+                        let mut n_frames = 0usize;
+                        let mut prev_busy_from: Option<std::time::Instant> = None;
+                        loop {
+                            let t_in = sum_timing.then(std::time::Instant::now);
+                            let item = match rx_gpu.recv() {
+                                Ok(item) => item,
+                                Err(_) => break,
+                            };
+                            let t_out = std::time::Instant::now();
+                            if sum_timing {
+                                idle += t_out.duration_since(t_in.unwrap()).as_secs_f64();
+                                if let Some(p) = prev_busy_from {
+                                    busy += t_in
+                                        .unwrap()
+                                        .duration_since(p)
+                                        .as_secs_f64();
+                                }
+                                prev_busy_from = Some(t_out);
+                                n_frames += 1;
+                            }
+                            let (label, mut rf, kind) = item;
                             if execute_gpu_stage
                                 && let Some(gpu) = rf.gpu.take()
                             {
@@ -440,6 +465,16 @@ impl StreamRunner {
                                 break; // 下游收场
                             }
                         }
+                        if sum_timing {
+                            if let Some(p) = prev_busy_from {
+                                busy += p.elapsed().as_secs_f64();
+                            }
+                            eprintln!(
+                                "[timing-gpush] frames={n_frames} busy={:.1}ms idle={:.1}ms",
+                                busy * 1e3,
+                                idle.max(0.0) * 1e3
+                            );
+                        }
                         // lane_txs 随闭包结束 drop：worker 端 recv 失败退出。
                     })?,
             );
@@ -466,7 +501,27 @@ impl StreamRunner {
                         }
                         let mut prev_discard = true;
                         let mut prev_label: Option<u32> = None;
-                        while let Ok((label, rf, kind)) = rx_frame.recv() {
+                        let sum_timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                        let mut w_idle = 0.0f64;
+                        let mut w_busy = 0.0f64;
+                        let mut w_pxblocked = 0.0f64;
+                        let mut w_frames = 0usize;
+                        let mut prev_busy_from: Option<std::time::Instant> = None;
+                        loop {
+                            let t_in = sum_timing.then(std::time::Instant::now);
+                            let (label, rf, kind) = match rx_frame.recv() {
+                                Ok(item) => item,
+                                Err(_) => break,
+                            };
+                            if sum_timing {
+                                let t_out = std::time::Instant::now();
+                                w_idle += t_out.duration_since(t_in.unwrap()).as_secs_f64();
+                                if let Some(p) = prev_busy_from {
+                                    w_busy += t_in.unwrap().duration_since(p).as_secs_f64();
+                                }
+                                prev_busy_from = Some(t_out);
+                                w_frames += 1;
+                            }
                             let job = FrameJob {
                                 render: rf,
                                 loader: loader.as_ref(),
@@ -479,7 +534,13 @@ impl StreamRunner {
                                             let out_label = prev_label.expect(
                                                 "execute 返回像素意味着上一帧已执行",
                                             );
-                                            if tx_px.send((out_label, px)).is_err() {
+                                            let ts = sum_timing.then(std::time::Instant::now);
+                                            let sent = tx_px.send((out_label, px));
+                                            if let Some(ts) = ts {
+                                                w_pxblocked +=
+                                                    ts.elapsed().as_secs_f64() * 1e3;
+                                            }
+                                            if sent.is_err() {
                                                 break; // 编码端提前收场
                                             }
                                         }
@@ -500,6 +561,17 @@ impl StreamRunner {
                                     break;
                                 }
                             }
+                        }
+                        if sum_timing {
+                            if let Some(p) = prev_busy_from {
+                                w_busy += p.elapsed().as_secs_f64();
+                            }
+                            eprintln!(
+                                "[timing-worker] lane={lane} frames={w_frames} busy={:.1}ms idle={:.1}ms pxblocked={:.1}ms",
+                                w_busy * 1e3,
+                                w_idle.max(0.0) * 1e3,
+                                w_pxblocked
+                            );
                         }
                         // 帧通道关闭（finish）而本 lane 未收过 Last：
                         // 序列末帧像素还在 pending 里，补发后退出。
@@ -586,6 +658,7 @@ impl StreamRunner {
     pub fn finish(mut self) -> Result<()> {
         self.tx_gpu = None; // script 已推进完（或中途错），执行线程自然退出
         self.tx_lanes.clear();
+        self.rx_pxs.clear();
         for handle in self.handles.drain(..) {
             let _ = handle.join();
         }

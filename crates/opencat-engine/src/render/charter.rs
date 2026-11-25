@@ -7,8 +7,9 @@
 //! 714 MB，16 线程 ≈114 fps / 1019 MB，48 线程 ≈134 fps / 1774 MB。软腿
 //! 渲染吞吐 ~19 fps、硬腿 ~31 fps，1080p 软腿 4 线程、硬腿 6 线程已把
 //! 编码推出关键路径；4K 像素 ×4 按比例放大，上限 16（再多只推高 RSS）。
-//! 解码线程按 `cpus / workers / 2` 钳到 [2,8]：全进程解码线程约 workers ×
-//! dec ≤ cpus/2，其余核留给光栅/编码/脚本。
+//! 解码线程按 `cpus / workers / 2` 钳到 [4,8]：下限 4 是实测需要——
+//! workers ≥ 6 时按 cpus 折算会落到 2，h264 帧线程不足使解码重语料
+//! （figma）墙钟 +14%~27%，而 kujira/vfx 对照证明 dec=4 无内存代价。
 
 use std::sync::OnceLock;
 
@@ -49,6 +50,7 @@ pub struct Charter {
     pub decode_threads: usize,
     pub media_frames_per_worker: usize,
     pub lanes_per_asset: usize,
+    pub video_assets_budget: usize,
     pub gpu_q: usize,
     pub frame_q: usize,
     pub px_q: usize,
@@ -66,7 +68,7 @@ pub fn current() -> &'static Charter {
 
 pub fn log(c: &Charter) {
     eprintln!(
-        "[charter] leg={} workers={} surface={}x{} cpus={} enc={} dec={} media={}/{} q={}/{}/{}/{}/la{}",
+        "[charter] leg={} workers={} surface={}x{} cpus={} enc={} dec={} media={}/{} budget={} q={}/{}/{}/{}/la{}",
         c.leg.as_str(),
         c.workers,
         c.surface.0,
@@ -76,6 +78,7 @@ pub fn log(c: &Charter) {
         c.decode_threads,
         c.media_frames_per_worker,
         c.lanes_per_asset,
+        c.video_assets_budget,
         c.gpu_q,
         c.frame_q,
         c.px_q,
@@ -104,13 +107,17 @@ fn compute(leg: Leg, width: u32, height: u32) -> Charter {
         .unwrap_or_else(|| auto_encode_threads(leg, pixels));
     let decode_threads = env_parse::<usize>("OC_DECODE_THREADS")
         .filter(|v| (1..=32).contains(v))
-        .unwrap_or_else(|| (cpus / workers.max(1) / 2).clamp(2, 8));
+        .unwrap_or_else(|| (cpus / workers.max(1) / 2).clamp(4, 8));
     let media_frames_per_worker = env_parse::<usize>("OC_MEDIA_FRAME_CACHE")
         .filter(|v| (1..=512).contains(v))
         .unwrap_or_else(|| (64 / workers.max(1)).clamp(16, 64));
     let lanes_per_asset = env_parse::<usize>("OC_DECODE_LANES")
         .filter(|v| (1..=8).contains(v))
         .unwrap_or_else(|| (4usize.div_ceil(workers.max(1))).clamp(2, 4));
+    let video_assets_budget = env_parse::<usize>("OC_VIDEO_DECODER_BUDGET").unwrap_or(match leg {
+        Leg::CpuRaster => workers.min(4),
+        Leg::Vulkan => workers + 2,
+    });
     let frame_q = super::target::feed_depth("OC_FEED_FRAME_Q", 6);
     let gpu_q = frame_q.max(workers + 2);
     let px_q = super::target::feed_depth("OC_FEED_PX_Q", 6)
@@ -130,6 +137,7 @@ fn compute(leg: Leg, width: u32, height: u32) -> Charter {
         decode_threads,
         media_frames_per_worker,
         lanes_per_asset,
+        video_assets_budget,
         gpu_q,
         frame_q,
         px_q,
@@ -161,4 +169,8 @@ pub fn media_frames_per_worker() -> usize {
 
 pub fn lanes_per_asset() -> usize {
     current().lanes_per_asset
+}
+
+pub fn video_assets_budget() -> usize {
+    current().video_assets_budget
 }

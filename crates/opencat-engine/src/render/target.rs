@@ -346,6 +346,8 @@ pub struct StreamRunner {
     rx_pxs: Vec<flume::Receiver<(u32, Vec<u8>)>>,
     /// 编码端下一次要的帧序号（`recv_px` 只被主线程回调调用）。
     next_px: std::cell::Cell<u32>,
+    first_label: u32,
+    end_label: u32,
     error: Arc<Mutex<Option<String>>>,
     handles: Vec<std::thread::JoinHandle<()>>,
     hints: Option<(
@@ -355,10 +357,48 @@ pub struct StreamRunner {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum FrameKind {
+enum FrameKind {
     Warmup,
     Normal,
     Last,
+}
+
+#[derive(Default)]
+pub(super) struct FramePump {
+    label: Option<u32>,
+    discard: bool,
+}
+
+impl FramePump {
+    pub(super) fn after_execute(
+        &mut self,
+        label: u32,
+        discard: bool,
+        px: Option<Vec<u8>>,
+    ) -> Option<(u32, Vec<u8>)> {
+        let done = match (self.label, self.discard, px) {
+            (Some(prev), false, Some(px)) => Some((prev, px)),
+            _ => None,
+        };
+        self.label = Some(label);
+        self.discard = discard;
+        done
+    }
+
+    pub(super) fn after_drain(&mut self, px: Vec<u8>) -> Option<(u32, Vec<u8>)> {
+        let label = self.pending();
+        self.label = None;
+        self.discard = true;
+        label.map(|label| (label, px))
+    }
+
+    pub(super) fn pending(&self) -> Option<u32> {
+        if self.discard {
+            None
+        } else {
+            self.label
+        }
+    }
 }
 
 impl StreamRunner {
@@ -380,6 +420,7 @@ impl StreamRunner {
         workers: usize,
         execute_gpu_stage: bool,
         first_label: u32,
+        end_label: u32,
     ) -> Result<Self>
     where
         T: RenderTarget + 'static,
@@ -499,8 +540,7 @@ impl StreamRunner {
                         if let Some(rx) = px_recycle {
                             target.set_pixel_recycle(Some(rx));
                         }
-                        let mut prev_discard = true;
-                        let mut prev_label: Option<u32> = None;
+                        let mut pump = FramePump::default();
                         let sum_timing = std::env::var_os("OC_FRAME_TIMING").is_some();
                         let mut w_idle = 0.0f64;
                         let mut w_busy = 0.0f64;
@@ -529,28 +569,27 @@ impl StreamRunner {
                             };
                             match target.execute(job) {
                                 Ok(px) => {
-                                    if !prev_discard {
-                                        if let Some(px) = px {
-                                            let out_label = prev_label.expect(
-                                                "execute 返回像素意味着上一帧已执行",
-                                            );
-                                            let ts = sum_timing.then(std::time::Instant::now);
-                                            let sent = tx_px.send((out_label, px));
-                                            if let Some(ts) = ts {
-                                                w_pxblocked +=
-                                                    ts.elapsed().as_secs_f64() * 1e3;
-                                            }
-                                            if sent.is_err() {
-                                                break; // 编码端提前收场
-                                            }
+                                    if let Some((out_label, px)) = pump.after_execute(
+                                        label,
+                                        kind == FrameKind::Warmup,
+                                        px,
+                                    ) {
+                                        let ts = sum_timing.then(std::time::Instant::now);
+                                        let sent = tx_px.send((out_label, px));
+                                        if let Some(ts) = ts {
+                                            w_pxblocked +=
+                                                ts.elapsed().as_secs_f64() * 1e3;
+                                        }
+                                        if sent.is_err() {
+                                            break; // 编码端提前收场
                                         }
                                     }
-                                    prev_label = Some(label);
-                                    prev_discard = kind == FrameKind::Warmup;
                                     if kind == FrameKind::Last {
-                                        if !prev_discard {
+                                        if pump.pending().is_some() {
                                             if let Ok(Some(px)) = target.drain() {
-                                                let _ = tx_px.send((label, px));
+                                                if let Some((out_label, px)) = pump.after_drain(px) {
+                                                    let _ = tx_px.send((out_label, px));
+                                                }
                                             }
                                         }
                                         break;
@@ -575,8 +614,9 @@ impl StreamRunner {
                         }
                         // 帧通道关闭（finish）而本 lane 未收过 Last：
                         // 序列末帧像素还在 pending 里，补发后退出。
-                        if !prev_discard
-                            && let (Some(out_label), Ok(Some(px))) = (prev_label, target.drain())
+                        if pump.pending().is_some()
+                            && let Ok(Some(px)) = target.drain()
+                            && let Some((out_label, px)) = pump.after_drain(px)
                         {
                             let _ = tx_px.send((out_label, px));
                         }
@@ -590,6 +630,8 @@ impl StreamRunner {
             tx_lanes,
             rx_pxs,
             next_px: std::cell::Cell::new(first_label),
+            first_label,
+            end_label,
             error,
             handles,
             hints,
@@ -600,19 +642,31 @@ impl StreamRunner {
         (label as usize) % self.rx_pxs.len()
     }
 
-    pub fn submit(&self, label: u32, render: RenderFrame, kind: FrameKind) {
+    fn kind_of(&self, label: u32) -> FrameKind {
+        if label < self.first_label {
+            FrameKind::Warmup
+        } else if label + self.rx_pxs.len() as u32 >= self.end_label {
+            FrameKind::Last
+        } else {
+            FrameKind::Normal
+        }
+    }
+
+    pub fn submit(&self, label: u32, render: RenderFrame) {
         if let Some((loader, pool)) = &self.hints {
             pool.hint_render_frame(&render, loader);
         }
+        let kind = self.kind_of(label);
         if let Some(tx) = &self.tx_gpu {
             let _ = tx.send((label, render, kind));
         }
     }
 
-    pub fn try_submit(&self, label: u32, render: RenderFrame, kind: FrameKind) -> bool {
+    pub fn try_submit(&self, label: u32, render: RenderFrame) -> bool {
         if let Some((loader, pool)) = &self.hints {
             pool.hint_render_frame(&render, loader);
         }
+        let kind = self.kind_of(label);
         match &self.tx_gpu {
             Some(tx) => tx.try_send((label, render, kind)).is_ok(),
             None => false,

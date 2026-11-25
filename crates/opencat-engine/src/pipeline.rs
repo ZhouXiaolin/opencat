@@ -142,9 +142,17 @@ pub fn open(
             "opencat accepts HTML/dist documents only; compile JSX/Remotion sources to HTML/JS first"
         );
     }
+    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let t0 = timing.then(std::time::Instant::now);
     let parsed = crate::script::html::parse_with_base_dir(input, Some(&base_dir))?;
+    if let Some(t) = t0 {
+        eprintln!("[timing-open] parse={:.0}ms", t.elapsed().as_secs_f64() * 1e3);
+    }
     let font_bytes = loader.load_font_manifest(&parsed.font_manifest)?;
     loader.register_font_handles(&parsed.font_manifest, &font_bytes)?;
+    if let Some(t) = t0 {
+        eprintln!("[timing-open] fonts={:.0}ms", t.elapsed().as_secs_f64() * 1e3);
+    }
     let host = open_parsed_host_owned_with_fonts(
         parsed,
         loader,
@@ -173,7 +181,13 @@ fn open_parsed_host_owned_with_fonts(
     let requests = collect_resource_requests_from_parsed(draft.parsed());
 
     // Host fetch/cache under canonical AssetIds from core.
+    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let t0 = timing.then(std::time::Instant::now);
     loader.load_all(&requests)?;
+    if let Some(t) = t0 {
+        eprintln!("[timing-open] load_all={:.0}ms", t.elapsed().as_secs_f64() * 1e3);
+    }
+    let t1 = timing.then(std::time::Instant::now);
 
     // Host probes bytes directly (issue #40) and inserts metadata into HostInputs.
     let mut inputs = HostInputs::empty()
@@ -286,7 +300,14 @@ fn open_parsed_host_owned_with_fonts(
     }
 
     let prepared = draft.prepare(inputs).map_err(prepare_err)?;
+    if let Some(t) = t1 {
+        eprintln!("[timing-open] probe_insert={:.0}ms", t.elapsed().as_secs_f64() * 1e3);
+    }
+    let t2 = timing.then(std::time::Instant::now);
     let mut pipeline = prepared.open_pipeline(scripts)?;
+    if let Some(t) = t2 {
+        eprintln!("[timing-open] open_pipeline={:.0}ms", t.elapsed().as_secs_f64() * 1e3);
+    }
     // 文档 base 目录：脚本内相对资产路径对它 join——three.js GLTFLoader
     // 相对 URL 语义的 opencat 对应物。
     pipeline.set_document_base(&loader.base_dir().to_string_lossy());

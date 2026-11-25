@@ -25,6 +25,82 @@ use opencat_core::ir::media_plan::FrameMediaPlan;
 
 const NULL_HANDLE: u32 = 0xFFFF_FFFF;
 
+#[derive(Default, Clone, Copy)]
+pub struct StreamBuckets {
+    draw: (u64, u64),
+    readback: (u64, u64),
+    flip: (u64, u64),
+    upload: (u64, u64),
+    vbo: (u64, u64),
+    state: (u64, u64),
+}
+
+#[derive(Default)]
+struct GpuProbe {
+    cur: StreamBuckets,
+    streams: Vec<(String, u32, u32, StreamBuckets)>,
+    tail_ns: u64,
+}
+
+impl StreamBuckets {
+    fn add_op(&mut self, op: u8, ns: u64) {
+        let slot = match op {
+            gl_opcode::DRAW_ARRAYS
+            | gl_opcode::DRAW_ELEMENTS
+            | gl_opcode::DRAW_ARRAYS_INSTANCED
+            | gl_opcode::DRAW_ELEMENTS_INSTANCED
+            | gl_opcode::BLIT_FRAMEBUFFER
+            | gl_opcode::GENERATE_MIPMAP => &mut self.draw,
+            gl_opcode::TEX_IMAGE_2D
+            | gl_opcode::TEX_SUB_IMAGE_2D
+            | gl_opcode::TEX_IMAGE_3D
+            | gl_opcode::TEX_SUB_IMAGE_3D
+            | gl_opcode::TEX_STORAGE_2D
+            | gl_opcode::TEX_STORAGE_3D => &mut self.upload,
+            gl_opcode::BUFFER_DATA | gl_opcode::BUFFER_DATA_NULL => &mut self.vbo,
+            _ => &mut self.state,
+        };
+        slot.0 += ns;
+        slot.1 += 1;
+    }
+
+    fn merge(&mut self, o: &StreamBuckets) {
+        self.draw.0 += o.draw.0;
+        self.draw.1 += o.draw.1;
+        self.readback.0 += o.readback.0;
+        self.readback.1 += o.readback.1;
+        self.flip.0 += o.flip.0;
+        self.flip.1 += o.flip.1;
+        self.upload.0 += o.upload.0;
+        self.upload.1 += o.upload.1;
+        self.vbo.0 += o.vbo.0;
+        self.vbo.1 += o.vbo.1;
+        self.state.0 += o.state.0;
+        self.state.1 += o.state.1;
+    }
+
+    fn ms(ns: u64) -> String {
+        format!("{:.1}", ns as f64 / 1e6)
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "draw={}/{} upload={}/{} vbo={}/{} state={}/{} readback={}/{} flip={}",
+            Self::ms(self.draw.0),
+            self.draw.1,
+            Self::ms(self.upload.0),
+            self.upload.1,
+            Self::ms(self.vbo.0),
+            self.vbo.1,
+            Self::ms(self.state.0),
+            self.state.1,
+            Self::ms(self.readback.0),
+            self.readback.1,
+            Self::ms(self.flip.0),
+        )
+    }
+}
+
 /// 一条流的命令帧字段（`GpuStream.ops` 的内层结构）。
 use opencat_core::ir::GpuOpFrame;
 
@@ -100,6 +176,7 @@ pub struct GpuStreamExecutor {
     /// 本帧已交付 outputs 的 canvas 序（与 outputs 同序）；[`recycle`] 按
     /// 序号把归还的输出版回 [`out_pool`] 对应格。
     out_pending: Vec<String>,
+    probe: Option<GpuProbe>,
 }
 
 /// GL 命令流客户端的"最后一次设置"状态。帧尾必须恢复到这个影子而不是
@@ -305,6 +382,11 @@ impl GpuStreamExecutor {
             // 调用反而会踩掉 Skia 的状态缓存，直接早退。
             return Ok(outputs);
         }
+        self.probe = if std::env::var_os("OC_FRAME_TIMING").is_some() {
+            Some(GpuProbe::default())
+        } else {
+            None
+        };
         for stream in &section.streams {
             // 每个 canvas 在浏览器里是独立 GL 上下文：客户端状态影子按
             // target 分桶。跑流前换入该 canvas 的影子（首次 = WebGL 初值），
@@ -313,16 +395,31 @@ impl GpuStreamExecutor {
             let key = stream.target_id.clone();
             let mut saved = self.clients.remove(&key).unwrap_or_default();
             std::mem::swap(&mut self.client, &mut saved);
+            if let Some(pr) = self.probe.as_mut() {
+                pr.cur = StreamBuckets::default();
+            }
             let out = self.execute_stream(gl, stream, plan, textures);
             let updated = std::mem::replace(&mut self.client, saved);
             self.clients.insert(key, updated);
             let out = out?;
             outputs.extend(out);
+            if let Some(pr) = self.probe.as_mut() {
+                pr.streams.push((
+                    stream.target_id.clone(),
+                    stream.width,
+                    stream.height,
+                    pr.cur,
+                ));
+            }
         }
         // 无条件恢复:被丢弃的流(占位不可见)同样把状态留在流尾,下一帧的
         // 执行不能从遗留状态开始。恢复到客户端影子(而非 GL 默认)——
         // three 的缓存视角与真 GL 保持一致,后续帧的增量命令不被吞。
+        let t_tail = self.probe.as_ref().map(|_| std::time::Instant::now());
         restore_default_state(self, gl);
+        if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_tail) {
+            pr.tail_ns = t0.elapsed().as_nanos() as u64;
+        }
         Ok(outputs)
     }
 
@@ -352,7 +449,12 @@ impl GpuStreamExecutor {
         // 影子外的一切增量都会被打到错误状态上（实测：blend 残留把流输出
         // 的 alpha 通道整帧洗成 1、depth 残留毁掉机身的深度排序）。流首
         // 无条件把真状态拉回客户端影子，增量命令的起点重新可信。
+        let t_rs = self.probe.as_ref().map(|_| std::time::Instant::now());
         restore_default_state(self, gl);
+        if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_rs) {
+            pr.cur.state.0 += t0.elapsed().as_nanos() as u64;
+            pr.cur.state.1 += 1;
+        }
 
         // 输出纹理 + FBO：流画到自己的附件上（合成按占位 z 序采样）。优先
         // 从复用池取同 canvas 上一次的槽（尺寸一致即复用，FBO 的颜色/深度
@@ -419,8 +521,12 @@ impl GpuStreamExecutor {
             ranges,
             trace,
             target: stream.target_id.clone(),
+            probe: self.probe.as_ref().map(|_| StreamBuckets::default()),
         };
         let st = r.run(self)?;
+        if let (Some(pr), Some(bp)) = (self.probe.as_mut(), r.probe.take()) {
+            pr.cur.merge(&bp);
+        }
         if std::env::var_os("OC_DETACH_FBO").is_some() {
             unsafe {
                 gl.bind_framebuffer(
@@ -515,7 +621,8 @@ impl GpuStreamExecutor {
             });
             // 调试：dump 流输出纹理字节（与 CPU readback 路径对比用）。
             if let Some(dir) = std::env::var_os("OC_DUMP_STREAM_OUTPUT") {
-                let rgba = readback_sync(gl, out_fbo, stream.width, stream.height)?;
+                let rgba =
+                    readback_sync(gl, out_fbo, stream.width, stream.height, None)?;
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = std::fs::write(
                     std::path::Path::new(&dir)
@@ -524,7 +631,23 @@ impl GpuStreamExecutor {
                 );
             }
         } else {
-            let rgba = readback_sync(gl, out_fbo, stream.width, stream.height)?;
+            let t_rb = self.probe.as_ref().map(|_| std::time::Instant::now());
+            let mut flip_ns = self.probe.as_ref().map(|_| 0u64);
+            let rgba = readback_sync(
+                gl,
+                out_fbo,
+                stream.width,
+                stream.height,
+                flip_ns.as_mut(),
+            )?;
+            if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_rb) {
+                pr.cur.readback.0 += t0.elapsed().as_nanos() as u64;
+                pr.cur.readback.1 += 1;
+                if let Some(f) = flip_ns {
+                    pr.cur.flip.0 += f;
+                    pr.cur.flip.1 += 1;
+                }
+            }
             // 调试：与 GPU 管线同格式 dump，供两端字节级对比。
             if let Some(dir) = std::env::var_os("OC_DUMP_STREAM_OUTPUT") {
                 let _ = std::fs::create_dir_all(&dir);
@@ -598,6 +721,37 @@ impl GpuStreamExecutor {
             self.obj_samplers.len(),
             self.shader_src.len()
         )
+    }
+
+    pub fn take_gpu_report(
+        &mut self,
+        gl_ms: f64,
+        wgpu_ms: f64,
+        total_streams: usize,
+    ) -> Option<String> {
+        let pr = self.probe.take()?;
+        let mut agg = StreamBuckets::default();
+        let mut out = String::new();
+        for (i, (t, w, h, b)) in pr.streams.iter().enumerate() {
+            out.push_str(&format!(
+                "[gpu-stream] s{} {} {}x{} {}\n",
+                i,
+                t,
+                w,
+                h,
+                b.line()
+            ));
+            agg.merge(b);
+        }
+        agg.state.0 += pr.tail_ns;
+        out.push_str(&format!(
+            "[gpu-stream] streams={} gl_ms={:.1} wgpu_ms={:.1} {}",
+            total_streams,
+            gl_ms,
+            wgpu_ms,
+            agg.line()
+        ));
+        Some(out)
     }
 }
 
@@ -704,7 +858,13 @@ fn restore_default_state(ex: &mut GpuStreamExecutor, gl: &Arc<glow::Context>) {
     }
 }
 
-fn readback_sync(gl: &Arc<glow::Context>, fbo: u32, width: u32, height: u32) -> Result<Vec<u8>> {
+fn readback_sync(
+    gl: &Arc<glow::Context>,
+    fbo: u32,
+    width: u32,
+    height: u32,
+    mut flip_ns: Option<&mut u64>,
+) -> Result<Vec<u8>> {
     use std::num::NonZeroU32;
     let mut rgba = vec![0u8; width as usize * height as usize * 4];
     unsafe {
@@ -723,12 +883,16 @@ fn readback_sync(gl: &Arc<glow::Context>, fbo: u32, width: u32, height: u32) -> 
         );
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
     }
+    let flip_t0 = flip_ns.as_ref().map(|_| std::time::Instant::now());
     // GL 底部原点 → 合成顶部原点：逐行翻转。
     let row = width as usize * 4;
     let mut out = vec![0u8; rgba.len()];
     for (y, dst) in out.chunks_mut(row).enumerate() {
         let src = (height as usize - 1 - y) * row;
         dst.copy_from_slice(&rgba[src..src + row]);
+    }
+    if let (Some(f), Some(t0)) = (flip_ns.as_deref_mut(), flip_t0) {
+        *f = t0.elapsed().as_nanos() as u64;
     }
     Ok(out)
 }
@@ -744,6 +908,7 @@ struct Replay<'a> {
     trace: bool,
     /// 流所属 canvas（target_id）：错误信息定位用。
     target: String,
+    probe: Option<StreamBuckets>,
 }
 
 struct ReplayState {
@@ -805,6 +970,11 @@ impl<'a> Replay<'a> {
                     };
                     eprintln!("[gl] {start:>5} {name}{arg}");
                 }
+                let op_t0 = if self.probe.is_some() {
+                    Some(std::time::Instant::now())
+                } else {
+                    None
+                };
                 match opcode {
                     gl_opcode::SHADER_CREATE => {
                         let ty = rd_u16(self.ops, &mut p) as u32;
@@ -2037,6 +2207,12 @@ impl<'a> Replay<'a> {
                         bail!(
                             "gpu stream: opcode {opcode} payload 漂移（表 {len}，实消费 {consumed}）"
                         );
+                    }
+                }
+                if let Some(t0) = op_t0 {
+                    let ns = t0.elapsed().as_nanos() as u64;
+                    if let Some(b) = self.probe.as_mut() {
+                        b.add_op(opcode, ns);
                     }
                 }
             }

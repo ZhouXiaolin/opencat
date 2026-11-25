@@ -88,7 +88,7 @@ pub fn release_gl_sessions() {
 
 /// CPU 合成路径的 GPU 流执行：readback 喂占位条目（无零拷贝）。按 backend
 /// 分派（[`execute_streams_by_backend`]）——WebGPU 流走 wgpu 执行器，不进 GL。
-fn cpu_execute_gpu_streams(
+pub(crate) fn cpu_execute_gpu_streams(
     media_plan: &mut opencat_core::ir::media_plan::FrameMediaPlan,
     section: &opencat_core::ir::GpuSection,
 ) -> Result<()> {
@@ -138,6 +138,8 @@ fn execute_streams_by_backend(
     plan: &mut opencat_core::ir::media_plan::FrameMediaPlan,
     textures: Option<&crate::gpu::TextureRegistry>,
 ) -> Result<Vec<crate::gpu::stream_executor::StreamOutput>> {
+    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let mut wgpu_ms = 0.0f64;
     let has_webgpu = gpu
         .streams
         .iter()
@@ -148,7 +150,11 @@ fn execute_streams_by_backend(
             .iter()
             .filter(|s| s.backend == opencat_core::ir::GpuBackend::WebGPU)
             .collect();
+        let tw = timing.then(std::time::Instant::now);
         wgpu_executor.execute(&webgpu_streams, plan)?;
+        if let Some(tw) = tw {
+            wgpu_ms = tw.elapsed().as_secs_f64() * 1e3;
+        }
     }
     // GL 执行器只收 WebGL2 流；无 WebGPU 流时免 clone 直传整段（空段执行器
     // 早退，不碰 GL 状态）。
@@ -172,12 +178,20 @@ fn execute_streams_by_backend(
     let gl = gl.ok_or_else(|| anyhow!("WebGL2 stream requires a GL session"))?;
     let gpu_executor = gpu_executor
         .ok_or_else(|| anyhow!("WebGL2 stream requires a GL executor"))?;
-    gpu_executor.execute(&gl, gl_section, plan, textures)
+    let tg = timing.then(std::time::Instant::now);
+    let outputs = gpu_executor.execute(&gl, gl_section, plan, textures)?;
+    if let Some(tg) = tg {
+        let gl_ms = tg.elapsed().as_secs_f64() * 1e3;
+        if let Some(rep) = gpu_executor.take_gpu_report(gl_ms, wgpu_ms, gpu.streams.len()) {
+            eprintln!("{rep}");
+        }
+    }
+    Ok(outputs)
 }
 
 /// 调试用：dump 原始 GPU 流（诊断两链命令分歧）。全片体量过大：默认只落
 /// 前 2 帧；`OC_DUMP_GPU_STREAM_ALL=1` 全量。
-fn dump_gpu_streams(dir: &std::path::Path, gpu: &opencat_core::ir::GpuSection, label: u32) {
+pub(crate) fn dump_gpu_streams(dir: &std::path::Path, gpu: &opencat_core::ir::GpuSection, label: u32) {
     if label >= 2 && std::env::var_os("OC_DUMP_GPU_STREAM_ALL").is_none() {
         return;
     }
@@ -526,14 +540,30 @@ pub fn render_from_source_with_base(
     config: &EncodingConfig,
 ) -> Result<()> {
     let output_path = output_path.as_ref();
+    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let t_all = timing.then(std::time::Instant::now);
     let mut pipeline = crate::pipeline::open_engine_pipeline(input, base_dir)?;
     let info = pipeline.info().clone();
     let frame_count = duration_secs_to_frames(info.duration, info.fps);
+    if let Some(t) = t_all {
+        eprintln!("[timing-wall] phase=open t={:.0}ms", t.elapsed().as_secs_f64() * 1e3);
+    }
     let prefetch_pool = crate::media::prefetch::VideoPrefetchPool::from_env();
 
     // 音轨只有整片 MP4 要：分段由拼接方统一编码，PNG 不带音频。
     let audio_track = match &config.format {
-        OutputFormat::Mp4(_) => crate::media::audio::build_audio_track_from_pipeline(&pipeline)?,
+        OutputFormat::Mp4(_) => {
+            let ta = timing.then(std::time::Instant::now);
+            let track = crate::media::audio::build_audio_track_from_pipeline(&pipeline)?;
+            if let Some(ta) = ta {
+                eprintln!(
+                    "[timing-wall] phase=audio t={:.0}ms build={:.0}ms",
+                    t_all.map(|t| t.elapsed()).unwrap_or_default().as_secs_f64() * 1e3,
+                    ta.elapsed().as_secs_f64() * 1e3
+                );
+            }
+            track
+        }
         _ => None,
     };
 
@@ -647,6 +677,12 @@ pub fn render_from_source_with_base(
                 !vulkan_leg,
                 range.start,
             )?;
+            if let Some(t) = t_all {
+                eprintln!(
+                    "[timing-wall] phase=spawn t={:.0}ms",
+                    t.elapsed().as_secs_f64() * 1e3
+                );
+            }
 
             // 段首预热一帧再丢弃：进程内第一帧的脚本相位（TLA 模块的
             // hf-seek 等）与连续渲染不同，预热后段内各帧与整片同相位。
@@ -771,8 +807,13 @@ pub fn render_from_source_with_base(
             if let Some(pool) = &prefetch_pool {
                 pool.log_stats();
             }
+            crate::media::decode::log_decode_cache_stats();
+            crate::render::executor::replay::log_raster_op_stats();
             stream_result?;
             encode_result?;
+            if let Some(t) = t_all {
+                eprintln!("[timing-wall] total={:.0}ms", t.elapsed().as_secs_f64() * 1e3);
+            }
         }
     }
 

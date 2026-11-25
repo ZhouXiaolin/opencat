@@ -50,6 +50,25 @@ pub(crate) struct FrameEvaluation {
     pub source_root: crate::parse::node::Node,
     pub element_root: crate::resolve::tree::ElementNode,
     pub layout_tree: crate::layout::tree::LayoutTree,
+    /// OC_FRAME_TIMING=1 时的子段耗时（ms）；未开启时全 0。
+    pub timings: FrameSubTimings,
+}
+
+/// 纯插桩（OC_FRAME_TIMING=1 才累计）：script 相位内部子段，ms/帧。
+#[derive(Default, Clone, Copy)]
+pub(crate) struct FrameSubTimings {
+    pub src: f64,
+    pub js: f64,
+    pub probe: f64,
+    pub drv: f64,
+    pub meas: f64,
+    pub meas_n: u64,
+    pub slab1: u64,
+    pub slabn: u64,
+    pub tree: f64,
+    pub layout: f64,
+    pub display: f64,
+    pub ops: f64,
 }
 
 /// Resolve scripts + layout for one frame using the pipeline's live sessions.
@@ -75,9 +94,15 @@ pub(crate) fn evaluate_frame_layout(
         frames: composition.frames,
     };
     let script_frame_ctx = ScriptFrameCtx::global(&frame_ctx);
+    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let ts_src = timing.then(std::time::Instant::now);
     let source_root = composition.root_node(&frame_ctx);
+    let src = ts_src
+        .map(|t| t.elapsed().as_secs_f64() * 1e3)
+        .unwrap_or(0.0);
     #[cfg(feature = "profile")]
     let _script_span = span!(target: "render.pipeline", Level::TRACE, "script").entered();
+    let ts_tree = timing.then(std::time::Instant::now);
     let element_root = crate::text::scope_font_db(font_db, || {
         resolve_ui_tree_with_script_cache(
             &source_root,
@@ -90,14 +115,60 @@ pub(crate) fn evaluate_frame_layout(
             None,
         )
     })?;
+    let tree = ts_tree
+        .map(|t| t.elapsed().as_secs_f64() * 1e3)
+        .unwrap_or(0.0);
+    let (js, probe, drv, meas, meas_n, slab1, slabn) = if timing {
+        crate::resolve::resolve::take_script_timings()
+    } else {
+        (0.0, 0.0, 0.0, 0.0, 0, 0, 0)
+    };
+    if timing {
+        let (sty, mut_, ast, fpu, cln, n_res, n_sty, dsum, dn) =
+            crate::resolve::resolve::take_tree_breakdown();
+        let other = tree - js - probe - sty - mut_ - ast - fpu - cln;
+        eprintln!(
+            "[timing-tree] f{} sty={:.2} mut={:.2} ast={:.2} fp={:.2} cln={:.2} other={:.2} (tree={:.2} js={:.2} probe={:.2}) nodes={} stycalls={} avgstack={:.1}",
+            frame_index,
+            sty,
+            mut_,
+            ast,
+            fpu,
+            cln,
+            other,
+            tree,
+            js,
+            probe,
+            n_res,
+            n_sty,
+            if dn > 0 { dsum as f64 / dn as f64 } else { 0.0 },
+        );
+        let (seed, init, cln2, fs, inst, n_seed) =
+            crate::resolve::resolve::take_tree_breakdown2();
+        let other2 = other - seed - init - cln2 - fs - inst;
+        eprintln!(
+            "[timing-tree2] f{} seed={:.2} init={:.2} cln2={:.2} fs={:.2} inst={:.2} rest2={:.2} scopes={}",
+            frame_index, seed, init, cln2, fs, inst, other2, n_seed,
+        );
+        let (kinds, entry, root, chd, ihs, idt, en, shk) =
+            crate::resolve::resolve::take_tree_breakdown3();
+        eprintln!(
+            "[timing-tree3] f{} entry={:.2} root={:.2} chd={:.2} ihs={:.2} idt={:.2} en={:.2} shk={:.2} div={:.2} text={:.2} svg={:.2}",
+            frame_index, entry, root, chd, ihs, idt, en, shk, kinds[0], kinds[1], kinds[4],
+        );
+    }
     #[cfg(feature = "profile")]
     drop(_script_span);
     #[cfg(feature = "profile")]
     drop(_resolve_span);
 
     let provider = DefaultFontProvider::from_arc(font_db.clone());
+    let ts_layout = timing.then(std::time::Instant::now);
     let (layout_tree, layout_pass) =
         layout_session.compute_layout_with_provider(&element_root, &frame_ctx, &provider)?;
+    let layout = ts_layout
+        .map(|t| t.elapsed().as_secs_f64() * 1e3)
+        .unwrap_or(0.0);
     #[cfg(not(feature = "profile"))]
     let _ = layout_pass;
 
@@ -118,6 +189,20 @@ pub(crate) fn evaluate_frame_layout(
         source_root,
         element_root,
         layout_tree,
+        timings: FrameSubTimings {
+            src,
+            js,
+            probe,
+            drv,
+            meas,
+            meas_n,
+            slab1,
+            slabn,
+            tree,
+            layout,
+            display: 0.0,
+            ops: 0.0,
+        },
     })
 }
 
@@ -154,6 +239,7 @@ pub fn render_frame_with_state(
 
     let phase_debug = std::env::var("OC_PHASE_DEBUG").as_deref() == Ok("1");
     let phase_started = phase_debug.then(std::time::Instant::now);
+    let timing_sub = std::env::var_os("OC_FRAME_TIMING").is_some();
     let evaluation = evaluate_frame_layout(
         composition,
         frame_index,
@@ -191,6 +277,7 @@ pub fn render_frame_with_state(
     #[cfg(feature = "profile")]
     let _display_span = span!(target: "render.scene", Level::TRACE, "build_display_tree").entered();
     let display_started = phase_started.map(|_| std::time::Instant::now());
+    let ts_display = timing_sub.then(std::time::Instant::now);
     let (display_tree, display_stats) =
         display_build_session.build_with_cache(&element_root, &layout_tree, &frame_ctx)?;
     let display_ms = display_started.map(|t| t.elapsed().as_millis());
@@ -205,6 +292,10 @@ pub fn render_frame_with_state(
     let _ = display_stats;
     let mut display_tree = display_tree;
     compute_display_tree_fingerprints(&mut display_tree);
+    let mut timings = evaluation.timings;
+    if let Some(t) = ts_display {
+        timings.display = t.elapsed().as_secs_f64() * 1e3;
+    }
     // 临时调试（OC_DBG_DISPLAY=1）：打印 display 层所有带 transform 的节点。
     if std::env::var_os("OC_DBG_DISPLAY").is_some() {
         fn dump_display(n: &crate::display::tree::DisplayNode, depth: usize) {
@@ -228,6 +319,7 @@ pub fn render_frame_with_state(
     drop(_display_span);
 
     let ordered_scene = OrderedSceneProgram::build(&display_tree);
+    let ts_ops = timing_sub.then(std::time::Instant::now);
 
     let mut builder = DrawOpBuilder::default();
     let mut ctx = RenderCtx {
@@ -325,6 +417,25 @@ pub fn render_frame_with_state(
     }
     let media_plan = build_media_plan(&frame, generated_images, &video_color_matrices(catalog));
     prune_unconsumed_gpu_streams(&frame, &mut gpu, gpu_targets_executed);
+    if let Some(t) = ts_ops {
+        timings.ops = t.elapsed().as_secs_f64() * 1e3;
+        eprintln!(
+            "[timing-sub] f{} src={:.1} js={:.1} probe={:.1} drv={:.1} meas={:.1}x{} tree={:.1} layout={:.1} display={:.1} ops={:.1} slabs={:.1}x{:.1}",
+            frame_index,
+            timings.src,
+            timings.js,
+            timings.probe,
+            timings.drv,
+            timings.meas,
+            timings.meas_n,
+            timings.tree,
+            timings.layout,
+            timings.display,
+            timings.ops,
+            timings.slab1 as f64,
+            timings.slabn as f64,
+        );
+    }
     Ok((frame, media_plan, gpu))
 }
 

@@ -12,7 +12,7 @@ pub struct ElementId(pub u64);
 
 #[derive(Clone, Debug, Default)]
 pub struct ElementDrawSlot {
-    pub commands: Vec<crate::script::canvas_op::CanvasOp>,
+    pub commands: Arc<Vec<crate::script::canvas_op::CanvasOp>>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,7 +81,7 @@ pub struct ElementLottie {
 
 #[derive(Clone, Debug)]
 pub struct ElementCanvas {
-    pub commands: Vec<crate::script::canvas_op::CanvasOp>,
+    pub commands: Arc<Vec<crate::script::canvas_op::CanvasOp>>,
     /// HTML 位图尺寸（见 `Canvas::bitmap`）：display 期按盒/位图缩放命令。
     pub bitmap: Option<(f32, f32)>,
 }

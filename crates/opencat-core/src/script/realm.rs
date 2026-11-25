@@ -320,7 +320,11 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
                 "script_driver_fn"
             )
             .entered();
+            let ts_drv = std::env::var_os("OC_FRAME_TIMING").is_some().then(std::time::Instant::now);
             self.ctx.call_global_fn(&fn_name)?;
+            if let Some(t) = ts_drv {
+                crate::resolve::resolve::add_script_drv(t.elapsed());
+            }
         }
         // The official async entries resolve their promises in the microtask
         // drain: `CanvasKitInit(...).then(CK => ...)` stores the facade, and

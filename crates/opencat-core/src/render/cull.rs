@@ -3,8 +3,10 @@
 //! 范围（窄版，宁缺毋滥）：仅处理主 frame 直接引用、且引用计数恰为 1
 //! （唯一引用者即本 op）的 [`DrawOp::FillPattern`]{ `rasterize_at: Some` }，
 //! 剔除其 subtree 顶层（非滤镜层内）[`DrawOp::FillOvalBatch`] 中与可见窗口
-//! （外扩 halo 后）完全不相交的椭圆。其余 op、状态命令、坐标、颜色、alpha、
-//! 保序一概不动；frame.ops / paints / paths / children / Arc 共享数据只读。
+//! （外扩 halo 后）完全不相交的椭圆，并对同条件下的
+//! `BeginPath → Path(AddRect) → FillPath` 全屏填充三元组做窗口求交收缩
+//! （逐像素 op，无空间核）。其余 op、状态命令、颜色、alpha、保序一概不动；
+//! frame.ops / paints / paths / children / Arc 共享数据只读。
 //!
 //! 窗口推导与 engine 的 pattern shader 矩阵同构：
 //! forward = ctm ∘ pt ∘ T(tile) ∘ S(1/s)，整体 invert 得 device→texel，把
@@ -61,7 +63,7 @@
 
 use crate::ir::draw_frame::DrawOpFrame;
 use crate::ir::draw_op::{DrawOp, Rect4};
-use crate::ir::draw_types::RuntimeEffectChildRef;
+use crate::ir::draw_types::{PathOp, RuntimeEffectChildRef};
 
 /// 每帧统计（仅诊断打印用；不进任何二进制 schema）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -72,6 +74,8 @@ pub struct PatternCullStats {
     pub patterns_culled: u32,
     /// 被剔改写的 FillOvalBatch 条数。
     pub batches_culled: u32,
+    /// 被窗口收缩的 `BeginPath → Path(AddRect) → FillPath` 三元组条数。
+    pub rects_cropped: u32,
     /// 尝试剔除的 batch 内椭圆总数（含全保留）。
     pub ovals_total: u64,
     /// 剔除的椭圆数。
@@ -489,8 +493,9 @@ fn pattern_window(
 }
 
 /// subtree 走查：模拟 tile canvas（base = scale(sx,sy)）上的矩阵/层栈，对
-/// 可剔 batch 做整椭圆剔除。返回 Some(new_ops) = 有剔除（新 Vec）；None =
-/// 无任何改动（含全保留）。
+/// 可剔 batch 做整椭圆剔除、对无滤镜层内的 `BeginPath → Path(AddRect) →
+/// FillPath` 全屏填充三元组做窗口求交收缩（逐像素 op，无跨像素采样）。
+/// 返回 Some(new_ops) = 有改动（新 Vec）；None = 无任何改动（含全保留）。
 fn cull_walk(
     frame: &DrawOpFrame,
     ops: &[DrawOp],
@@ -504,7 +509,9 @@ fn cull_walk(
     };
     let mut stack = Vec::new();
     let mut out = None;
-    for (idx, op) in ops.iter().enumerate() {
+    let mut i = 0usize;
+    while i < ops.len() {
+        let op = &ops[i];
         if let DrawOp::FillOvalBatch { count, .. } = op {
             if cur.spatial {
                 stats.skip_filter_layer += 1;
@@ -516,22 +523,118 @@ fn cull_walk(
                             stats.batches_culled += 1;
                             stats.ovals_removed += (*count - *kept) as u64;
                         }
-                        out.get_or_insert_with(|| ops[..idx].to_vec())
+                        out.get_or_insert_with(|| ops[..i].to_vec())
                             .push(filtered);
+                        i += 1;
                         continue;
                     }
                     BatchCull::Untouched => stats.ovals_total += *count as u64,
                     BatchCull::BadData => stats.skip_bad_batch += 1,
                 }
             }
+        } else if let DrawOp::BeginPath = op
+            && !cur.spatial
+            && let (
+                Some(DrawOp::Path(PathOp::AddRect { x, y, width, height })),
+                Some(DrawOp::FillPath),
+            ) = (ops.get(i + 1), ops.get(i + 2))
+            && !stroke_before_next_begin(ops, i + 3)
+        {
+            // 紧邻三元组（中间无任何 op）：语义上等价一条 fillRect，收缩到
+            // halo 窗口。渐变/solid 漆均逐像素求值，窗口外 texel 不被 blit
+            // 采样（halo 已含 AA + 采样脚印余量），像素精确。收缩不改变
+            // 状态面；空交集输出零面积矩形（fill 无像素）。下一个 BeginPath
+            // 之前若有 StrokePath（fill 不消耗路径，canvas 语义可复用同一路
+            // 径描边），halo 边描边墨迹会伸进可见窗 → fail-closed 不收缩。
+            if let Some((nx, ny, nw, nh)) =
+                crop_rect_to_window(&cur.ctm, *x, *y, *width, *height, win)
+            {
+                stats.rects_cropped += 1;
+                out.get_or_insert_with(|| ops[..i].to_vec());
+                if let Some(v) = out.as_mut() {
+                    v.push(DrawOp::BeginPath);
+                    v.push(DrawOp::Path(PathOp::AddRect {
+                        x: nx,
+                        y: ny,
+                        width: nw,
+                        height: nh,
+                    }));
+                    v.push(DrawOp::FillPath);
+                }
+                i += 3;
+                continue;
+            }
+            advance_state(&mut cur, &mut stack, op, frame);
         } else {
             // backdrop 与间接执行已被 subtree_guard_ok 排除；主帧和 tile
             // 共用同一套矩阵/滤镜状态推进，避免 Save/Restore 语义漂移。
             advance_state(&mut cur, &mut stack, op, frame);
         }
         push_clone(&mut out, op);
+        i += 1;
     }
     out
+}
+
+/// 下一个 `BeginPath` 之前是否存在 `StrokePath`（会复用收缩过的 current_path）。
+fn stroke_before_next_begin(ops: &[DrawOp], from: usize) -> bool {
+    ops[from.min(ops.len())..]
+        .iter()
+        .take_while(|op| !matches!(op, DrawOp::BeginPath))
+        .any(|op| matches!(op, DrawOp::StrokePath))
+}
+
+/// `BeginPath → Path(AddRect) → FillPath` 的窗口收缩：halo（win 外扩 2 根
+/// 像素）经当前矩阵逆映射成 local AABB，与矩形求交。返回 None = 原样保留
+/// （无收缩 / 矩阵或数据不可判 fail-closed）。边坐标落 halo 整数网格
+/// （win 已 floor/ceil），identity CTM 下与原矩形同为整数硬边，AA 行为不变。
+fn crop_rect_to_window(
+    ctm: &M33,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    win: Rect,
+) -> Option<(f32, f32, f32, f32)> {
+    if !ctm.is_finite() || !ctm.is_affine() {
+        return None;
+    }
+    if !x.is_finite()
+        || !y.is_finite()
+        || !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+        || !(x + width).is_finite()
+        || !(y + height).is_finite()
+    {
+        return None;
+    }
+    let inv = ctm.invert()?;
+    let halo = win.outset(2.0);
+    let (pl, pt, pr, pb) = inv.map_rect(halo.x0, halo.y0, halo.x1, halo.y1);
+    if !pl.is_finite()
+        || !pt.is_finite()
+        || !pr.is_finite()
+        || !pb.is_finite()
+        || pl >= pr
+        || pt >= pb
+    {
+        return None;
+    }
+    let ix0 = x.max(pl);
+    let iy0 = y.max(pt);
+    let ix1 = (x + width).min(pr);
+    let iy1 = (y + height).min(pb);
+    if ix0 == x && iy0 == y && ix1 == x + width && iy1 == y + height {
+        return None;
+    }
+    Some((
+        ix0,
+        iy0,
+        (ix1 - ix0).max(0.0),
+        (iy1 - iy0).max(0.0),
+    ))
 }
 
 fn push_clone(out: &mut Option<Vec<DrawOp>>, op: &DrawOp) {

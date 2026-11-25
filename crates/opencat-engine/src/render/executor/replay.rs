@@ -14,6 +14,408 @@ use skia_safe::{
     MipmapMode, Paint, PathBuilder, Picture, PictureRecorder, Point, RRect, Rect, SamplingOptions,
     Shader, TileMode, Vector, scalar, surfaces,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const B_OVAL: usize = 0;
+const B_PATH: usize = 1;
+const B_PRIM: usize = 2;
+const B_IMAGE: usize = 3;
+const B_FILTER: usize = 4;
+const B_REPLAY: usize = 5;
+const B_CLIP: usize = 6;
+const B_STATE: usize = 7;
+const BUCKETS: [&str; 8] = ["oval", "path", "prim", "image", "filter", "replay", "clip", "state"];
+static BUCKET_NS: [AtomicU64; 8] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static BUCKET_OPS: [AtomicU64; 8] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static OVAL_POINTS: AtomicU64 = AtomicU64::new(0);
+
+// image 桶细分：op 种类 × ImageRef 变体的耗时/计数/直方图（OC_FRAME_TIMING=1
+// 时随 log_raster_op_stats 输出 [raster-img]/[raster-img-hist] 两行）。
+const IK_IMAGE: usize = 0;
+const IK_IMGRECT: usize = 1;
+const IK_FILLPAT: usize = 2;
+const IK_STROKEPAT: usize = 3;
+const IK_KINDS: usize = 4;
+const IR_ENC: usize = 0;
+const IR_GEN: usize = 1;
+const IR_STATIC: usize = 2;
+const IR_VIDEO: usize = 3;
+const IR_PAT: usize = 4;
+const IR_MISS: usize = 5;
+const IR_VARS: usize = 6;
+const IMG_KIND_NAMES: [&str; IK_KINDS] = ["I", "R", "FP", "SP"];
+const IMG_VAR_NAMES: [&str; IR_VARS] = ["enc", "gen", "static", "video", "pat", "miss"];
+static IMG_NS: [AtomicU64; IK_KINDS * IR_VARS] = [const { AtomicU64::new(0) }; IK_KINDS * IR_VARS];
+static IMG_OPS: [AtomicU64; IK_KINDS * IR_VARS] = [const { AtomicU64::new(0) }; IK_KINDS * IR_VARS];
+static IMG_HIST: [AtomicU64; IK_KINDS * 6] = [const { AtomicU64::new(0) }; IK_KINDS * 6];
+
+fn img_kind_var(op: &DrawOp) -> (usize, usize) {
+    match op {
+        DrawOp::Image { image, .. } => (IK_IMAGE, img_ref_var(image)),
+        DrawOp::ImageRect { image, .. } => (IK_IMGRECT, img_ref_var(image)),
+        DrawOp::FillPattern { .. } => (IK_FILLPAT, IR_PAT),
+        DrawOp::StrokePattern { .. } => (IK_STROKEPAT, IR_PAT),
+        _ => (IK_IMAGE, IR_MISS),
+    }
+}
+
+fn img_ref_var(image: &ImageRef) -> usize {
+    match image {
+        ImageRef::Encoded { .. } => IR_ENC,
+        ImageRef::Generated { .. } => IR_GEN,
+        ImageRef::Static { .. } => IR_STATIC,
+        ImageRef::VideoFrame { .. } => IR_VIDEO,
+    }
+}
+
+fn record_image_op(op: &DrawOp, el: std::time::Duration) {
+    let (k, v) = img_kind_var(op);
+    let ns = el.as_nanos() as u64;
+    IMG_NS[k * IR_VARS + v].fetch_add(ns, Ordering::Relaxed);
+    IMG_OPS[k * IR_VARS + v].fetch_add(1, Ordering::Relaxed);
+    let ms = el.as_secs_f64() * 1e3;
+    let h = if ms < 1.0 {
+        0
+    } else if ms < 10.0 {
+        1
+    } else if ms < 50.0 {
+        2
+    } else if ms < 100.0 {
+        3
+    } else if ms < 500.0 {
+        4
+    } else {
+        5
+    };
+    IMG_HIST[k * 6 + h].fetch_add(1, Ordering::Relaxed);
+}
+
+fn op_bucket(op: &DrawOp) -> usize {
+    match op {
+        DrawOp::FillOvalBatch { .. } => B_OVAL,
+        DrawOp::BeginPath
+        | DrawOp::Path(_)
+        | DrawOp::FillPath
+        | DrawOp::StrokePath
+        | DrawOp::DrawPath { .. } => B_PATH,
+        DrawOp::Rect { .. }
+        | DrawOp::RRect { .. }
+        | DrawOp::DRRect { .. }
+        | DrawOp::Oval { .. }
+        | DrawOp::Circle { .. }
+        | DrawOp::Arc { .. }
+        | DrawOp::Line { .. }
+        | DrawOp::Points { .. }
+        | DrawOp::LottieRect { .. } => B_PRIM,
+        DrawOp::Image { .. }
+        | DrawOp::ImageRect { .. }
+        | DrawOp::FillPattern { .. }
+        | DrawOp::StrokePattern { .. } => B_IMAGE,
+        DrawOp::SaveLayer { .. }
+        | DrawOp::SaveBackdropLayer { .. }
+        | DrawOp::MaskClip { .. }
+        | DrawOp::RuntimeEffect { .. } => B_FILTER,
+        DrawOp::ReplayRange { .. }
+        | DrawOp::DrawSubtreePicture { .. }
+        | DrawOp::ReplaySubtreePicture { .. } => B_REPLAY,
+        DrawOp::ClipPath { .. } => B_CLIP,
+        _ => B_STATE,
+    }
+}
+
+// state 桶细分（OC_FRAME_TIMING=1 时随 [raster-state] 输出，纯诊断）。
+const S_SAVE: usize = 0;
+const S_RESTORE: usize = 1;
+const S_RTC: usize = 2;
+const S_COLOR: usize = 3;
+const S_GRAD: usize = 4;
+const S_DASH: usize = 5;
+const S_LINE: usize = 6;
+const S_MATRIX: usize = 7;
+const S_MISC: usize = 8;
+const S_PATHB: usize = 9;
+const S_OTHER: usize = 10;
+const STATE_BUCKETS: [&str; 11] = [
+    "save", "restore", "rtc", "color", "grad", "dash", "line", "matrix", "misc", "pathb", "other",
+];
+static STATE_NS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+static STATE_OPS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+
+const LP_PLAIN: usize = 0;
+const LP_LAYER: usize = 1;
+const LP_CF: usize = 2;
+const LP_IMF_CF: usize = 3;
+const LP_IMF_SP: usize = 4;
+const LP_BOTH: usize = 5;
+const LP_BD: usize = 6;
+const LP_RTC: usize = 7;
+const LP_NONE: usize = 8;
+const LR_U: usize = 0;
+const LR_E: usize = 1;
+const LR_P: usize = 2;
+const LR_C: usize = 3;
+const LAYER_KIND_NAMES: [&str; 9] = [
+    "plain", "layer", "cf", "imfcf", "imfsp", "both", "bd", "rtc", "none",
+];
+static LAYER_NS: [AtomicU64; 36] = [const { AtomicU64::new(0) }; 36];
+static LAYER_OPS: [AtomicU64; 36] = [const { AtomicU64::new(0) }; 36];
+static LAYER_INOPS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static IMF_SP_NS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static IMF_SP_OPS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+const IMF_SP_NAMES: [&str; 4] = ["pixel", "blur", "shadow", "chain"];
+
+fn imf_pixel_local(spec: &opencat_core::canvas::paint::ImageFilterSpec) -> bool {
+    imf_class(spec) == 0
+}
+
+fn imf_class(spec: &opencat_core::canvas::paint::ImageFilterSpec) -> usize {
+    use opencat_core::canvas::paint::ImageFilterSpec as I;
+    match spec {
+        I::ColorFilter(_) => 0,
+        I::Compose(a, b) => {
+            let (x, y) = (imf_class(a), imf_class(b));
+            if x == 0 {
+                y
+            } else {
+                x
+            }
+        }
+        I::Blur { .. } => 1,
+        I::DropShadow { .. } => 2,
+        _ => 3,
+    }
+}
+
+fn layer_rel(
+    probe_window: Option<skia_safe::Rect>,
+    matrix: &Matrix,
+    sk_rect: Option<&Rect>,
+) -> usize {
+    let Some(win) = probe_window else {
+        return LR_U;
+    };
+    let Some(r) = sk_rect else {
+        return LR_U;
+    };
+    let mut pts = [
+        Point::new(r.left, r.top),
+        Point::new(r.right, r.top),
+        Point::new(r.right, r.bottom),
+        Point::new(r.left, r.bottom),
+    ];
+    matrix.map_points_inplace(&mut pts);
+    let (mut l, mut t, mut rt, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in pts {
+        l = l.min(p.x);
+        t = t.min(p.y);
+        rt = rt.max(p.x);
+        b = b.max(p.y);
+    }
+    if !(l.is_finite() && t.is_finite() && rt.is_finite() && b.is_finite()) {
+        return LR_U;
+    }
+    if rt <= win.left || l >= win.right || b <= win.top || t >= win.bottom {
+        return LR_E;
+    }
+    if l >= win.left && t >= win.top && rt <= win.right && b <= win.bottom {
+        LR_C
+    } else {
+        LR_P
+    }
+}
+
+fn probe_tile_window(
+    ctm: &Matrix,
+    pt: &Matrix,
+    tile: &opencat_core::ir::draw_op::Rect4,
+    sx: f32,
+    sy: f32,
+    tile_w: i32,
+    tile_h: i32,
+    vw: i32,
+    vh: i32,
+) -> Option<Rect> {
+    if vw <= 0 || vh <= 0 || tile_w <= 0 || tile_h <= 0 {
+        return None;
+    }
+    let mut fwd = Matrix::concat(ctm, pt);
+    fwd.pre_translate((tile.x, tile.y));
+    fwd.pre_scale((1.0 / sx, 1.0 / sy), None);
+    let inv = fwd.invert()?;
+    let mut pts = [
+        Point::new(0.0, 0.0),
+        Point::new(vw as f32, 0.0),
+        Point::new(vw as f32, vh as f32),
+        Point::new(0.0, vh as f32),
+    ];
+    inv.map_points_inplace(&mut pts);
+    let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in pts {
+        l = l.min(p.x);
+        t = t.min(p.y);
+        r = r.max(p.x);
+        b = b.max(p.y);
+    }
+    l = l.max(0.0).min(tile_w as f32);
+    t = t.max(0.0).min(tile_h as f32);
+    r = r.max(0.0).min(tile_w as f32);
+    b = b.max(0.0).min(tile_h as f32);
+    if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite()) || r <= l || b <= t {
+        return None;
+    }
+    Some(Rect::new(l, t, r, b))
+}
+
+fn state_bucket(op: &DrawOp) -> usize {
+    match op {
+        DrawOp::Save => S_SAVE,
+        DrawOp::Restore => S_RESTORE,
+        DrawOp::RestoreToCount { .. } => S_RTC,
+        DrawOp::SetFillStyle { .. } | DrawOp::SetStrokeStyle { .. } => S_COLOR,
+        DrawOp::SetStyleLinearGradient { .. } | DrawOp::SetStyleRadialGradient { .. } => S_GRAD,
+        DrawOp::SetLineDash { .. } | DrawOp::ClearLineDash => S_DASH,
+        DrawOp::SetLineWidth { .. } | DrawOp::SetLineCap { .. } | DrawOp::SetLineJoin { .. } => {
+            S_LINE
+        }
+        DrawOp::Translate { .. }
+        | DrawOp::Scale { .. }
+        | DrawOp::Rotate { .. }
+        | DrawOp::Skew { .. }
+        | DrawOp::Concat { .. } => S_MATRIX,
+        DrawOp::SetGlobalAlpha { .. } | DrawOp::SetAntiAlias { .. } | DrawOp::SetBlendMode { .. } => {
+            S_MISC
+        }
+        DrawOp::BeginPath | DrawOp::Path(_) => S_PATHB,
+        _ => S_OTHER,
+    }
+}
+
+pub fn raster_op_timing_enabled() -> bool {
+    std::env::var_os("OC_FRAME_TIMING").is_some()
+}
+
+pub fn log_raster_op_stats() {
+    if !raster_op_timing_enabled() {
+        return;
+    }
+    let parts: Vec<String> = (0..8)
+        .map(|b| {
+            format!(
+                "{}={:.1}ms/{}",
+                BUCKETS[b],
+                BUCKET_NS[b].load(Ordering::Relaxed) as f64 / 1e6,
+                BUCKET_OPS[b].load(Ordering::Relaxed)
+            )
+        })
+        .collect();
+    eprintln!("[raster-ops] {} oval_pts={}", parts.join(" "), OVAL_POINTS.load(Ordering::Relaxed));
+    let state: Vec<String> = (0..11)
+        .filter(|b| STATE_OPS[*b].load(Ordering::Relaxed) != 0)
+        .map(|b| {
+            format!(
+                "{}={:.1}ms/{}",
+                STATE_BUCKETS[b],
+                STATE_NS[b].load(Ordering::Relaxed) as f64 / 1e6,
+                STATE_OPS[b].load(Ordering::Relaxed)
+            )
+        })
+        .collect();
+    if !state.is_empty() {
+        eprintln!("[raster-state] {}", state.join(" "));
+    }
+    let mut lay = String::new();
+    for k in 0..9 {
+        let mut ns = 0_u64;
+        let mut n = 0_u64;
+        let mut rel = [0_u64; 4];
+        for r in 0..4 {
+            ns += LAYER_NS[k * 4 + r].load(Ordering::Relaxed);
+            rel[r] = LAYER_OPS[k * 4 + r].load(Ordering::Relaxed);
+            n += rel[r];
+        }
+        if n != 0 {
+            let inops = LAYER_INOPS[k].load(Ordering::Relaxed) / n;
+            lay.push_str(&format!(
+                " {}={:.1}ms/{} rel={}/{}/{}/{} inops={}",
+                LAYER_KIND_NAMES[k],
+                ns as f64 / 1e6,
+                n,
+                rel[LR_U],
+                rel[LR_E],
+                rel[LR_P],
+                rel[LR_C],
+                inops
+            ));
+        }
+    }
+    if !lay.is_empty() {
+        let mut sp = String::new();
+        for c in 1..4 {
+            let n = IMF_SP_OPS[c].load(Ordering::Relaxed);
+            if n != 0 {
+                sp.push_str(&format!(
+                    " {}={:.1}ms/{}",
+                    IMF_SP_NAMES[c],
+                    IMF_SP_NS[c].load(Ordering::Relaxed) as f64 / 1e6,
+                    n
+                ));
+            }
+        }
+        if !sp.is_empty() {
+            lay.push_str(&format!(" imfsp-split:{sp}"));
+        }
+        eprintln!("[raster-layer]{lay}");
+    }
+    let mut img = String::new();
+    let mut hist = String::new();
+    for k in 0..IK_KINDS {
+        for v in 0..IR_VARS {
+            let n = IMG_OPS[k * IR_VARS + v].load(Ordering::Relaxed);
+            if n != 0 {
+                img.push_str(&format!(
+                    " {}{}={:.1}ms/{}",
+                    IMG_KIND_NAMES[k],
+                    IMG_VAR_NAMES[v],
+                    IMG_NS[k * IR_VARS + v].load(Ordering::Relaxed) as f64 / 1e6,
+                    n
+                ));
+            }
+        }
+        let buckets: Vec<String> = (0..6)
+            .map(|i| IMG_HIST[k * 6 + i].load(Ordering::Relaxed).to_string())
+            .collect();
+        let total: u64 = (0..6)
+            .map(|i| IMG_HIST[k * 6 + i].load(Ordering::Relaxed))
+            .sum();
+        if total != 0 {
+            hist.push_str(&format!(" {}={}", IMG_KIND_NAMES[k], buckets.join("/")));
+        }
+    }
+    if !img.is_empty() {
+        eprintln!("[raster-img]{img}");
+    }
+    if !hist.is_empty() {
+        eprintln!("[raster-img-hist]{} (sub=1/10/50/100/500ms+)", hist);
+    }
+}
 
 /// feImage 检测：filter 链里有 feImage primitive（需子树预渲染）。
 fn filter_chain_has_image(spec: &opencat_core::canvas::paint::ImageFilterSpec) -> bool {
@@ -178,11 +580,21 @@ fn fill_pattern_skia(
         let tile_canvas = surface.canvas();
         tile_canvas.scale((sx, sy));
         let saved_alpha = exec.current_alpha;
+        let saved_window = exec.probe_window;
+        if exec.probe_on {
+            let dims = canvas.image_info().dimensions();
+            exec.probe_window = probe_tile_window(
+                &ctm, &pt, tile, sx, sy, tile_w, tile_h, dims.width, dims.height,
+            );
+        }
         exec.current_alpha = 1.0;
         exec.mask_replay += 1;
         let replay = replay_subtree(exec, tile_canvas, draw, media, subtree);
         exec.mask_replay -= 1;
         exec.current_alpha = saved_alpha;
+        if exec.probe_on {
+            exec.probe_window = saved_window;
+        }
         replay?;
     }
     let tile_image = surface.image_snapshot();
@@ -367,11 +779,56 @@ pub fn replay_frame(
     // CSS `backdrop-filter` 两遍法：这版 Skia 的 `SaveLayerRec::backdrop`
     // 嵌套在祖先层内会静默失效（BackdropProbes 单测），预录每个 backdrop 层
     // 之前的 op，层内 `draw_picture` + filter 打底，绕开嵌套限制。
-    exec.backdrop_pictures = build_backdrop_pictures(exec, draw, media)?;
+    let timed = raster_op_timing_enabled();
+    if timed {
+        let t0 = std::time::Instant::now();
+        let pictures = build_backdrop_pictures(exec, draw, media);
+        BUCKET_NS[B_FILTER].fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        exec.backdrop_pictures = pictures?;
+    } else {
+        exec.backdrop_pictures = build_backdrop_pictures(exec, draw, media)?;
+    }
     exec.backdrop_next = 0;
     exec.backdrop_building = false;
-    for (i, op) in draw.ops.iter().enumerate() {
-        replay_op(exec, canvas, draw, media, op)?;
+    exec.probe_on = timed;
+    if timed {
+        let dims = canvas.image_info().dimensions();
+        exec.probe_window = Some(Rect::new(0.0, 0.0, dims.width as f32, dims.height as f32));
+        exec.probe_stack.clear();
+    }
+    for op in draw.ops.iter() {
+        if timed {
+            let bucket = op_bucket(op);
+            let t0 = std::time::Instant::now();
+            let result = replay_op(exec, canvas, draw, media, op);
+            BUCKET_NS[bucket].fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            BUCKET_OPS[bucket].fetch_add(1, Ordering::Relaxed);
+            if bucket == B_STATE {
+                let sb = state_bucket(op);
+                STATE_NS[sb].fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                STATE_OPS[sb].fetch_add(1, Ordering::Relaxed);
+                if matches!(op, DrawOp::Restore | DrawOp::RestoreToCount { .. }) {
+                    if let Some((k, r, _, c)) = exec.probe_popped.take() {
+                        let el = t0.elapsed().as_nanos() as u64;
+                        LAYER_NS[k * 4 + r].fetch_add(el, Ordering::Relaxed);
+                        LAYER_OPS[k * 4 + r].fetch_add(1, Ordering::Relaxed);
+                        if k == LP_IMF_SP {
+                            IMF_SP_NS[c as usize].fetch_add(el, Ordering::Relaxed);
+                            IMF_SP_OPS[c as usize].fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            if let DrawOp::FillOvalBatch { count, .. } = op {
+                OVAL_POINTS.fetch_add(u64::from(*count), Ordering::Relaxed);
+            }
+            if bucket == B_IMAGE {
+                record_image_op(op, t0.elapsed());
+            }
+            result?;
+        } else {
+            replay_op(exec, canvas, draw, media, op)?;
+        }
     }
     exec.backdrop_pictures.clear();
     Ok(stats)
@@ -649,12 +1106,19 @@ fn replay_op(
     media: &EnginePreparedFrameMedia,
     op: &DrawOp,
 ) -> Result<(), DrawError> {
+    if exec.probe_on {
+        exec.probe_op_seq += 1;
+    }
     if std::env::var_os("OC_TRACE_OP").is_some() {
         eprintln!("[op] {op:?}");
     }
     match op {
         DrawOp::Save => {
             canvas.save();
+            if exec.probe_on {
+                let seq = exec.probe_op_seq;
+                exec.probe_stack.push((LP_PLAIN, LR_U, seq, 0));
+            }
             Ok(())
         }
         DrawOp::Restore => {
@@ -665,6 +1129,17 @@ fn replay_op(
                 mask_apply_dst_in(canvas, exec);
             }
             canvas.restore();
+            if exec.probe_on {
+                let seq = exec.probe_op_seq;
+                exec.probe_popped = match exec.probe_stack.pop() {
+                    Some((k, r, s, c)) => {
+                        let d = (seq - s) as u64;
+                        LAYER_INOPS[k].fetch_add(d, Ordering::Relaxed);
+                        Some((k, r, d, c))
+                    }
+                    None => Some((LP_NONE, LR_U, 0, 0)),
+                };
+            }
             Ok(())
         }
         DrawOp::SaveLayer {
@@ -677,6 +1152,43 @@ fn replay_op(
                 exec.layer_marks.push(exec.mask_stack.len());
             }
             let sk_rect = bounds.map(|r| Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
+            if exec.probe_on {
+                let seq = exec.probe_op_seq;
+                let probe_class;
+                let probe_kind = match (paint, *backdrop) {
+                    (Some(pid), false) => {
+                        let spec = &draw.paints[pid.0 as usize];
+                        probe_class = spec
+                            .image_filter
+                            .as_ref()
+                            .map(|f| imf_class(f) as u8)
+                            .unwrap_or(0);
+                        match (spec.color_filter.is_some(), spec.image_filter.is_some()) {
+                            (true, true) => LP_BOTH,
+                            (true, false) => LP_CF,
+                            (false, true) => {
+                                if probe_class == 0 {
+                                    LP_IMF_CF
+                                } else {
+                                    LP_IMF_SP
+                                }
+                            }
+                            (false, false) => LP_LAYER,
+                        }
+                    }
+                    (_, true) => {
+                        probe_class = 0;
+                        LP_BD
+                    }
+                    (None, false) => {
+                        probe_class = 0;
+                        LP_LAYER
+                    }
+                };
+                let probe_rel =
+                    layer_rel(exec.probe_window, &canvas.total_matrix(), sk_rect.as_ref());
+                exec.probe_stack.push((probe_kind, probe_rel, seq, probe_class));
+            }
             match paint {
                 Some(pid) => {
                     // The layer alpha must compose with the paint (it used to
@@ -745,6 +1257,13 @@ fn replay_op(
             radius,
             paint,
         } => {
+            if exec.probe_on {
+                let seq = exec.probe_op_seq;
+                let bd_rect = bounds.map(|r| Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
+                let probe_rel =
+                    layer_rel(exec.probe_window, &canvas.total_matrix(), bd_rect.as_ref());
+                exec.probe_stack.push((LP_BD, probe_rel, seq, 0));
+            }
             if std::env::var_os("OC_NO_BACKDROP").is_some() {
                 let sk_rect = bounds.map(|r| Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
                 canvas.save_layer_alpha(sk_rect, 255);
@@ -827,6 +1346,19 @@ fn replay_op(
         }
         DrawOp::RestoreToCount { count } => {
             canvas.restore_to_count(*count as usize);
+            if exec.probe_on {
+                let seq = exec.probe_op_seq;
+                let target = (*count).max(0) as usize;
+                let mut last: Option<(usize, usize, u64, u8)> = None;
+                while exec.probe_stack.len() > target {
+                    if let Some((k, r, s, c)) = exec.probe_stack.pop() {
+                        let d = (seq - s) as u64;
+                        LAYER_INOPS[k].fetch_add(d, Ordering::Relaxed);
+                        last = Some((k, r, d, c));
+                    }
+                }
+                exec.probe_popped = last.or(Some((LP_NONE, LR_U, 0, 0)));
+            }
             Ok(())
         }
 

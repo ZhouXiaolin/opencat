@@ -92,10 +92,17 @@ fn encode_worker(
         ScalingFlags::BILINEAR,
     )?;
 
+    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let mut enc_wait = 0.0f64;
+    let mut enc_work = 0.0f64;
+    let t_enc0 = std::time::Instant::now();
     for frame_index in 0..frame_count {
+        let tw = timing.then(std::time::Instant::now);
         let rgba = frames
             .recv()
             .context("render channel closed before all video frames were encoded")?;
+        let t_wait = tw.map(|t| t.elapsed());
+        let tw2 = timing.then(std::time::Instant::now);
 
         let mut rgba_frame = Video::new(Pixel::RGBA, width, height);
         write_rgba_to_frame_ptr(&rgba, &mut rgba_frame, width as usize, height as usize);
@@ -118,9 +125,17 @@ fn encode_worker(
             stream_time_base,
             video_frame_duration,
         )?;
+        if let (Some(t_wait), Some(tw2)) = (t_wait, tw2) {
+            let w = t_wait.as_secs_f64() * 1e3;
+            let k = tw2.elapsed().as_secs_f64() * 1e3;
+            enc_wait += w;
+            enc_work += k;
+            eprintln!("[timing-enc] f{frame_index} wait={w:.1}ms work={k:.1}ms");
+        }
         on_video_frame_encoded(frame_index + 1, frame_count);
     }
 
+    let t_eof = timing.then(std::time::Instant::now);
     video_encoder.send_eof()?;
     write_video_packets(
         &mut video_encoder,
@@ -130,12 +145,26 @@ fn encode_worker(
         stream_time_base,
         video_frame_duration,
     )?;
+    let t_audio = timing.then(std::time::Instant::now);
 
     if let Some(audio_context) = audio_context {
         write_audio_track(audio_context, &mut output)?;
     }
 
+    let t_trailer = timing.then(std::time::Instant::now);
     output.write_trailer()?;
+    if let (Some(t_eof), Some(t_audio), Some(t_trailer)) = (t_eof, t_audio, t_trailer) {
+        let now = std::time::Instant::now();
+        eprintln!(
+            "[timing-enc-tail] total={:.1}ms wait={:.1}ms work={:.1}ms eofdrain={:.1}ms audio={:.1}ms trailer={:.1}ms",
+            now.duration_since(t_enc0).as_secs_f64() * 1e3,
+            enc_wait,
+            enc_work,
+            (t_audio - t_eof).as_secs_f64() * 1e3,
+            (t_trailer - t_audio).as_secs_f64() * 1e3,
+            (now - t_trailer).as_secs_f64() * 1e3,
+        );
+    }
     Ok(())
 }
 
@@ -252,6 +281,7 @@ pub fn encode_rgba_frames(
     let mut provider_error = None;
     let mut emitted = 0u32;
     let mut next_index = 0u32;
+    let send_timing = std::env::var_os("OC_FRAME_TIMING").is_some();
     while emitted < frame_count {
         let rgba = match frame_provider(next_index) {
             Ok(Some(rgba)) => Some(rgba),
@@ -265,8 +295,15 @@ pub fn encode_rgba_frames(
         if let Some(rgba) = rgba {
             // Blocks while the encoder is FRAME_QUEUE_DEPTH frames behind;
             // fails only when the encode thread already exited on error.
+            let ts = send_timing.then(std::time::Instant::now);
             if frame_tx.send(rgba).is_err() {
                 break;
+            }
+            if let Some(ts) = ts {
+                let ms = ts.elapsed().as_secs_f64() * 1e3;
+                if ms > 1.0 {
+                    eprintln!("[timing-encq] f{} sendwait={:.1}ms", next_index - 1, ms);
+                }
             }
             emitted += 1;
         }

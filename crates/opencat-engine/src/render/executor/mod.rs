@@ -77,6 +77,11 @@ pub struct EngineDrawExecutor {
     /// 撤下——借用期由挂接方保证（瓦片重放期间主 canvas 不被触碰）。
     /// `None`（CPU 会话/测试）时离屏面退回 CPU raster，语义不变。
     pub(crate) gpu_ctx: Option<*mut skia_safe::gpu::DirectContext>,
+    pub(crate) probe_window: Option<skia_safe::Rect>,
+    pub(crate) probe_stack: Vec<(usize, usize, usize, u8)>,
+    pub(crate) probe_popped: Option<(usize, usize, u64, u8)>,
+    pub(crate) probe_op_seq: usize,
+    pub(crate) probe_on: bool,
 }
 
 impl EngineDrawExecutor {
@@ -95,6 +100,11 @@ impl EngineDrawExecutor {
             layer_marks: Vec::new(),
             mask_replay: 0,
             gpu_ctx: None,
+            probe_window: None,
+            probe_stack: Vec::new(),
+            probe_popped: None,
+            probe_op_seq: 0,
+            probe_on: false,
         }
     }
 
@@ -128,6 +138,10 @@ impl EngineDrawExecutor {
         self.mask_stack.clear();
         self.layer_marks.clear();
         self.mask_replay = 0;
+        self.probe_stack.clear();
+        self.probe_popped = None;
+        self.probe_window = None;
+        self.probe_op_seq = 0;
     }
 }
 

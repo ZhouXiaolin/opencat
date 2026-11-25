@@ -225,7 +225,7 @@ pub struct BitmapDisplayItem {
 #[derive(Clone, Debug)]
 pub struct DrawScriptDisplayItem {
     pub bounds: DisplayRect,
-    pub commands: Vec<crate::script::canvas_op::CanvasOp>,
+    pub commands: std::sync::Arc<Vec<crate::script::canvas_op::CanvasOp>>,
     /// HTML 画布位图 → CSS 盒的缩放（盒尺寸与位图相同时为 None）。命令流在
     /// 位图空间作画；画布坐标系（filter 长度的解释空间）= 本缩放之后。
     pub bitmap_scale: Option<(f32, f32)>,

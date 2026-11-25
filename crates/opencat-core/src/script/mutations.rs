@@ -803,7 +803,7 @@ pub fn text_shadows_from_value(value: &serde_json::Value) -> Option<Vec<crate::s
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CanvasMutations {
-    pub commands: Vec<crate::script::canvas_op::CanvasOp>,
+    pub commands: std::sync::Arc<Vec<crate::script::canvas_op::CanvasOp>>,
     /// g-svg 渲染器的产物：容器下整棵 `<svg>` 子树的 markup。SVG 渲染器
     /// 不产 DrawOp，所以这条与 `commands` 互斥；存在时 resolve 把该 canvas
     /// 解析成 `ElementKind::Svg`（内联 markup），走 usvg 渲染管线。
@@ -866,16 +866,6 @@ impl StyleMutations {
 
     pub fn get_canvas(&self, id: &str) -> Option<&CanvasMutations> {
         self.canvas_mutations.get(id)
-    }
-
-    pub fn apply_to_canvas(
-        &self,
-        commands: &mut Vec<crate::script::canvas_op::CanvasOp>,
-        id: &str,
-    ) {
-        if let Some(mutation) = self.canvas_mutations.get(id) {
-            commands.extend(mutation.commands.iter().cloned());
-        }
     }
 
     /// 本帧该 canvas 节点录到的 SVG markup（g-svg 渲染器产物）。多层

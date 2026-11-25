@@ -32,7 +32,7 @@ pub fn render_draw_script(
     if let Some((sx, sy)) = item.bitmap_scale {
         let (bw, bh) = (item.bounds.width / sx, item.bounds.height / sy);
         let subtree = ctx.builder.record_subtree(|b| {
-            for command in &item.commands {
+            for command in item.commands.iter() {
                 match command {
                     CanvasOp::Op(DrawOp::DrawSubtreePicture { .. })
                     | CanvasOp::RuntimeEffect { .. } => {}
@@ -103,7 +103,7 @@ pub fn render_draw_script(
         ctx.builder.push(DrawOp::Scale { x, y });
     }
 
-    for command in &item.commands {
+    for command in item.commands.iter() {
         match command {
             CanvasOp::Op(op @ DrawOp::DrawSubtreePicture { .. }) => {
                 execute_draw_subtree_picture(ctx, op, &item.hidden_subtree)?;

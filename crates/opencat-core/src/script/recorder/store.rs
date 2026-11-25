@@ -1969,11 +1969,11 @@ impl MutationRecorder for MutationStore {
 
 
     fn record_canvas_op(&mut self, id: &str, cmd: crate::script::canvas_op::CanvasOp) {
-        self.canvas_entry(id).commands.push(cmd);
+        std::sync::Arc::make_mut(&mut self.canvas_entry(id).commands).push(cmd);
     }
 
     fn reset_canvas(&mut self, id: &str) {
-        self.canvas_entry(id).commands.clear();
+        self.canvas_entry(id).commands = std::sync::Arc::new(Vec::new());
     }
 
     fn record_draw_picture(&mut self, target_id: &str, owner_id: &str, x: f32, y: f32) {

@@ -50,7 +50,7 @@ pub fn compile_offscreen_commands(
         fill_type: Default::default(),
     });
 
-    for command in &canvas.commands {
+    for command in canvas.commands.iter() {
         match command {
             // 离屏 2D 流不含子树/运行时效果（那些来自 DOM 树展开）。
             crate::script::canvas_op::CanvasOp::Op(

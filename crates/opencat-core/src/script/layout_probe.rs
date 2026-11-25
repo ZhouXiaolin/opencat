@@ -483,7 +483,11 @@ pub(crate) fn box_for(id: &str, store: &MutationStore) -> Option<AbsBox> {
         .as_ref()
         .is_some_and(|(cached, _)| *cached == key);
     if !fresh {
+        let ts = std::env::var_os("OC_FRAME_TIMING").is_some().then(std::time::Instant::now);
         let boxes = measure(&scope, store.style_snapshot())?;
+        if let Some(t) = ts {
+            crate::resolve::resolve::add_script_meas(t.elapsed());
+        }
         *scope.cache.borrow_mut() = Some((key, boxes));
     }
     let out = scope

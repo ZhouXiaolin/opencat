@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Maximum number of distinct sws scaling contexts kept per decoder. Together
 /// with `quantize_target_size` (16px buckets) this keeps memory bounded even
@@ -712,22 +713,51 @@ impl Drop for YuvRgbScaler {
     }
 }
 
+static DECODE_CACHE_OPENS: AtomicU64 = AtomicU64::new(0);
+static DECODE_CACHE_REOPENS: AtomicU64 = AtomicU64::new(0);
+static DECODE_CACHE_EVICTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// 渲染收尾打印解码器缓存的开/重开/淘汰计数（`OC_VIDEO_DECODER_STATS=1`）。
+pub fn log_decode_cache_stats() {
+    if !std::env::var_os("OC_VIDEO_DECODER_STATS").is_some_and(|v| v == "1") {
+        return;
+    }
+    eprintln!(
+        "[decode-cache] opens={} reopens={} evictions={}",
+        DECODE_CACHE_OPENS.load(Ordering::Relaxed),
+        DECODE_CACHE_REOPENS.load(Ordering::Relaxed),
+        DECODE_CACHE_EVICTIONS.load(Ordering::Relaxed),
+    );
+}
+
 pub struct VideoDecodeCache {
     decoders: HashMap<PathBuf, VecDeque<VideoDecoder>>,
     max_lanes_per_asset: usize,
+    /// 跨素材驻留预算：最多保留多少素材的解码器组（0 = 不限）。超出时按
+    /// 最久未用淘汰整组 lane，下次访问重开。
+    max_assets: usize,
+    last_used: HashMap<PathBuf, u64>,
+    use_counter: u64,
     /// Per-asset author-asserted YUV→RGB matrices (`data-color-matrix`).
     color_matrix_overrides: HashMap<PathBuf, opencat_core::media::VideoColorMatrix>,
 }
 
 impl VideoDecodeCache {
     pub fn new() -> Self {
-        Self::with_max_lanes_per_asset(4)
+        Self::with_budget(4, 0)
     }
 
     pub fn with_max_lanes_per_asset(max_lanes_per_asset: usize) -> Self {
+        Self::with_budget(max_lanes_per_asset, 0)
+    }
+
+    pub fn with_budget(max_lanes_per_asset: usize, max_assets: usize) -> Self {
         Self {
             decoders: HashMap::new(),
             max_lanes_per_asset: max_lanes_per_asset.max(1),
+            max_assets,
+            last_used: HashMap::new(),
+            use_counter: 0,
             color_matrix_overrides: HashMap::new(),
         }
     }
@@ -746,6 +776,7 @@ impl VideoDecodeCache {
         self.color_matrix_overrides
             .insert(path.to_path_buf(), matrix);
         self.decoders.remove(path);
+        self.last_used.remove(path);
     }
 
     fn override_for(&self, path: &Path) -> Option<opencat_core::media::VideoColorMatrix> {
@@ -761,7 +792,12 @@ impl VideoDecodeCache {
     ) -> Result<Arc<Vec<u8>>> {
         let path_buf = path.to_path_buf();
         let override_matrix = self.override_for(path);
-        let decoders = self.decoders.entry(path_buf).or_default();
+        self.use_counter += 1;
+        let stamp = self.use_counter;
+        // 有 LRU 戳但组内无 lane = 曾被预算淘汰过，这次 open 是重开。
+        let reopens_after_evict = self.last_used.contains_key(path)
+            && self.decoders.get(path).is_none_or(|d| d.is_empty());
+        let decoders = self.decoders.entry(path_buf.clone()).or_default();
         let cursors: Vec<_> = decoders.iter().map(VideoDecoder::cursor).collect();
         let selection = select_decoder_lane(
             &cursors,
@@ -781,31 +817,76 @@ impl VideoDecodeCache {
                     // The lane predates the asset's `data-color-matrix`
                     // declaration; its scalers bake the wrong matrix, so
                     // re-open with the declared conversion.
+                    DECODE_CACHE_OPENS.fetch_add(1, Ordering::Relaxed);
                     VideoDecoder::open_with_matrix(path, override_matrix)?
                 }
             }
-            DecoderLaneSelection::OpenNew => VideoDecoder::open_with_matrix(path, override_matrix)?,
+            DecoderLaneSelection::OpenNew => {
+                DECODE_CACHE_OPENS.fetch_add(1, Ordering::Relaxed);
+                if reopens_after_evict {
+                    DECODE_CACHE_REOPENS.fetch_add(1, Ordering::Relaxed);
+                }
+                VideoDecoder::open_with_matrix(path, override_matrix)?
+            }
         };
 
         let frame = decoder.get_frame_at_time(target_time_secs, quality, target_size)?;
         decoders.push_back(decoder);
+        drop(decoders);
+        self.last_used.insert(path_buf, stamp);
+        self.evict_over_budget(Some(path));
         Ok(frame)
     }
 
     pub fn info(&mut self, path: &Path) -> Result<VideoInfo> {
+        self.use_counter += 1;
+        let stamp = self.use_counter;
         if !self.decoders.contains_key(path) {
             let decoder = VideoDecoder::open_with_matrix(path, self.override_for(path))?;
+            DECODE_CACHE_OPENS.fetch_add(1, Ordering::Relaxed);
+            if self.last_used.contains_key(path) {
+                DECODE_CACHE_REOPENS.fetch_add(1, Ordering::Relaxed);
+            }
             let mut lanes = VecDeque::new();
             lanes.push_back(decoder);
             self.decoders.insert(path.to_path_buf(), lanes);
         }
-        Ok(self
+        let info = Ok(self
             .decoders
             .get(path)
             .expect("video decoder should exist")
             .front()
             .expect("video decoder lane should exist")
-            .info())
+            .info());
+        self.last_used.insert(path.to_path_buf(), stamp);
+        self.evict_over_budget(Some(path));
+        info
+    }
+
+    fn evict_over_budget(&mut self, keep: Option<&Path>) {
+        if self.max_assets == 0 || self.decoders.len() <= self.max_assets {
+            return;
+        }
+        let mut order: Vec<(u64, PathBuf)> = self
+            .decoders
+            .keys()
+            .map(|k| (self.last_used.get(k).copied().unwrap_or(0), k.clone()))
+            .collect();
+        order.sort_unstable();
+        let mut excess = self.decoders.len() - self.max_assets;
+        for (_, victim) in order {
+            if excess == 0 {
+                break;
+            }
+            if Some(victim.as_path()) == keep {
+                continue;
+            }
+            if self.decoders.remove(&victim).is_some() {
+                // 保留 last_used 戳：它是「曾被淘汰过」的重开信号，重开时刷新。
+                DECODE_CACHE_EVICTIONS.fetch_add(1, Ordering::Relaxed);
+                excess -= 1;
+            }
+        }
     }
 }
 

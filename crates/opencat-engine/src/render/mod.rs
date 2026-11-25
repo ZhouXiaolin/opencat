@@ -9,7 +9,7 @@ pub mod executor;
 pub mod frame;
 pub mod target;
 
-use target::{FrameJob, FrameKind, RenderTarget, StreamRunner, make_render_target};
+use target::{FrameJob, FramePump, RenderTarget, StreamRunner, make_render_target};
 
 pub use crate::media::Mp4Config;
 
@@ -578,7 +578,7 @@ pub fn render_from_source_with_base(
                     &all
                 }
             };
-            let mut prev_label: Option<u32> = None;
+            let mut pump = FramePump::default();
             for &i in frames.iter().filter(|&&i| i < frame_count) {
                 let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
                 let ts = timing.then(std::time::Instant::now);
@@ -604,20 +604,21 @@ pub fn render_from_source_with_base(
                     loader: pipeline.loader(),
                     label: i,
                 })?;
-                if let (Some(l), Some(px)) = (prev_label, rgba) {
+                if let Some((l, px)) = pump.after_execute(i, false, rgba) {
                     let img = image::RgbaImage::from_raw(info.width, info.height, px)
                         .ok_or_else(|| anyhow!("failed to build PNG image from RGBA frame"))?;
                     let filename = output_path.join(format!("frame_{:04}.png", l));
                     img.save(&filename)?;
                 }
-                prev_label = Some(i);
             }
-            if let Some(l) = prev_label {
+            if pump.pending().is_some() {
                 if let Some(px) = target.drain()? {
-                    let img = image::RgbaImage::from_raw(info.width, info.height, px)
-                        .ok_or_else(|| anyhow!("failed to build PNG image from RGBA frame"))?;
-                    let filename = output_path.join(format!("frame_{:04}.png", l));
-                    img.save(&filename)?;
+                    if let Some((l, px)) = pump.after_drain(px) {
+                        let img = image::RgbaImage::from_raw(info.width, info.height, px)
+                            .ok_or_else(|| anyhow!("failed to build PNG image from RGBA frame"))?;
+                        let filename = output_path.join(format!("frame_{:04}.png", l));
+                        img.save(&filename)?;
+                    }
                 }
             }
         }
@@ -676,6 +677,7 @@ pub fn render_from_source_with_base(
                 workers,
                 !vulkan_leg,
                 range.start,
+                range.end,
             )?;
             if let Some(t) = t_all {
                 eprintln!(
@@ -689,7 +691,7 @@ pub fn render_from_source_with_base(
             // 预热帧的 script 在主线程先行产出，经通道带 Warmup 标志送达。
             if range.start > 0 {
                 let warm = pipeline.render_frame(range.start - 1)?;
-                runner.submit(range.start - 1, warm, FrameKind::Warmup);
+                runner.submit(range.start - 1, warm);
             }
             // 首真帧先行产出：编码器首轮回调里 render(下一帧) 与 gpu 线程
             // 执行本帧重叠。没有这一步 recv 等的就是自己刚 send 的帧——
@@ -708,12 +710,7 @@ pub fn render_from_source_with_base(
                                 t.elapsed().as_secs_f64() * 1e3
                             );
                         }
-                        let kind = if range.start + workers as u32 >= range.end {
-                            FrameKind::Last
-                        } else {
-                            FrameKind::Normal
-                        };
-                        runner.submit(range.start, rf, kind);
+                        runner.submit(range.start, rf);
                     }
                     Err(e) => return Err(anyhow!("script 阶段 f{}: {e:#}", range.start)),
                 }
@@ -756,11 +753,6 @@ pub fn render_from_source_with_base(
                             break;
                         }
                         let ts = timing.then(std::time::Instant::now);
-                        let kind = if script_next + workers as u32 >= range_end {
-                            FrameKind::Last
-                        } else {
-                            FrameKind::Normal
-                        };
                         match pipeline.render_frame(script_next) {
                             Ok(rf) => {
                                 if let Some(t) = ts {
@@ -770,7 +762,7 @@ pub fn render_from_source_with_base(
                                 }
                                 // gpu 线程已死时 submit 静默：错误在槽位，
                                 // 下面的 recv 会立刻失败
-                                if !runner.try_submit(script_next, rf, kind) {
+                                if !runner.try_submit(script_next, rf) {
                                     runner.check_error()?;
                                     anyhow::bail!("script 阶段 f{}: gpu 执行队列拒绝提交", script_next);
                                 }

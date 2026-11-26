@@ -619,7 +619,7 @@ fn resolve_timeline(timeline: &TimelineNode, cx: &mut ResolveContext<'_>) -> Res
         Ok(ElementNode {
             id: cx.ids.alloc(),
             kind: ElementKind::Timeline(ElementTimeline { transition }),
-            style: cln(&computed),
+            style: computed,
             children: Arc::new(children),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
@@ -916,7 +916,7 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
         Ok(timed(&EN_US, || ElementNode {
             id: cx.ids.alloc(),
             kind: ElementKind::Div(ElementDiv),
-            style: cln(&computed),
+            style: computed,
             children: Arc::new(children),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
@@ -1290,7 +1290,7 @@ fn resolve_canvas(canvas: &Canvas, cx: &mut ResolveContext<'_>) -> Result<Elemen
         Ok(ElementNode {
             id: cx.ids.alloc(),
             kind,
-            style: cln(&computed),
+            style: computed,
             children: Arc::new(children),
             // Canvas commands are carried by `ElementCanvas.commands` (the
             // node's DrawScript display item). `draw_slot_for` resolves the
@@ -1419,7 +1419,7 @@ fn resolve_video(video: &Video, cx: &mut ResolveContext<'_>) -> Result<ElementNo
                     cx.script_frame_ctx,
                 )),
             }),
-            style: cln(&computed),
+            style: computed,
             children: Arc::new(children),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
@@ -1458,7 +1458,7 @@ fn resolve_image(image: &Image, cx: &mut ResolveContext<'_>) -> Result<ElementNo
                 attr_size: image.attr_size_ref(),
                 video_timing: None,
             }),
-            style: cln(&computed),
+            style: computed,
             children: Arc::new(Vec::new()),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
@@ -1511,7 +1511,7 @@ fn resolve_lottie(lottie: &Lottie, cx: &mut ResolveContext<'_>) -> Result<Elemen
                 out_frame: meta.out_frame,
                 timing: timing_for_script_frame_ctx(lottie.timing(), cx.script_frame_ctx),
             }),
-            style: cln(&computed),
+            style: computed,
             children: Arc::new(Vec::new()),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
@@ -1567,7 +1567,7 @@ fn resolve_path(path: &Path, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
                 view_box,
                 intrinsic_size: None,
             }),
-            style: cln(&computed),
+            style: computed,
             children: Arc::new(Vec::new()),
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),

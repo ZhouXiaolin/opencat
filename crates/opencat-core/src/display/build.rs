@@ -305,8 +305,33 @@ fn update_or_build<'a>(
         cached_children_next.push(child_cached);
     }
 
-    let node = assemble_display_node(element, layout, frame_ctx, built_children, clip_text);
+    let mut node = assemble_display_node(element, layout, frame_ctx, built_children, clip_text);
     stats.rebuilt_nodes += 1;
+
+    let parent_blockifies = element.style.layout.is_flex || element.style.layout.is_grid;
+    if !parent_blockifies {
+        let mut ordinal_by_id: std::collections::HashMap<u64, u32> = Default::default();
+        let mut ordinal = 0u32;
+        for child_element in element.children.iter() {
+            if marker_worthy(child_element) {
+                ordinal += 1;
+                ordinal_by_id.insert(child_element.id.0, ordinal);
+            }
+        }
+        for child_node in node.children.iter_mut() {
+            let Some(&ord) = ordinal_by_id.get(&child_node.element_id.0) else {
+                continue;
+            };
+            let Some(child_element) = element
+                .children
+                .iter()
+                .find(|c| c.id == child_node.element_id)
+            else {
+                continue;
+            };
+            append_list_marker(child_element, child_node, ord);
+        }
+    }
 
     let cached_entry = CachedDisplayNode {
         element_id: element.id,
@@ -567,6 +592,9 @@ fn assemble_display_node(
         },
         element_id: element.id,
         opacity: element.style.visual.opacity,
+        blend_mode: element.style.visual.blend_mode,
+        isolate: element.style.visual.isolate,
+        subtree_has_blend: false,
         css_filter_image: crate::render::css_filter_image_filter(&element.style.visual.css_filter),
         backdrop_blur_sigma: element
             .style
@@ -593,7 +621,20 @@ fn assemble_display_node(
     };
     node.recorded_subtree_fingerprint = display_recorded_subtree_fingerprint(&node);
     node.layer_bounds = compute_layer_bounds(&node);
+    node.subtree_has_blend = subtree_has_blend(&node);
     node
+}
+
+fn subtree_has_blend(node: &DisplayNode) -> bool {
+    node.blend_mode != crate::canvas::paint::BlendMode::SrcOver
+        || node.children.iter().any(|c| c.subtree_has_blend)
+        || node
+            .hidden_subtree
+            .iter()
+            .any(|h| subtree_has_blend(&h.node))
+        || node.draw_slot.as_ref().is_some_and(|s| {
+            s.hidden_subtree.iter().any(|h| subtree_has_blend(&h.node))
+        })
 }
 
 /// 合成层 bounds（build 期折算）：自身 visual bounds ∪ children 平移后
@@ -704,6 +745,162 @@ fn canvas_bitmap_scale(
     })
 }
 
+fn marker_worthy(element: &ElementNode) -> bool {
+    element.style.visual.display_list_item
+        && element.style.visual.list_style_type != crate::style::ListStyleType::None
+}
+
+fn first_text_box(node: &DisplayNode, ax: f32, ay: f32) -> Option<(f32, f32, f32, f32)> {
+    if let DisplayItem::Text(t) = &node.item {
+        return Some((
+            ax + t.bounds.x,
+            ay + t.bounds.y,
+            t.bounds.width,
+            t.bounds.height,
+        ));
+    }
+    for child in &node.children {
+        if let Some(b) = first_text_box(
+            child,
+            ax + child.transform.translation_x,
+            ay + child.transform.translation_y,
+        ) {
+            return Some(b);
+        }
+    }
+    None
+}
+
+fn append_list_marker(element: &ElementNode, node: &mut DisplayNode, ordinal: u32) {
+    let list_type = element.style.visual.list_style_type;
+    if list_type == crate::style::ListStyleType::None {
+        return;
+    }
+    let Some((line_x, line_y, _, line_h)) = first_text_box(node, 0.0, 0.0) else {
+        return;
+    };
+    let font_px = element.style.text.text_px.max(1.0);
+    let color = element
+        .style
+        .visual
+        .marker_color
+        .unwrap_or(element.style.text.color);
+    let gap = 0.5 * font_px;
+    let d = 0.35 * font_px;
+    let (mx, my, w, h, item) = match list_type {
+        crate::style::ListStyleType::Disc => {
+            let cx = line_x - gap;
+            let cy = line_y + line_h * 0.5;
+            (
+                cx - d * 0.5,
+                cy - d * 0.5,
+                d,
+                d,
+                DisplayItem::Rect(RectDisplayItem {
+                    bounds: DisplayRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: d,
+                        height: d,
+                    },
+                    paint: RectPaintStyle {
+                        background: vec![crate::style::BackgroundFill::Solid { color }],
+                        border_radius: crate::style::BorderRadius {
+                            top_left: d * 0.5,
+                            top_right: d * 0.5,
+                            bottom_right: d * 0.5,
+                            bottom_left: d * 0.5,
+                        },
+                        ..RectPaintStyle::default()
+                    },
+                }),
+            )
+        }
+        crate::style::ListStyleType::Decimal => {
+            let right = line_x - gap;
+            let bw = 2.5 * font_px;
+            let mut style = element.style.text.clone();
+            style.color = color;
+            style.text_align = crate::style::TextAlign::Right;
+            (right - bw, line_y, bw, line_h,
+                DisplayItem::Text(TextDisplayItem {
+                    bounds: DisplayRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: bw,
+                        height: line_h,
+                    },
+                    text: format!("{ordinal}."),
+                    style,
+                    text_fill: None,
+                    text_fill_box: None,
+                    background: Vec::new(),
+                    background_border_radius: Default::default(),
+                    background_blend_mode: crate::canvas::paint::BlendMode::SrcOver,
+                    allow_wrap: false,
+                    truncate: false,
+                    wrap_width: bw,
+                    fragments: None,
+                    drop_shadow: Vec::new(),
+                    text_shadows: Vec::new(),
+                    text_unit_overrides: None,
+                    visual_expand_x: 0.0,
+                    visual_expand_y: 0.0,
+                    glyphs: None,
+                }),
+            )
+        }
+        crate::style::ListStyleType::None => return,
+    };
+    let marker = DisplayNode {
+        element_id: node.element_id,
+        input_fingerprints: node.input_fingerprints,
+        layout_output_fingerprint: node.layout_output_fingerprint,
+        recorded_subtree_fingerprint: Default::default(),
+        layer_bounds: DisplayRect {
+            x: 0.0,
+            y: 0.0,
+            width: w,
+            height: h,
+        },
+        paint_fingerprint: None,
+        snapshot_fingerprint: None,
+        transform: DisplayTransform {
+            translation_x: mx,
+            translation_y: my,
+            bounds: DisplayRect {
+                x: 0.0,
+                y: 0.0,
+                width: w,
+                height: h,
+            },
+            transforms: Vec::new(),
+            origin: Default::default(),
+            local_m4: None,
+            perspective: None,
+            preserve_3d: false,
+            backface_hidden: false,
+            rotation_m4: None,
+        },
+        opacity: 1.0,
+        blend_mode: crate::canvas::paint::BlendMode::SrcOver,
+        isolate: false,
+        subtree_has_blend: false,
+        css_filter_image: None,
+        backdrop_blur_sigma: None,
+        backdrop_filter_image: None,
+        mask_image: None,
+        paint_clip: None,
+        clip: None,
+        item,
+        children: Vec::new(),
+        draw_slot: None,
+        hidden_subtree: Vec::new(),
+    };
+    node.children.push(marker);
+    node.layer_bounds = compute_layer_bounds(node);
+}
+
 fn display_item_for_node(
     element: &ElementNode,
     bounds: DisplayRect,
@@ -722,7 +919,7 @@ fn display_item_for_node(
                     crate::style::BackgroundClip::Text => Vec::new(),
                     _ => element.style.visual.background.clone(),
                 },
-                blend_mode: element.style.visual.blend_mode,
+                blend_mode: crate::canvas::paint::BlendMode::SrcOver,
                 background_blend_mode: element.style.visual.background_blend_mode,
                 border_radius: element.style.visual.border_radius,
                 border_width: element.style.visual.border_width,
@@ -745,7 +942,7 @@ fn display_item_for_node(
             bounds,
             paint: RectPaintStyle {
                 background: element.style.visual.background.clone(),
-                blend_mode: element.style.visual.blend_mode,
+                blend_mode: crate::canvas::paint::BlendMode::SrcOver,
                 background_blend_mode: element.style.visual.background_blend_mode,
                 border_radius: element.style.visual.border_radius,
                 border_width: element.style.visual.border_width,
@@ -831,6 +1028,7 @@ fn display_item_for_node(
             video_timing: bitmap.video_timing,
             paint_epoch: bitmap.video_timing.map_or(0, |_| frame_ctx.frame as u64),
             object_fit: element.style.visual.object_fit,
+            object_position: element.style.visual.object_position,
             paint: BitmapPaintStyle {
                 background: element.style.visual.background.clone(),
                 border_radius: element.style.visual.border_radius,

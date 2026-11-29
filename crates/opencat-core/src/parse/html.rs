@@ -23,7 +23,7 @@ use html5ever::tree_builder::{
 use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName, parse_document};
 use serde_json::{Value, json};
 
-use crate::parse::dom::DomElement;
+use crate::parse::dom::{CssNodeInfo, DomElement};
 use crate::parse::hyperframes;
 
 /// 页面 `<script>`：外链（src 相对工程根或远程 URL）或内联文本。
@@ -67,6 +67,9 @@ pub struct HtmlDocument {
     /// `<script type="importmap">` 的 JSON 原文（取最后一个，浏览器语义：
     /// 多个 importmap 后者覆盖前者——这里语料只有一个，原文级合并不做）。
     pub import_map: Option<String>,
+    /// `<head>` 内 `<meta>` 的属性对（文档序）。head 不产树节点，但
+    /// document.head 的查询面要能看到 meta（`meta[name="theme-color"]`）。
+    pub head_meta: Vec<Vec<(String, String)>>,
     pub composition_hosts: Vec<CompositionHost>,
     /// 元素 id → 协议属性（含根与嵌套宿主）。属性的唯一表示在扩展层
     /// （`parse::hyperframes::ElementProtocol`）。
@@ -667,6 +670,7 @@ pub fn parse_html_prefixed_excluded(
         .unwrap_or_else(|| doc_children.clone());
 
     let mut top: Vec<DomElement> = Vec::new();
+    let mut head_meta: Vec<Vec<(String, String)>> = Vec::new();
     for kid in &html_kids {
         match tag_of(kid).as_deref() {
             Some("head") => {
@@ -679,6 +683,16 @@ pub fn parse_html_prefixed_excluded(
                         // 照常入袋。
                         let items = lower_children(&k, &mut state, false)?;
                         top.extend(assemble_children(items, &mut state, false, false));
+                    } else if tag_of(&k).as_deref() == Some("meta") {
+                        let node = k.borrow();
+                        if let SinkData::Element { attrs, .. } = &node.data {
+                            head_meta.push(
+                                attrs
+                                    .iter()
+                                    .map(|a| (a.name.local.to_string(), a.value.to_string()))
+                                    .collect(),
+                            );
+                        }
                     } else {
                         lower_element(&k, &mut state)?;
                     }
@@ -807,17 +821,11 @@ pub fn parse_html_prefixed_excluded(
         scripts: state.scripts,
         links: state.links,
         import_map: state.import_map,
+        head_meta,
         composition_hosts: state.hosts,
         protos: state.protos,
         id_renames: state.renames,
     })
-}
-
-/// 祖先路径条目：组合器宿主（`.resp ul li::before`）右起匹配用。
-struct AncNode {
-    id: String,
-    class: Option<String>,
-    tag: String,
 }
 
 /// 递归合成伪元素节点。同宿主同伪类型的多条规则按文档序合并声明
@@ -826,10 +834,10 @@ struct AncNode {
 /// host 支持后代（空白）与子代（`>`）组合器：右起 compound 命中元素
 /// 自身，其余沿祖先链回溯（`#f4-root .resp ul li::before` 的弹点）。
 /// `content` 判定任一命中规则生成盒即合成（`content:none`/缺省的 reset
-/// 规则天然不触发）；`content:"文本"` 只按生成空盒处理，文本本身不渲染
-/// （语料全是 `content:""`）。
+/// 规则天然不触发）；`content:"文本"` 只按生成空盒处理，文本本身在
+/// dom 构建期由 [`crate::parse::dom`] 的伪子盒富化通道补 P 文本子节点。
 fn apply_pseudo_rules(el: DomElement, rules: &[PseudoRuleRaw]) -> DomElement {
-    fn walk(el: DomElement, rules: &[PseudoRuleRaw], path: &mut Vec<AncNode>) -> DomElement {
+    fn walk(el: DomElement, rules: &[PseudoRuleRaw], path: &mut Vec<CssNodeInfo>) -> DomElement {
         let DomElement::Div {
             id,
             class,
@@ -845,48 +853,50 @@ fn apply_pseudo_rules(el: DomElement, rules: &[PseudoRuleRaw]) -> DomElement {
             return el;
         };
 
-        let mut children = children;
-        if !rules.is_empty() {
-            let tag = ua_tag.as_deref().unwrap_or("div");
-            let mut decls_before: Vec<String> = Vec::new();
-            let mut decls_after: Vec<String> = Vec::new();
-            for rule in rules {
-                if !pseudo_host_matches(&rule.host, &id, class.as_deref(), tag, path) {
-                    continue;
+            let mut children = children;
+            if !rules.is_empty() {
+                let tag = ua_tag.as_deref().unwrap_or("div");
+                let mut decls_before: Vec<String> = Vec::new();
+                let mut decls_after: Vec<String> = Vec::new();
+                for rule in rules {
+                    if !pseudo_host_matches(&rule.host, &id, class.as_deref(), tag, path) {
+                        continue;
+                    }
+                    if !content_generates_box(&rule.decls) {
+                        continue;
+                    }
+                    if rule.pseudo == "::before" {
+                        decls_before.push(rule.decls.clone());
+                    } else {
+                        decls_after.push(rule.decls.clone());
+                    }
                 }
-                if !content_generates_box(&rule.decls) {
-                    continue;
+                let mk = |kind: &str, decls: String| DomElement::Div {
+                    id: format!("{id}{kind}"),
+                    class: None,
+                    style: Some(decls),
+                    duration: None,
+                    data_start: None,
+                    data_duration: None,
+                    ua_tag: None,
+                    attrs: vec![("data-oc-pseudo".to_string(), kind.to_string())],
+                    children: Vec::new(),
+                };
+                if !decls_before.is_empty() {
+                    children.insert(0, mk("::before", decls_before.join(";")));
                 }
-                if rule.pseudo == "::before" {
-                    decls_before.push(rule.decls.clone());
-                } else {
-                    decls_after.push(rule.decls.clone());
+                if !decls_after.is_empty() {
+                    children.push(mk("::after", decls_after.join(";")));
                 }
             }
-            let mk = |kind: &str, decls: String| DomElement::Div {
-                id: format!("{id}{kind}"),
-                class: None,
-                style: Some(decls),
-                duration: None,
-                data_start: None,
-                data_duration: None,
-                ua_tag: None,
-                attrs: vec![("data-oc-pseudo".to_string(), kind.to_string())],
-                children: Vec::new(),
-            };
-            if !decls_before.is_empty() {
-                children.insert(0, mk("::before", decls_before.join(";")));
-            }
-            if !decls_after.is_empty() {
-                children.push(mk("::after", decls_after.join(";")));
-            }
-        }
 
-        path.push(AncNode {
-            id: id.clone(),
-            class: class.clone(),
-            tag: ua_tag.as_deref().unwrap_or("div").to_string(),
-        });
+            path.push(CssNodeInfo {
+                tag: ua_tag.as_deref().unwrap_or("div").to_string(),
+                id: id.clone(),
+                classes: class.clone().unwrap_or_default(),
+                attrs: Vec::new(),
+                is_element: true,
+            });
         let children = children.into_iter().map(|c| walk(c, rules, path)).collect();
         path.pop();
         DomElement::Div {
@@ -907,12 +917,12 @@ fn apply_pseudo_rules(el: DomElement, rules: &[PseudoRuleRaw]) -> DomElement {
 
 /// 宿主选择器匹配：尾部 compound 命中元素自身，前面的 compound 按组合器
 /// 沿 `ancestors`（由外到内）右起回溯。空选择器、悬空组合器不命中。
-fn pseudo_host_matches(
+pub(crate) fn pseudo_host_matches(
     host: &str,
     id: &str,
     class: Option<&str>,
     tag: &str,
-    ancestors: &[AncNode],
+    ancestors: &[crate::parse::dom::CssNodeInfo],
 ) -> bool {
     let host = host.trim();
     if host.is_empty() {
@@ -936,7 +946,7 @@ fn pseudo_host_matches(
             }
             cursor -= 1;
             let a = &ancestors[cursor];
-            if !compound_matches(tokens[i - 2], &a.id, a.class.as_deref(), &a.tag) {
+            if !compound_matches(tokens[i - 2], &a.id, non_empty(&a.classes), &a.tag) {
                 return false;
             }
             i -= 2;
@@ -945,7 +955,7 @@ fn pseudo_host_matches(
             while cursor > 0 {
                 cursor -= 1;
                 let a = &ancestors[cursor];
-                if compound_matches(tokens[i - 1], &a.id, a.class.as_deref(), &a.tag) {
+                if compound_matches(tokens[i - 1], &a.id, non_empty(&a.classes), &a.tag) {
                     found = true;
                     break;
                 }
@@ -957,6 +967,15 @@ fn pseudo_host_matches(
         }
     }
     true
+}
+
+/// 空类串按无类处理（`compound_matches` 的 `None` 语义）。
+fn non_empty(classes: &str) -> Option<&str> {
+    if classes.is_empty() {
+        None
+    } else {
+        Some(classes)
+    }
 }
 
 /// 单个 compound（`#id`/`.a.b`/`tag`/`*` 混合）匹配：所有部分必须命中。
@@ -1049,12 +1068,23 @@ pub struct PseudoRuleRaw {
 /// inline style 通道进伪节点，级联/绘制零改动。
 ///
 /// 限制（语料核对后留档）：`content:none`/缺省在 dom 端拦下（不生成盒，
-/// `#x *::before` 的 reset 规则因此天然跳过）；`content:"文本"` 只按生成
-/// 盒处理，文本本身不渲染（语料全是 `content:""`）；带组合器宿主（
+/// `#x *::before` 的 reset 规则因此天然跳过）；带组合器宿主（
 /// `.resp ul li::before` 的弹点）不合成，挂账。
 fn extract_pseudo_rules(css: &str) -> Vec<PseudoRuleRaw> {
+    extract_pseudo_rules_with(css, false)
+}
+
+/// dom 构建期的宽松抽取：在 parse 期规则之外再认老式单冒号
+/// `:before`/`:after`（CSS 2.1 语法，组件库样式表的常见写法，lil-gui
+/// 即 `.title:before`）与 `::-webkit-slider-thumb`（range 拇指的作者
+/// 自定义通道）。parse 期不用它——静态树上的单冒号规则历史行为是
+/// 不合成，保持不动。
+pub(crate) fn extract_pseudo_rules_lenient(css: &str) -> Vec<PseudoRuleRaw> {
+    extract_pseudo_rules_with(css, true)
+}
+
+fn extract_pseudo_rules_with(css: &str, lenient: bool) -> Vec<PseudoRuleRaw> {
     let mut out = Vec::new();
-    let bytes = css.as_bytes();
     let mut from = 0usize;
     while let Some(brace) = css[from..].find('{') {
         let open = from + brace;
@@ -1074,7 +1104,7 @@ fn extract_pseudo_rules(css: &str) -> Vec<PseudoRuleRaw> {
 
         for item in prelude.split(',') {
             let sel = item.trim();
-            let Some((host, pseudo)) = split_pseudo_selector(sel) else {
+            let Some((host, pseudo)) = split_pseudo_selector(sel, lenient) else {
                 continue;
             };
             out.push(PseudoRuleRaw {
@@ -1088,14 +1118,21 @@ fn extract_pseudo_rules(css: &str) -> Vec<PseudoRuleRaw> {
 }
 
 /// `sel` 以 `::before`/`::after` 结尾时返回 (宿主选择器, 伪元素名)。
-/// 大小写不敏感（CSS 伪元素名不区分）；老式单冒号 `:before` 不认（语料
-/// 全部双冒号，且单冒号形态与伪类选择器歧义）。
-fn split_pseudo_selector(sel: &str) -> Option<(&str, &'static str)> {
+/// 大小写不敏感（CSS 伪元素名不区分）。`lenient` 额外认老式单冒号
+/// `:before`/`:after`（语料全是双冒号，单冒号形态与伪类选择器在文本级
+/// 有歧义，仅 dom 构建期放宽）。
+fn split_pseudo_selector(sel: &str, lenient: bool) -> Option<(&str, &'static str)> {
     let lower = sel.to_ascii_lowercase();
     if lower.ends_with("::after") {
         Some((&sel[..sel.len() - 7], "::after"))
     } else if lower.ends_with("::before") {
         Some((&sel[..sel.len() - 8], "::before"))
+    } else if lenient && lower.ends_with("::-webkit-slider-thumb") {
+        Some((&sel[..sel.len() - 22], "::-webkit-slider-thumb"))
+    } else if lenient && lower.ends_with(":after") {
+        Some((&sel[..sel.len() - 6], "::after"))
+    } else if lenient && lower.ends_with(":before") {
+        Some((&sel[..sel.len() - 7], "::before"))
     } else {
         None
     }
@@ -1424,6 +1461,7 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
             class,
             style: inline_style,
             duration,
+            attrs: view.pairs(),
             children,
         },
         "transition" => DomElement::Transition {
@@ -1461,6 +1499,7 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
             width: view.f64("width").map(|v| v as f32),
             height: view.f64("height").map(|v| v as f32),
             duration,
+            attrs: view.pairs(),
         },
         "video" => {
             let src = video_source(handle, &view);
@@ -1477,6 +1516,7 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
                 data_color_matrix: proto.color_matrix.clone(),
                 hide_after_end: proto.hide_after_end,
                 looping: view.get("loop").map(|v| v.is_empty() || v == "true"),
+                attrs: view.pairs(),
                 children,
             }
         }
@@ -1489,6 +1529,7 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
                 url: src.filter(|s| is_http_url(s)),
                 duration,
                 volume: view.f64(hyperframes::attr::VOLUME),
+                attrs: view.pairs(),
             }
         }
         "canvas" => DomElement::Canvas {
@@ -1498,6 +1539,7 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
             duration,
             width: view.f64("width").map(|v| v as f32),
             height: view.f64("height").map(|v| v as f32),
+            attrs: view.pairs(),
             children,
         },
         "svg" | "math" => DomElement::Svg {
@@ -1510,6 +1552,7 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
             height: view.f64("height").map(|v| v as f32),
             preserve_aspect_ratio: view.get("preserveAspectRatio").map(str::to_string),
             duration,
+            attrs: view.pairs(),
         },
         _ => {
             // 文本承载标签：无元素子节点时直接承载 text；混合内容近似为
@@ -1526,6 +1569,7 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
                         text,
                         ua_tag: Some(tag_name.to_string()),
                         duration,
+                        attrs: view.pairs(),
                     }
                 } else {
                     DomElement::Span {
@@ -1535,6 +1579,7 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
                         text,
                         ua_tag: Some(tag_name.to_string()),
                         duration,
+                        attrs: view.pairs(),
                     }
                 }
             } else {
@@ -1681,6 +1726,7 @@ fn assemble_children(
                     text,
                     ua_tag: None,
                     duration: None,
+                    attrs: Vec::new(),
                 });
             }
             Lowered::Break => {
@@ -1694,6 +1740,7 @@ fn assemble_children(
                     text: "\n".to_string(),
                     ua_tag: Some("br".to_string()),
                     duration: None,
+                    attrs: Vec::new(),
                 });
             }
         }
@@ -2032,6 +2079,7 @@ pub(crate) fn inject_markup_paint(
                     id: i,
                     classes: c,
                     attrs: a,
+                    is_element: true,
                 })
                 .collect();
             let ctx = SelectorContext {

@@ -718,7 +718,7 @@
         maxStorageTexturesPerShaderStage: 8,
         maxUniformBuffersPerShaderStage: 12,
         maxUniformBufferBindingSize: 65536,
-        maxStorageBufferBindingSize: 134217728,
+        maxStorageBufferBindingSize: 1073741824,
         minUniformBufferOffsetAlignment: 256,
         minStorageBufferOffsetAlignment: 256,
         maxVertexBuffers: 8,
@@ -739,6 +739,11 @@
         var s = new Set(items || []);
         return s;
     }
+
+    // recording 面声明的可选特性 = 执行侧 request_device 实际申请的集
+    // （wgpu_executor：INDIRECT_FIRST_INSTANCE 无条件 + RG11B10UFLOAT_
+    // RENDERABLE adapter 支持才申请）。页面 hasFeature 探测以此为准。
+    var SUPPORTED_FEATURES = ['indirect-first-instance', 'rg11b10ufloat-renderable'];
 
     // ── canvas contexts (one webgpu canvas per renderer, corpus-wide) ──
     // Device commands route to the canvas that configured the device; the
@@ -847,7 +852,7 @@
 
         // spec surface g-device-api reads
         device.limits = DEFAULT_LIMITS;
-        device.features = makeSet([]);
+        device.features = makeSet(SUPPORTED_FEATURES);
         device.lost = new Promise(function () {}); // never resolves (no loss in recording)
         device.__ocListeners = {};
         device.addEventListener = function (type, listener) {
@@ -879,19 +884,12 @@
             writeBuffer: function (buffer, bufferOffset, data, dataOffset, size) {
                 var tid = target();
                 var bytes = typedBytes(data);
-                var lo = 0;
-                var len = 0;
-                if (bytes) {
-                    lo = (dataOffset || 0) | 0;
-                    len = size !== undefined ? (size | 0) : (bytes.byteLength - lo) | 0;
-                } else if (data instanceof ArrayBuffer) {
-                    lo = (dataOffset || 0) | 0;
-                    len = size !== undefined ? (size | 0) : (data.byteLength - lo) | 0;
-                    bytes = new Uint8Array(data, lo, len);
-                    lo = 0;
-                } else {
+                if (!bytes) {
                     throw new Error('queue.writeBuffer: unsupported data ' + (data && data.constructor ? data.constructor.name : typeof data));
                 }
+                var el = data.BYTES_PER_ELEMENT || 1;
+                var lo = (dataOffset || 0) * el;
+                var len = size !== undefined ? size * el : bytes.byteLength - lo;
                 if (len < 0) len = 0;
                 var view = new Uint8Array(bytes.buffer, bytes.byteOffset + lo, len);
                 var range = intern(tid, view);
@@ -1295,8 +1293,12 @@
                 emit(t(), W.PASS_SET_PIPELINE, new Encoder(8).u32(pid).u32(stubId(pipeline, 'setPipeline')).done(W.PASS_SET_PIPELINE));
             };
             pass.setBindGroup = function (index, bindGroup, dynamicOffsets) {
-                if (dynamicOffsets && dynamicOffsets.length) {
-                    throw new Error('webgpu recording: dynamicOffsets unsupported');
+                var offs = dynamicOffsets && dynamicOffsets.length ? Array.prototype.map.call(dynamicOffsets, function (v) { return v >>> 0; }) : null;
+                if (offs) {
+                    var bytes = new Encoder(16 + 4 * offs.length).u32(pid).u32(index | 0).u32(stubId(bindGroup, 'setBindGroup')).u32(offs.length);
+                    for (var i = 0; i < offs.length; i++) bytes.u32(offs[i]);
+                    emit(t(), W.PASS_SET_BIND_GROUP_DYNAMIC, bytes.done(W.PASS_SET_BIND_GROUP_DYNAMIC));
+                    return;
                 }
                 emit(t(), W.PASS_SET_BIND_GROUP, new Encoder(12).u32(pid).u32(index | 0).u32(stubId(bindGroup, 'setBindGroup')).done(W.PASS_SET_BIND_GROUP));
             };
@@ -1328,10 +1330,16 @@
                 push(W.PASS_SET_PIPELINE, function (pid) { return new Encoder(8).u32(pid).u32(h).done(W.PASS_SET_PIPELINE); });
             };
             enc.setBindGroup = function (index, bindGroup, dynamicOffsets) {
-                if (dynamicOffsets && dynamicOffsets.length) {
-                    throw new Error('webgpu recording: dynamicOffsets unsupported');
-                }
+                var offs = dynamicOffsets && dynamicOffsets.length ? Array.prototype.map.call(dynamicOffsets, function (v) { return v >>> 0; }) : null;
                 var h = stubId(bindGroup, 'setBindGroup');
+                if (offs) {
+                    push(W.PASS_SET_BIND_GROUP_DYNAMIC, function (pid) {
+                        var bytes = new Encoder(16 + 4 * offs.length).u32(pid).u32(index | 0).u32(h).u32(offs.length);
+                        for (var i = 0; i < offs.length; i++) bytes.u32(offs[i]);
+                        return bytes.done(W.PASS_SET_BIND_GROUP_DYNAMIC);
+                    });
+                    return;
+                }
                 push(W.PASS_SET_BIND_GROUP, function (pid) { return new Encoder(12).u32(pid).u32(index | 0).u32(h).done(W.PASS_SET_BIND_GROUP); });
             };
             enc.setVertexBuffer = function (slot, buffer, offset) {
@@ -1398,8 +1406,12 @@
                 emit(t(), W.PASS_SET_PIPELINE, new Encoder(8).u32(pid).u32(stubId(pipeline, 'setPipeline')).done(W.PASS_SET_PIPELINE));
             };
             pass.setBindGroup = function (index, bindGroup, dynamicOffsets) {
-                if (dynamicOffsets && dynamicOffsets.length) {
-                    throw new Error('webgpu recording: dynamicOffsets unsupported');
+                var offs = dynamicOffsets && dynamicOffsets.length ? Array.prototype.map.call(dynamicOffsets, function (v) { return v >>> 0; }) : null;
+                if (offs) {
+                    var bytes = new Encoder(16 + 4 * offs.length).u32(pid).u32(index | 0).u32(stubId(bindGroup, 'setBindGroup')).u32(offs.length);
+                    for (var i = 0; i < offs.length; i++) bytes.u32(offs[i]);
+                    emit(t(), W.PASS_SET_BIND_GROUP_DYNAMIC, bytes.done(W.PASS_SET_BIND_GROUP_DYNAMIC));
+                    return;
                 }
                 emit(t(), W.PASS_SET_BIND_GROUP, new Encoder(12).u32(pid).u32(index | 0).u32(stubId(bindGroup, 'setBindGroup')).done(W.PASS_SET_BIND_GROUP));
             };
@@ -1554,7 +1566,12 @@
                 };
                 swapTexture.destroy = function () {};
             }
-            emit(canvasId, W.CANVAS_GET_CURRENT_TEXTURE, new Encoder(4).u32(swapTexture.__gpuId).done(W.CANVAS_GET_CURRENT_TEXTURE));
+            // 尺寸随行：浏览器语义里 current texture 的尺寸是 canvas.width
+            // 此刻的值——canvas 尺寸写入（three 的 renderer.setSize 任意时刻
+            // 可调）经 __ocResize 更新闭包后，同帧后续 getCurrentTexture 的
+            // 取面尺寸随之变化；流头只在帧首定型，执行端按这里的随行尺寸
+            // 重建输出纹理（旧流 4 字节无尺寸，按流头走）。
+            emit(canvasId, W.CANVAS_GET_CURRENT_TEXTURE, new Encoder(12).u32(swapTexture.__gpuId).u32(width >>> 0).u32(height >>> 0).done(W.CANVAS_GET_CURRENT_TEXTURE));
             return swapTexture;
         };
         self.getConfiguration = function () {
@@ -1571,7 +1588,7 @@
         if (typeof navigator === 'undefined') return;
         if (navigator.gpu) return; // existing surface wins (never in this realm)
         var adapter = makeStub(GPUAdapter, 'adapter', 0);
-        adapter.features = makeSet(['indirect-first-instance']);
+        adapter.features = makeSet(SUPPORTED_FEATURES);
         adapter.limits = DEFAULT_LIMITS;
         adapter.info = { vendor: 'opencat', architecture: 'recording', device: 'recording', description: 'OpenCat WebGPU recorder' };
         adapter.isFallbackAdapter = false;
@@ -1585,8 +1602,24 @@
                     return Promise.reject(new Error('webgpu recording: requiredFeature not supported by adapter: ' + req[i]));
                 }
             }
+            // spec 协商：requiredLimits 每项须 ≤ adapter.limits，超出 reject
+            // （不静默钳）；device.limits 返回协商结果。未知键按 Chrome 语义忽略。
+            var reqLimits = descriptor && descriptor.requiredLimits ? descriptor.requiredLimits : null;
+            var limits = {};
+            for (var key in DEFAULT_LIMITS) {
+                var want = reqLimits ? reqLimits[key] : undefined;
+                if (want === undefined || want === null) {
+                    limits[key] = DEFAULT_LIMITS[key];
+                } else if (typeof want !== 'number' || (want % 1) !== 0 || want < 1) {
+                    return Promise.reject(new TypeError('webgpu recording: invalid requiredLimits.' + key + ': ' + want));
+                } else if (want > DEFAULT_LIMITS[key]) {
+                    return Promise.reject(new RangeError('webgpu recording: requiredLimits.' + key + ' (' + want + ') exceeds adapter limit (' + DEFAULT_LIMITS[key] + ')'));
+                } else {
+                    limits[key] = want;
+                }
+            }
             var device = makeRecordingDevice();
-            device.features = makeSet(req);
+            device.limits = limits;
             return Promise.resolve(device);
         };
 

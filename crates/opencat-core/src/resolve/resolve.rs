@@ -1023,9 +1023,13 @@ fn rebuild_children(
                 id: c.id.clone(),
                 classes: c.class.clone(),
                 attrs: c.attrs.clone(),
+                is_element: true,
             })
             .collect(),
         prev_siblings: Vec::new(),
+        sibling_infos: Vec::new(),
+        self_slot: 0,
+        child_count: 0,
         tag_aliases: Vec::new(),
         html_frontend: build.html_frontend,
         // 继承面：重建子树落在宿主的计算值之下（宿主自己的声明已在
@@ -1041,6 +1045,12 @@ fn rebuild_children(
         query_container: inherited_style.query_container.into_iter().collect(),
         content_box: Vec::new(),
         in_inline_flow: false,
+        pseudo_rules: &build.pseudo_rules,
+        has_rules: build
+            .css
+            .as_deref()
+            .is_some_and(|engine| crate::css::sheet_has_has_rules(engine.sheet_arc().as_ref())),
+        has_table: None,
     };
     // 行内流按重建后的子项重判：宿主在静态树里是空容器（`#xcaptext` 这类
     // 置词目标），种子阶段没有可读的子项，inline_flow 恒为 false——覆盖落地
@@ -2371,6 +2381,7 @@ fn compute_style_inner(
             },
             blend_mode: style.blend_mode.unwrap_or_default(),
             background_blend_mode: style.background_blend_mode.unwrap_or_default(),
+            isolate: style.isolate,
             background: resolve_background(style),
             background_clip: style.background_clip,
             fill: style
@@ -2397,6 +2408,13 @@ fn compute_style_inner(
             backdrop_filter: style.backdrop_filter.clone(),
             mask_image: style.mask_image.clone(),
             object_fit: style.object_fit.unwrap_or_default(),
+            object_position: style.object_position,
+            display_list_item: style.display_list_item,
+            list_style_type: style
+                .list_style_type
+                .or(Some(inherited_style.list_style_type))
+                .unwrap_or_default(),
+            marker_color: style.marker_color,
             clip_contents: style.overflow_hidden,
             clip_x_only: style.overflow_hidden && style.overflow_y_visible,
             overflow_visible: style.overflow_visible,

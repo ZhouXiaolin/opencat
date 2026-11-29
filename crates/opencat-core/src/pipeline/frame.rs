@@ -416,6 +416,8 @@ pub fn render_frame_with_state(
         debug_stack_balance(&frame.ops);
     }
     let media_plan = build_media_plan(&frame, generated_images, &video_color_matrices(catalog));
+    generated_images
+        .note_plan_refs(media_plan.generated_images.iter().map(|g| g.id));
     prune_unconsumed_gpu_streams(&frame, &mut gpu, gpu_targets_executed);
     if let Some(t) = ts_ops {
         timings.ops = t.elapsed().as_secs_f64() * 1e3;

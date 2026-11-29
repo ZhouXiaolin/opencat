@@ -609,6 +609,9 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
         // <svg> 的 auto 尺寸回填元素 width/height 属性或 svg intrinsic
         // （浏览器 width:auto 语义）；CSS 显式尺寸优先，不覆盖。
         let mut style = css.0.clone();
+        if !layout.positioned {
+            style.inset = taffy::geometry::Rect::zero();
+        }
         // <img> 是 replaced element：两维都 auto 用固有尺寸；只有一维 auto
         // 时按固有宽高比推出来（浏览器 `width:650px; height:auto` 语义）。
         // taffy 没有 replaced 语义，不给 aspect_ratio 就会塌成 0。
@@ -1608,14 +1611,19 @@ fn base_border(element: &ElementNode) -> taffy::geometry::Rect<taffy::style::Len
 fn base_style(element: &ElementNode) -> Style {
     let layout = &element.style.layout;
     let border = base_border(element);
-    let mut style = Style {
-        position: map_position(layout.position),
-        inset: taffy::geometry::Rect {
+    let inset = if layout.positioned {
+        taffy::geometry::Rect {
             left: resolve_length_percentage_auto(layout.inset_left),
             top: resolve_length_percentage_auto(layout.inset_top),
             right: resolve_length_percentage_auto(layout.inset_right),
             bottom: resolve_length_percentage_auto(layout.inset_bottom),
-        },
+        }
+    } else {
+        taffy::geometry::Rect::zero()
+    };
+    let mut style = Style {
+        position: map_position(layout.position),
+        inset,
         margin: taffy::geometry::Rect {
             left: resolve_length_percentage_auto(Some(layout.margin_left)),
             top: resolve_length_percentage_auto(Some(layout.margin_top)),
@@ -1649,6 +1657,7 @@ fn base_style(element: &ElementNode) -> Style {
         justify_self: layout.justify_self.map(map_align_items_to_justify_self),
         aspect_ratio: layout.aspect_ratio,
         border,
+        box_sizing: taffy::style::BoxSizing::ContentBox,
         ..Default::default()
     };
     if let Some(flex_shrink) = layout.flex_shrink {

@@ -42,6 +42,7 @@ var W = {
   ENC_BEGIN_COMPUTE_PASS: 37,
   PASS_DISPATCH_WORKGROUPS: 38,
   PASS_DISPATCH_WORKGROUPS_INDIRECT: 39,
+  PASS_SET_BIND_GROUP_DYNAMIC: 40,
 };
 
-var W_PAYLOAD_LEN = [8, 8, 12, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 9, 4, 16, 16, -1, 12, 36, 8, 8, 8, 8, 8, 12, 20, 17, 28, 20, 20, 8, 20, 24, 16, 16, 4, 12, 16, 16];
+var W_PAYLOAD_LEN = [8, 8, 12, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 9, 12, 16, 16, -1, 12, 36, 8, 8, 8, 8, 8, 12, 20, 17, 28, 20, 20, 8, 20, 24, 16, 16, 4, 12, 16, 16, -1];

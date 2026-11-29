@@ -240,13 +240,25 @@ fn supported_selectors(list: &SelectorList<'static>) -> Vec<Selector<'static>> {
         .collect()
 }
 
+pub fn sheet_has_has_rules(sheet: &CssStylesheet) -> bool {
+    sheet.rules.iter().any(|rule| {
+        rule.selectors.iter().any(|sel| {
+            sel.iter_raw_match_order()
+                .any(|c| matches!(c, Component::Has(_)))
+        })
+    })
+}
+
 fn selector_is_supported(selector: &Selector<'static>) -> bool {
     // 组合器（后代/子/兄弟）由 cascade 的右到左匹配处理，这里只剔除
     // 静态合成里没有载体的伪元素/伪类分支。
     for comp in selector.iter_raw_match_order() {
         match comp {
-            // ::before 等伪元素在合成管线里无载体，分支作废。
-            Component::PseudoElement(..) => return false,
+            Component::PseudoElement(pe) => {
+                if !matches!(pe, lightningcss::selector::PseudoElement::Marker) {
+                    return false;
+                }
+            }
             // hover/active 等伪类在静态合成里无意义，分支作废；:root 由
             // parcel_selectors 的 Component::Root 表达，走默认分支放行。
             Component::NonTSPseudoClass(_) => return false,

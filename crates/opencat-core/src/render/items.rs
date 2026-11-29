@@ -15,7 +15,7 @@ use crate::probe::catalog::{PreparedResourceCatalog, VideoInfoMeta};
 use crate::render::builder::DrawOpBuilder;
 use crate::style::{
     BackgroundFill, BackgroundImage, BackgroundImageSize, BorderRadius, BorderStyle, ColorToken,
-    ObjectFit, RadialExtent, RadialShape,
+    ObjectFit, ObjectPosition, RadialExtent, RadialShape,
 };
 
 use super::RenderError;
@@ -1216,6 +1216,46 @@ pub(crate) fn cover_src_rect(src_width: f32, src_height: f32, dst: &Rect) -> Rec
     Rect::new(x, y, x + visible_width, y + visible_height)
 }
 
+fn natural_object_rect(src_width: f32, src_height: f32, dst: &Rect) -> Rect {
+    let cw = src_width as f64;
+    let ch = src_height as f64;
+    let x = dst.x0 + (dst.width() - cw) / 2.0;
+    let y = dst.y0 + (dst.height() - ch) / 2.0;
+    Rect::new(x, y, x + cw, y + ch)
+}
+
+fn object_axis_offset(part: [f32; 2], dst_len: f64, concrete: f64) -> f64 {
+    (dst_len - concrete) * part[0] as f64 + part[1] as f64
+}
+
+fn aligned_object_rect(
+    cw: f64,
+    ch: f64,
+    pos: &[[f32; 2]; 2],
+    dst: &Rect,
+    src_width: f64,
+    src_height: f64,
+) -> Option<(Rect, Rect)> {
+    if cw <= 0.0 || ch <= 0.0 {
+        return None;
+    }
+    let off_x = object_axis_offset(pos[0], dst.width(), cw);
+    let off_y = object_axis_offset(pos[1], dst.height(), ch);
+    let vx0 = off_x.max(0.0);
+    let vx1 = (off_x + cw).min(dst.width());
+    let vy0 = off_y.max(0.0);
+    let vy1 = (off_y + ch).min(dst.height());
+    if vx1 <= vx0 || vy1 <= vy0 {
+        return None;
+    }
+    let sx0 = (vx0 - off_x) / cw * src_width;
+    let sx1 = (vx1 - off_x) / cw * src_width;
+    let sy0 = (vy0 - off_y) / ch * src_height;
+    let sy1 = (vy1 - off_y) / ch * src_height;
+    let draw = Rect::new(dst.x0 + vx0, dst.y0 + vy0, dst.x0 + vx1, dst.y0 + vy1);
+    Some((Rect::new(sx0, sy0, sx1, sy1), draw))
+}
+
 fn draw_bitmap_image(
     builder: &mut DrawOpBuilder,
     image_ref: ImageRef,
@@ -1224,6 +1264,8 @@ fn draw_bitmap_image(
     src_width: f32,
     src_height: f32,
 ) {
+    let iw = src_width as f64;
+    let ih = src_height as f64;
     match item.object_fit {
         ObjectFit::Fill => {
             builder.push(DrawOp::ImageRect {
@@ -1235,21 +1277,90 @@ fn draw_bitmap_image(
         }
         ObjectFit::Contain => {
             let fitted = fitted_rect(src_width, src_height, dst, false);
-            builder.push(DrawOp::ImageRect {
-                image: image_ref.clone(),
-                src: None,
-                dst: rect_to_rect4(fitted),
-                paint: None,
-            });
+            match item.object_position {
+                None => {
+                    builder.push(DrawOp::ImageRect {
+                        image: image_ref.clone(),
+                        src: None,
+                        dst: rect_to_rect4(fitted),
+                        paint: None,
+                    });
+                }
+                Some(pos) => {
+                    if let Some((src, draw)) = aligned_object_rect(
+                        fitted.width(),
+                        fitted.height(),
+                        &pos.0,
+                        dst,
+                        iw,
+                        ih,
+                    ) {
+                        builder.push(DrawOp::ImageRect {
+                            image: image_ref.clone(),
+                            src: Some(rect_to_rect4(src)),
+                            dst: rect_to_rect4(draw),
+                            paint: None,
+                        });
+                    }
+                }
+            }
         }
-        ObjectFit::Cover => {
-            let src = cover_src_rect(src_width, src_height, dst);
-            builder.push(DrawOp::ImageRect {
-                image: image_ref,
-                src: Some(rect_to_rect4(src)),
-                dst: rect_to_rect4(*dst),
-                paint: None,
-            });
+        ObjectFit::Cover => match item.object_position {
+            None => {
+                let src = cover_src_rect(src_width, src_height, dst);
+                builder.push(DrawOp::ImageRect {
+                    image: image_ref,
+                    src: Some(rect_to_rect4(src)),
+                    dst: rect_to_rect4(*dst),
+                    paint: None,
+                });
+            }
+            Some(pos) => {
+                let fitted = fitted_rect(src_width, src_height, dst, true);
+                if let Some((src, draw)) =
+                    aligned_object_rect(fitted.width(), fitted.height(), &pos.0, dst, iw, ih)
+                {
+                    builder.push(DrawOp::ImageRect {
+                        image: image_ref,
+                        src: Some(rect_to_rect4(src)),
+                        dst: rect_to_rect4(draw),
+                        paint: None,
+                    });
+                }
+            }
+        },
+        ObjectFit::None => {
+            let pos = item
+                .object_position
+                .unwrap_or(ObjectPosition([[0.5, 0.0], [0.5, 0.0]]));
+            if let Some((src, draw)) = aligned_object_rect(iw, ih, &pos.0, dst, iw, ih) {
+                builder.push(DrawOp::ImageRect {
+                    image: image_ref,
+                    src: Some(rect_to_rect4(src)),
+                    dst: rect_to_rect4(draw),
+                    paint: None,
+                });
+            }
+        }
+        ObjectFit::ScaleDown => {
+            let fitted = fitted_rect(src_width, src_height, dst, false);
+            let use_natural = fitted.width() >= iw && fitted.height() >= ih;
+            let (cw, ch) = if use_natural {
+                (iw, ih)
+            } else {
+                (fitted.width(), fitted.height())
+            };
+            let pos = item
+                .object_position
+                .unwrap_or(ObjectPosition([[0.5, 0.0], [0.5, 0.0]]));
+            if let Some((src, draw)) = aligned_object_rect(cw, ch, &pos.0, dst, iw, ih) {
+                builder.push(DrawOp::ImageRect {
+                    image: image_ref,
+                    src: Some(rect_to_rect4(src)),
+                    dst: rect_to_rect4(draw),
+                    paint: None,
+                });
+            }
         }
     }
 }
@@ -1387,9 +1498,17 @@ pub fn render_lottie(
     }
 
     let lottie_dst = match item.object_fit {
-        ObjectFit::Fill => dst,
+        ObjectFit::Fill | ObjectFit::Cover => dst,
         ObjectFit::Contain => fitted_rect(src_width, src_height, &dst, false),
-        ObjectFit::Cover => dst,
+        ObjectFit::None => natural_object_rect(src_width, src_height, &dst),
+        ObjectFit::ScaleDown => {
+            let fitted = fitted_rect(src_width, src_height, &dst, false);
+            if fitted.width() >= src_width as f64 && fitted.height() >= src_height as f64 {
+                natural_object_rect(src_width, src_height, &dst)
+            } else {
+                fitted
+            }
+        }
     };
 
     builder.push(DrawOp::LottieRect {

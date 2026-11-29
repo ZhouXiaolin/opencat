@@ -502,12 +502,18 @@ pub(crate) fn box_for(id: &str, store: &MutationStore) -> Option<AbsBox> {
 /// platform API return a declared-style box; the scan exists so compositions
 /// that never measure pay no second layout pass.
 pub(crate) fn wants_geometry(source: &str) -> bool {
-    const NEEDLES: [&str; 5] = [
+    const NEEDLES: [&str; 11] = [
         "getBoundingClientRect",
         "offsetWidth",
         "offsetHeight",
         "offsetLeft",
         "offsetTop",
+        "clientWidth",
+        "clientHeight",
+        "scrollWidth",
+        "scrollHeight",
+        "ResizeObserver",
+        "IntersectionObserver",
     ];
     NEEDLES.iter().any(|needle| source.contains(needle))
 }

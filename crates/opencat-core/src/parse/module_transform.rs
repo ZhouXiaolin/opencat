@@ -7,21 +7,26 @@
 use anyhow::{Result, bail};
 use oxc_allocator::{Allocator, Box as ArenaBox, GetAllocator, TakeIn, Vec as ArenaVec};
 use oxc_ast::ast::{
-    Argument, AssignmentOperator, AssignmentTarget, BindingIdentifier, BindingPattern, Declaration,
-    ExportDefaultDeclarationKind, Expression, IdentifierName,
+    Argument, AssignmentOperator, AssignmentTarget, AwaitExpression, BindingIdentifier,
+    BindingPattern, Class, Declaration, ExportDefaultDeclarationKind, Expression, ForOfStatement,
+    Function, IdentifierName,
     IdentifierReference, ImportDeclarationSpecifier, MemberExpression, ModuleExportName,
     SimpleAssignmentTarget, Statement, VariableDeclarationKind,
 };
 use oxc_ast::builder::AstBuilder;
+use oxc_ast_visit::{Visit, walk};
 use oxc_codegen::Codegen;
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_parser::Parser;
+use oxc_semantic::ScopeFlags;
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 
-/// 降级产物：`code` 直接进 JS 域；`requires` 交给宿主按模块图解析。
+/// 降级产物：`code` 直接进 JS 域；`requires` 交给宿主按模块图解析；
+/// `has_tla` = 主体含顶层 await（宿主据此做传递式异步化）。
 pub struct Transformed {
     pub code: String,
     pub requires: Vec<String>,
+    pub has_tla: bool,
 }
 
 /// ESM → `__ocRequire` / `module.exports`。
@@ -162,6 +167,11 @@ pub fn transform(source: &str) -> Result<Transformed> {
     }
 
     program.body = ArenaVec::from_iter_in(kept, &ast.allocator());
+    let has_tla = program.body.iter().any(|s| {
+        let mut finder = TlaFinder { found: false };
+        finder.visit_statement(s);
+        finder.found
+    });
     let code = Codegen::new().build(&program).code;
     let mut out = String::with_capacity(code.len() + 32 * trailer.len());
     out.push_str(&code);
@@ -171,23 +181,31 @@ pub fn transform(source: &str) -> Result<Transformed> {
     if !trailer.is_empty() {
         out.push('\n');
     }
-    let has_tla = program.body.iter().any(|s| match s {
-        Statement::ExpressionStatement(e) => {
-            matches!(&e.expression, Expression::AwaitExpression(_))
-        }
-        Statement::VariableDeclaration(v) => v.declarations.iter().any(|d| {
-            d.init
-                .as_ref()
-                .is_some_and(|i| matches!(i, Expression::AwaitExpression(_)))
-        }),
-        _ => false,
-    });
-    if has_tla {
-        out = format!(
-            "(async () => {{\n{out}\n}})().catch(function (e) {{ if (typeof __ocStderr === 'function') __ocStderr('oc-tla: ' + (e && e.message)); }});"
-        );
+    Ok(Transformed {
+        code: out,
+        requires,
+        has_tla,
+    })
+}
+
+struct TlaFinder {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for TlaFinder {
+    fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
+    fn visit_class(&mut self, _it: &Class<'a>) {}
+    fn visit_arrow_function_expression(&mut self, _it: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
     }
-    Ok(Transformed { code: out, requires })
+    fn visit_await_expression(&mut self, _it: &AwaitExpression<'a>) {
+        self.found = true;
+    }
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        if it.r#await {
+            self.found = true;
+        }
+        walk::walk_for_of_statement(self, it);
+    }
 }
 
 fn import_bindings<'a>(

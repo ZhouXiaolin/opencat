@@ -266,6 +266,15 @@
     // not-laid-out, and re-parents it to `documentElement` to force layout —
     // which reorders the split children.
     function boxOf(id) {
+        var laid = (typeof __read_layout_box === 'function' && __read_layout_box(id)) || null;
+        if (laid && (Number(laid.width) > 0 || Number(laid.height) > 0)) {
+            return {
+                left: Number(laid.left) || 0,
+                top: Number(laid.top) || 0,
+                width: Number(laid.width) || 0,
+                height: Number(laid.height) || 0,
+            };
+        }
         var range = __dom_text_range(id);
         var b = range
             ? (__text_element_boxes(String(range[2]), [[range[0], range[1]]]) || [])[0]

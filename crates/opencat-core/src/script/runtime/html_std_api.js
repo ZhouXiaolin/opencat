@@ -188,10 +188,26 @@
     // ── 选择器引擎 ────────────────────────────────────────────────
     // compound：tag / #id / .class / [attr=v]；组合器：后代 / > / + / ~；
     // 逗号分隔多选择器。伪类伪元素不支持（永不匹配）。
+    function splitTopCommas(s) {
+        var parts = [];
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i < s.length; i++) {
+            var ch = s[i];
+            if (ch === '(' || ch === '[') depth++;
+            else if (ch === ')' || ch === ']') depth--;
+            else if (ch === ',' && depth === 0) {
+                parts.push(s.slice(start, i));
+                start = i + 1;
+            }
+        }
+        parts.push(s.slice(start));
+        return parts;
+    }
     function parseSelector(sel) {
         var s = String(sel == null ? '' : sel).trim();
         if (!s) return null;
-        var seqs = s.split(',').map(function (part) { return part.trim(); }).filter(Boolean);
+        var seqs = splitTopCommas(s).map(function (part) { return part.trim(); }).filter(Boolean);
         var out = [];
         for (var g = 0; g < seqs.length; g++) {
             var seq = parseCompoundSeq(seqs[g]);
@@ -238,7 +254,18 @@
                         : { kind: 'attr', name: am[1].toLowerCase(), op: null, value: null });
                     i = close + 1;
                 } else if (ch === ':') {
-                    return null;
+                    if (s[i + 1] === ':') return null;
+                    var pm = /^[a-zA-Z-]+/.exec(s.slice(i + 1));
+                    if (!pm) return null;
+                    i += 1 + pm[0].length;
+                    var parg = null;
+                    if (s[i] === '(') {
+                        var pclose = s.indexOf(')', i);
+                        if (pclose < 0) return null;
+                        parg = s.slice(i + 1, pclose).trim();
+                        i = pclose + 1;
+                    }
+                    parts.push({ kind: 'pseudo', name: pm[0].toLowerCase(), arg: parg });
                 } else break;
             }
             return parts.length ? parts : null;
@@ -291,6 +318,57 @@
         return cls ? cls.split(/\s+/) : [];
     }
 
+    // 标签识别双路：提取期 HtmlElement 走 elTag（__payload），运行期动态
+    // 句柄（tree_api handleFor，appendChild 通道长出的子树）没有 __payload，
+    // 读 tagName/nodeName（二者是真 getter，见 dynamicElement）。
+    function childTagOf(el) {
+        if (!el || el.nodeType !== 1) return '';
+        if (el.__payload) return elTag(el);
+        return String(el.tagName || el.nodeName || '').toLowerCase();
+    }
+
+    // `<select>.options`：真数组（可迭代/可 spread/可索引），直连 option 与
+    // optgroup 内嵌 option。每次读取重扫（动态 append 的 option 立即可见）。
+    function collectSelectOptions(select) {
+        var out = [];
+        var walk = function (el) {
+            var kids = el.__kids || [];
+            for (var i = 0; i < kids.length; i++) {
+                var k = kids[i];
+                if (k.nodeType !== 1) continue;
+                var t = childTagOf(k);
+                if (t === 'option') out.push(k);
+                else if (t === 'optgroup') walk(k);
+            }
+        };
+        walk(select);
+        return out;
+    }
+
+    // `new Option(text, value)`（GAP 20）：走 parseFragment 物化通道（与
+    // innerHTML 同一条「JS 造新节点」路径：合成 id、完整 HtmlElement 面、
+    // recordTreeChange 回种渲染树都现成），不碰 createElement 动态句柄——
+    // 句柄无 __payload，serializeNode/appendChild 的 JS 侧挂树都不认。
+    // option 的 value/selected 面来自构造器内的 tagL 分支。每帧重 eval：装
+    // 一次即守卫。
+    if (typeof globalThis.Option !== 'function') {
+        globalThis.Option = function (text, value) {
+            var attr = '';
+            if (value !== null && value !== undefined) {
+                attr = ' value="' + String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"';
+            }
+            var body = '';
+            if (text !== null && text !== undefined) {
+                body = String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+            }
+            var nodes2 = parseFragment('<option' + attr + '>' + body + '</option>');
+            for (var fi = 0; fi < nodes2.length; fi++) {
+                if (nodes2[fi].nodeType === 1) return materializeFragmentNode(nodes2[fi], null);
+            }
+            return materializeFragmentNode(nodes2[0], null);
+        };
+    }
+
     // 属性选择器求值（与 crates/opencat-core/src/css/cascade.rs 的
     // attr_value_matches 同语义：`=`/`~=`/`|=`/`^=`/`$=`/`*=` + i 标志）。
     function attrMatches(actual, op, value, ci) {
@@ -302,6 +380,167 @@
         if (op === '^=') return a.indexOf(b) === 0;
         if (op === '$=') return b.length <= a.length && a.slice(a.length - b.length) === b;
         if (op === '*=') return a.indexOf(b) >= 0;
+        return false;
+    }
+
+    function parseNth(arg) {
+        var s = String(arg == null ? '' : arg).trim().toLowerCase();
+        if (s === 'odd') return { a: 2, b: 1 };
+        if (s === 'even') return { a: 2, b: 0 };
+        if (!s) return null;
+        var m = /^([+-]?\d*)n([+-]\s*\d+)?$/.exec(s.replace(/\s+/g, ''));
+        if (m) {
+            var a = m[1] === '' || m[1] === '+' ? 1 : m[1] === '-' ? -1 : parseInt(m[1], 10);
+            var b = m[2] ? parseInt(m[2].replace(/\s+/g, ''), 10) : 0;
+            return { a: a, b: b };
+        }
+        if (/^[+-]?\d+$/.test(s)) return { a: 0, b: parseInt(s, 10) };
+        return null;
+    }
+    function elementIndex(el) {
+        var sibs = elementSiblings(el);
+        return sibs.indexOf(el);
+    }
+    function nthHits(pos, f) {
+        if (f.a === 0) return pos === f.b;
+        var d = pos - f.b;
+        return d % f.a === 0 && d / f.a >= 0;
+    }
+    function pseudoMatches(el, name, arg) {
+        var at = elementIndex(el);
+        var sibs = elementSiblings(el);
+        if (name === 'first-child') return at === 0;
+        if (name === 'last-child') return at === sibs.length - 1;
+        if (name === 'only-child') return sibs.length === 1;
+        if (name === 'nth-child') {
+            var f = parseNth(arg);
+            return !!f && nthHits(at + 1, f);
+        }
+        if (name === 'nth-last-child') {
+            var fl = parseNth(arg);
+            return !!fl && nthHits(sibs.length - at, fl);
+        }
+        if (name === 'first-of-type') {
+            var tag0 = elTag(el);
+            for (var i0 = 0; i0 < sibs.length; i0++) if (elTag(sibs[i0]) === tag0) return sibs[i0] === el;
+            return false;
+        }
+        if (name === 'last-of-type') {
+            var tag1 = elTag(el);
+            for (var i1 = sibs.length - 1; i1 >= 0; i1--) if (elTag(sibs[i1]) === tag1) return sibs[i1] === el;
+            return false;
+        }
+        if (name === 'only-of-type') {
+            var tag2 = elTag(el);
+            var c = 0;
+            for (var i2 = 0; i2 < sibs.length; i2++) if (elTag(sibs[i2]) === tag2) c++;
+            return c === 1;
+        }
+        if (name === 'nth-of-type') {
+            var tag3 = elTag(el);
+            var pos1 = 0;
+            for (var i3 = 0; i3 <= at; i3++) if (elTag(sibs[i3]) === tag3) pos1++;
+            var f1 = parseNth(arg);
+            return !!f1 && nthHits(pos1, f1);
+        }
+        if (name === 'nth-last-of-type') {
+            var tag4 = elTag(el);
+            var pos2 = 0;
+            for (var i4 = sibs.length - 1; i4 >= at; i4--) if (elTag(sibs[i4]) === tag4) pos2++;
+            var f2 = parseNth(arg);
+            return !!f2 && nthHits(pos2, f2);
+        }
+        if (name === 'empty') {
+            var kids = el.__kids || [];
+            for (var ie = 0; ie < kids.length; ie++) {
+                if (kids[ie].nodeType === 1 || kids[ie].nodeType === 3) return false;
+            }
+            var own = String(el.__payload.text || '');
+            return !own;
+        }
+        if (name === 'root') return el === rootFace;
+        if (name === 'scope') return el === (scopeFace || rootFace);
+        if (name === 'not') {
+            var inner = parseSelector(arg);
+            if (!inner) return false;
+            for (var i5 = 0; i5 < inner.length; i5++) {
+                if (seqMatches(el, inner[i5])) return false;
+            }
+            return true;
+        }
+        if (name === 'is' || name === 'where') {
+            var inner2 = parseSelector(arg);
+            if (!inner2) return false;
+            for (var i6 = 0; i6 < inner2.length; i6++) {
+                if (seqMatches(el, inner2[i6])) return true;
+            }
+            return false;
+        }
+        if (name === 'has') {
+            var lead = ' ';
+            var argBody = String(arg == null ? '' : arg).trim();
+            var lm = /^[>+~]\s*/.exec(argBody);
+            if (lm) { lead = lm[0].charAt(0); argBody = argBody.slice(lm[0].length); }
+            var inner3 = parseSelector(argBody);
+            if (!inner3) return false;
+            var prevScope3 = scopeFace;
+            scopeFace = el;
+            try {
+                for (var i7 = 0; i7 < inner3.length; i7++) {
+                    var rel = absolutizeRelative(el, inner3[i7], lead);
+                    var body = walkAll(el, []);
+                    if (lead === '+' || lead === '~') {
+                        var sibs7 = elementSiblings(el);
+                        var at7 = sibs7.indexOf(el);
+                        if (at7 >= 0) body = body.concat(sibs7.slice(at7 + 1));
+                    }
+                    for (var i8 = 0; i8 < body.length; i8++) {
+                        if (hasSeqFrom(rel, rel.length - 1, body[i8])) return true;
+                    }
+                }
+            } finally {
+                scopeFace = prevScope3;
+            }
+            return false;
+        }
+        return false;
+    }
+    var scopeFace = null;
+    function hasLeadComb(seq) {
+        var last = seq[seq.length - 1];
+        return last.comb === '>' || last.comb === '+' || last.comb === '~';
+    }
+    function absolutizeRelative(anchor, seq, leadComb) {
+        var out = seq.slice();
+        out[0] = { parts: out[0].parts, comb: leadComb };
+        out.unshift({ parts: [{ kind: 'pseudo', name: 'scope', arg: null }], comb: ' ' });
+        return out;
+    }
+    function hasSeqFrom(seq, idx, at) {
+        if (!compoundMatches(at, seq[idx].parts)) return false;
+        if (idx === 0) return true;
+        var comb = seq[idx].comb;
+        if (comb === '>') {
+            var par = at.parentNode;
+            return !!(par && par.nodeType === 1 && hasSeqFrom(seq, idx - 1, par));
+        }
+        if (comb === ' ') {
+            var cur = at.parentNode;
+            while (cur && cur.nodeType === 1) {
+                if (hasSeqFrom(seq, idx - 1, cur)) return true;
+                cur = cur.parentNode;
+            }
+            return false;
+        }
+        if (comb === '+' || comb === '~') {
+            var sibs = elementSiblings(at);
+            var at2 = sibs.indexOf(at);
+            for (var k = at2 - 1; k >= 0; k--) {
+                if (hasSeqFrom(seq, idx - 1, sibs[k])) return true;
+                if (comb === '+') break;
+            }
+            return false;
+        }
         return false;
     }
 
@@ -321,19 +560,20 @@
                 var v = el.getAttribute(p.name);
                 if (p.op === null || p.op === undefined) { if (v === null) return false; }
                 else if (v === null || !attrMatches(v, p.op, p.value, p.ci)) return false;
+            } else if (p.kind === 'pseudo') {
+                if (!pseudoMatches(el, p.name, p.arg)) return false;
             }
         }
         return true;
     }
 
     function seqMatches(el, seq) {
-        // seq 右到左：seq[len-1] 是 subject。
         var idx = seq.length - 1;
         if (!compoundMatches(el, seq[idx].parts)) return false;
         var cur = el;
         while (idx > 0) {
             idx--;
-            var comb = seq[idx + 1].comb; // subject 与左侧的连接
+            var comb = seq[idx + 1].comb;
             if (comb === '>') {
                 cur = cur.parentNode;
                 if (!cur || cur.nodeType !== 1 || !compoundMatches(cur, seq[idx].parts)) return false;
@@ -351,7 +591,7 @@
                 var hit = false;
                 for (var k = at - 1; k >= 0; k--) {
                     if (compoundMatches(sibs[k], seq[idx].parts)) { hit = true; break; }
-                    if (comb === '+') break; // 相邻只看紧邻前兄
+                    if (comb === '+') break;
                 }
                 if (!hit) return false;
                 cur = sibs[k];
@@ -365,6 +605,15 @@
             if (seqMatches(el, parsed[i])) return true;
         }
         return false;
+    }
+    function matchesSelectorScoped(el, parsed, scope) {
+        var prev = scopeFace;
+        scopeFace = scope || el;
+        try {
+            return matchesSelector(el, parsed);
+        } finally {
+            scopeFace = prev;
+        }
     }
 
     function walkAll(el, out) {
@@ -398,9 +647,10 @@
     function queryAll(roots, sel) {
         var parsed = parseSelector(sel);
         if (!parsed) return [];
+        var scope = roots.length === 1 && roots[0] && roots[0].nodeType === 1 ? roots[0] : null;
         var all = [];
         for (var i = 0; i < roots.length; i++) walkAll(roots[i], all);
-        return all.filter(function (el) { return matchesSelector(el, parsed); });
+        return all.filter(function (el) { return matchesSelectorScoped(el, parsed, scope); });
     }
 
     // ── innerHTML fragment 解析 ───────────────────────────────────
@@ -552,6 +802,23 @@
     }
 
     function attachSvgQueryFaces(el, inline) {
+        if (!el.__svgViewBoxFace) {
+            el.__svgViewBoxFace = true;
+            Object.defineProperty(el, 'viewBox', {
+                get: function () {
+                    var raw = el.getAttribute('viewBox');
+                    if (raw === null || raw === undefined) return null;
+                    var parts = String(raw).trim().split(/[\s,]+/);
+                    var b = {
+                        x: Number(parts[0]) || 0,
+                        y: Number(parts[1]) || 0,
+                        width: Number(parts[2]) || 0,
+                        height: Number(parts[3]) || 0,
+                    };
+                    return { baseVal: b, animVal: { x: b.x, y: b.y, width: b.width, height: b.height } };
+                },
+            });
+        }
         if (!inline || typeof inline !== 'string' || el.__svgKids) return;
         var tree = parseInlineXml(inline);
         el.__svgXml = tree;
@@ -908,9 +1175,12 @@
         configurable: true,
         get: function () { return this.data; },
         set: function (v) {
+            var ocMutChar = globalThis.__ocMutEnqueueCharData;
+            var ocOld = ocMutChar ? this.data : undefined;
             this.data = String(v == null ? '' : v);
             var host = this.parentNode;
             if (host && host.nodeType === 1) recordTreeChange(host);
+            if (ocMutChar) ocMutChar(this, ocOld);
         },
     });
     Object.defineProperty(HtmlTextNodeFace.prototype, 'textContent', {
@@ -964,6 +1234,27 @@
 
     function createElementFace(payload) {
         return new HtmlElement(payload);
+    }
+
+    function attachCanvasExportFace(el) {
+        el.toDataURL = function () {
+            if (typeof __opencatRasterCanvasPNG !== 'function') {
+                throw new Error('canvas.toDataURL: engine native __opencatRasterCanvasPNG unavailable');
+            }
+            var sid = this.__offscreenId || (isAttached(this)
+                ? String(this.__payload.id)
+                : '__oc_offscreen_html_' + String(this.__payload.id).replace(/[^A-Za-z0-9_:-]/g, '_'));
+            var w = Math.max(1, Math.ceil(Number(this.__payload.width) > 0 ? Number(this.__payload.width) : 1));
+            var h = Math.max(1, Math.ceil(Number(this.__payload.height) > 0 ? Number(this.__payload.height) : 1));
+            var out = new Uint8Array(w * h * 4 + w + h + 4096);
+            var len = __opencatRasterCanvasPNG(sid, w, h, out);
+            var binary = '';
+            var chunk = out.subarray(0, len);
+            for (var i = 0; i < chunk.length; i += 0x8000) {
+                binary += String.fromCharCode.apply(null, chunk.subarray(i, i + 0x8000));
+            }
+            return 'data:image/png;base64,' + btoa(binary);
+        };
     }
 
     // 媒体元素（video/audio）的最小面：取帧时刻由引擎按媒体时间驱动
@@ -1064,8 +1355,10 @@
         this.style = makeStyleProxy(this);
         this.classList = attachClassList(this);
         if (payload && (payload.type === 'video' || payload.type === 'audio')) attachMediaFace(this);
+        if (payload && payload.type === 'canvas') attachCanvasExportFace(this);
 
         var self = this;
+        var tagL = childTagOf(this);
         Object.defineProperty(this, 'id', {
             get: function () { return self.__payload.id; },
             set: function (v) {
@@ -1081,11 +1374,197 @@
             set: function (v) { self.__payload.className = String(v || ''); reportClassChange(self); },
             enumerable: true,
         });
-        Object.defineProperty(this, 'tagName', { get: function () { return elTag(self).toUpperCase(); } });
-        this.nodeName = this.tagName;
+    Object.defineProperty(this, 'tagName', { get: function () { return elTag(self).toUpperCase(); } });
+    this.nodeName = this.tagName;
+    Object.defineProperty(this, 'hidden', {
+        get: function () { return self.hasAttribute('hidden'); },
+        set: function (v) {
+            if (v) self.setAttribute('hidden', '');
+            else self.removeAttribute('hidden');
+            reportClassChange(self);
+        },
+        enumerable: true,
+    });
+    // 表单控件最小面（GAP 20）：`<select>` 的 options/value/selectedIndex
+    // 与 `<option>` 的 value/selected/index。16 Spore `setCount` 的
+    // `[...select.options].some(...)`、`new Option(...)`、`select.append(..)`
+    // 都撞在这组缺失上。子节点可能是运行期动态句柄（appendChild 通道），
+    // 标签识别走 childTagOf 双路。UI 数值语义保持最小：options 返回真数组
+    // （可迭代/可 spread），selected 状态记 JS 侧 + `selected` 属性。
+    if (tagL === 'option') {
+        Object.defineProperty(this, 'value', {
+            get: function () { var v = self.getAttribute('value'); return v === null || v === undefined ? self.textContent : String(v); },
+            set: function (v) { self.setAttribute('value', String(v)); },
+            enumerable: true,
+        });
+        Object.defineProperty(this, 'selected', {
+            get: function () { return self.__ocSelected === true || self.hasAttribute('selected'); },
+            set: function (v) { self.__ocSelected = !!v; },
+            enumerable: true,
+        });
+        Object.defineProperty(this, 'index', {
+            get: function () {
+                var p = self.parentNode;
+                if (!p || childTagOf(p) !== 'select') return -1;
+                var opts = collectSelectOptions(p);
+                return opts.indexOf(self);
+            },
+            enumerable: true,
+        });
+    }
+    if (tagL === 'select') {
+        Object.defineProperty(this, 'options', {
+            get: function () { return collectSelectOptions(self); },
+            enumerable: true,
+        });
+        Object.defineProperty(this, 'value', {
+            get: function () {
+                var opts = collectSelectOptions(self);
+                for (var oi = 0; oi < opts.length; oi++) {
+                    if (opts[oi].selected) return String(opts[oi].value);
+                }
+                return opts.length ? String(opts[0].value) : '';
+            },
+            set: function (v) {
+                var opts = collectSelectOptions(self), want = String(v);
+                for (var oi = 0; oi < opts.length; oi++) opts[oi].selected = String(opts[oi].value) === want;
+            },
+            enumerable: true,
+        });
+        Object.defineProperty(this, 'selectedIndex', {
+            get: function () {
+                var opts = collectSelectOptions(self);
+                for (var oi = 0; oi < opts.length; oi++) {
+                    if (opts[oi].selected) return oi;
+                }
+                return -1;
+            },
+            set: function (v) {
+                var opts = collectSelectOptions(self), i = Number(v);
+                for (var oi = 0; oi < opts.length; oi++) opts[oi].selected = oi === i;
+            },
+            enumerable: true,
+        });
+    }
+    if (tagL === 'details' || tagL === 'dialog') {
+        Object.defineProperty(this, 'open', {
+            get: function () { return self.hasAttribute('open'); },
+            set: function (v) {
+                if (v) self.setAttribute('open', '');
+                else self.removeAttribute('open');
+            },
+            enumerable: true,
+        });
+    }
+    if (tagL === 'input' || tagL === 'textarea') {
+        Object.defineProperty(this, 'value', {
+            get: function () {
+                var v = self.__payload.value;
+                if (v !== undefined) return String(v);
+                var a = self.getAttribute('value');
+                if (a !== null) return String(a);
+                return tagL === 'textarea' ? self.textContent : '';
+            },
+            set: function (v) { self.__payload.value = String(v == null ? '' : v); },
+            enumerable: true,
+        });
+        Object.defineProperty(this, 'valueAsNumber', {
+            get: function () {
+                var t = String(self.value).trim();
+                var n = Number(t);
+                return t === '' || isNaN(n) ? NaN : n;
+            },
+            set: function (v) {
+                var n = Number(v);
+                if (!isFinite(n)) throw new TypeError('valueAsNumber: not finite');
+                self.value = String(n);
+            },
+            enumerable: true,
+        });
+        Object.defineProperty(this, 'checked', {
+            get: function () {
+                if (self.__payload.checked !== undefined) return self.__payload.checked === true;
+                var t = String(self.getAttribute('type') || '').toLowerCase();
+                if (t !== 'checkbox' && t !== 'radio') return false;
+                return self.hasAttribute('checked');
+            },
+            set: function (v) { self.__payload.checked = !!v; },
+            enumerable: true,
+        });
+    }
+    if (tagL === 'input' || tagL === 'textarea' || tagL === 'button') {
+        var boolFormProps = [['disabled', 'disabled'], ['readOnly', 'readonly'], ['required', 'required']];
+        for (var bp = 0; bp < boolFormProps.length; bp++) {
+            (function (prop, attr) {
+                var only = prop === 'readOnly' ? 'input' : null;
+                if (only && tagL !== only) return;
+                if (prop === 'readOnly' || prop === 'required') {
+                    if (tagL === 'button') return;
+                }
+                Object.defineProperty(self, prop, {
+                    get: function () { return self.hasAttribute(attr) || self.__payload['__oc_' + prop] === true; },
+                    set: function (v) {
+                        self.__payload['__oc_' + prop] = !!v;
+                        if (v) self.setAttribute(attr, '');
+                        else self.removeAttribute(attr);
+                    },
+                    enumerable: true,
+                });
+            })(boolFormProps[bp][0], boolFormProps[bp][1]);
+        }
+        Object.defineProperty(this, 'placeholder', {
+            get: function () {
+                if (tagL === 'button') return undefined;
+                var a = self.getAttribute('placeholder');
+                return a === null ? '' : String(a);
+            },
+            set: function (v) { self.setAttribute('placeholder', String(v == null ? '' : v)); },
+            enumerable: true,
+        });
+    }
+    if (tagL === 'button') {
+        Object.defineProperty(this, 'type', {
+            get: function () { var a = self.getAttribute('type'); return a === null ? 'submit' : String(a); },
+            set: function (v) { self.setAttribute('type', String(v)); },
+            enumerable: true,
+        });
+        Object.defineProperty(this, 'value', {
+            get: function () { var a = self.getAttribute('value'); return a === null ? '' : String(a); },
+            set: function (v) { self.setAttribute('value', String(v == null ? '' : v)); },
+            enumerable: true,
+        });
+        this.click = function () {
+            var ev = { type: 'click', target: self, currentTarget: self, bubbles: true, cancelable: true, detail: 0 };
+            var hs = self.__evs && self.__evs['click'];
+            if (hs) {
+                for (var hi = 0; hi < hs.length; hi++) {
+                    try { hs[hi].call(self, ev); } catch (e) { if (typeof __ocLogs !== 'undefined') __ocLogs.push('click handler threw: ' + (e && e.message || e)); }
+                }
+            }
+            var form = self.closest ? self.closest('form') : null;
+            if (form && form.__evs && form.__evs['submit']) {
+                var sev = { type: 'submit', target: form, currentTarget: form, bubbles: true, cancelable: true, preventDefault: function () { this.defaultPrevented = true; } };
+                var shs = form.__evs['submit'];
+                for (var si = 0; si < shs.length; si++) {
+                    try { shs[si].call(form, sev); } catch (e) { if (typeof __ocLogs !== 'undefined') __ocLogs.push('submit handler threw: ' + (e && e.message || e)); }
+                }
+            }
+        };
+    }
+    if (tagL === 'form') {
+        this.submit = function () {};
+        this.reset = function () {};
+        Object.defineProperty(this, 'action', {
+            get: function () { var a = self.getAttribute('action'); return a === null ? '' : String(a); },
+            set: function (v) { self.setAttribute('action', String(v)); },
+            enumerable: true,
+        });
+    }
         Object.defineProperty(this, 'innerHTML', {
             get: function () { return serializeHtml(self); },
             set: function (v) {
+                var ocMutKids = globalThis.__ocMutEnqueueChildList;
+                var ocOldKids = ocMutKids ? self.__kids.slice() : null;
                 self.__kids = [];
                 // 浏览器语义：innerHTML 整体替换子节点。宿主自带的文本字段
                 // 也归零——否则 serializeNode 的文本 run 会把它当首段拼进去
@@ -1115,6 +1594,7 @@
                         var runText = firstKid && firstKid.id === slot ? (firstKid.text || '') : '';
                         __write_style_value(slot, 'text', runText);
                     }
+                    if (ocMutKids && ocOldKids) ocMutKids(self, self.__kids.slice(), ocOldKids);
                     return;
                 }
                 var text = '';
@@ -1133,6 +1613,8 @@
                 return t;
             },
             set: function (v) {
+                var ocMutKids = globalThis.__ocMutEnqueueChildList;
+                var ocOldKids = ocMutKids ? self.__kids.slice() : null;
                 self.__kids = [];
                 var text = String(v == null ? '' : v);
                 self.__payload.text = text;
@@ -1159,6 +1641,7 @@
                         __register_measured_text(measuredId, measuredTextId, text);
                     }
                 }
+                if (ocMutKids && (ocOldKids.length || text)) ocMutKids(self, [], ocOldKids);
             },
             enumerable: true,
         });
@@ -1178,6 +1661,22 @@
         });
         Object.defineProperty(this, 'firstChild', {
             get: function () { return self.__kids.length ? self.__kids[0] : null; },
+        });
+        Object.defineProperty(this, 'outerHTML', {
+            get: function () {
+                var tag = elTag(self);
+                var s = '<' + tag;
+                if (self.__payload.className) s += ' class="' + escapeHtmlAttr(self.__payload.className) + '"';
+                if (self.__payload.style) s += ' style="' + escapeHtmlAttr(self.__payload.style) + '"';
+                for (var an in self.__attrs) {
+                    if (an === 'id' || an === 'class' || an === 'style') continue;
+                    s += ' ' + an + '="' + escapeHtmlAttr(self.__attrs[an]) + '"';
+                }
+                if (tag === 'br' || tag === 'img' || tag === 'hr' || tag === 'input') return s + '>';
+                s += '>';
+                s += serializeHtml(self);
+                return s + '</' + tag + '>';
+            },
         });
         Object.defineProperty(this, 'lastChild', {
             get: function () { return self.__kids.length ? self.__kids[self.__kids.length - 1] : null; },
@@ -1322,6 +1821,8 @@
         child.parentNode = this;
         this.__kids.push(child);
         recordTreeChange(this);
+        var ocMutKids = globalThis.__ocMutEnqueueChildList;
+        if (ocMutKids) ocMutKids(this, [child], []);
         return child;
     };
     HtmlElement.prototype.insertBefore = function (child, ref) {
@@ -1338,6 +1839,8 @@
         if (i < 0) { child.parentNode = this; this.__kids.push(child); }
         else { child.parentNode = this; this.__kids.splice(i, 0, child); }
         recordTreeChange(this);
+        var ocMutIns = globalThis.__ocMutEnqueueChildList;
+        if (ocMutIns) ocMutIns(this, [child], []);
         return child;
     };
     HtmlElement.prototype.removeChild = function (child) {
@@ -1346,6 +1849,8 @@
             this.__kids.splice(i, 1);
             child.parentNode = null;
             recordTreeChange(this);
+            var ocMutRem = globalThis.__ocMutEnqueueChildList;
+            if (ocMutRem) ocMutRem(this, [], [child]);
         }
         return child;
     };
@@ -1426,6 +1931,8 @@
     HtmlElement.prototype.setAttribute = function (name, value) {
         var n = String(name).toLowerCase();
         var v = String(value);
+        var ocMutAttr = globalThis.__ocMutEnqueueAttr;
+        var ocOld = ocMutAttr ? this.getAttribute(name) : undefined;
         if (this.__svgNode) svgWriteAttr(this, String(name), v);
         if (n === 'class') { this.__payload.className = v; reportClassChange(this); }
         else if (n === 'style') this.style.cssText = v;
@@ -1437,6 +1944,7 @@
             else this.__attrs[n] = v;
         }
         else this.__attrs[n] = v;
+        if (ocMutAttr) ocMutAttr(this, n, ocOld === null || ocOld === undefined ? null : ocOld);
     };
     HtmlElement.prototype.getAttribute = function (name) {
         var n = String(name).toLowerCase();
@@ -1455,11 +1963,21 @@
     };
     HtmlElement.prototype.removeAttribute = function (name) {
         var n = String(name).toLowerCase();
+        var ocMutAttr = globalThis.__ocMutEnqueueAttr;
+        var ocOld = ocMutAttr ? this.getAttribute(name) : undefined;
         if (this.__svgNode) svgWriteAttr(this, String(name), null);
         if (n === 'class') { this.__payload.className = ''; reportClassChange(this); }
         else if (n === 'style') this.__payload.style = '';
         else if (n === 'src') delete this.__payload.src;
         else delete this.__attrs[n];
+        if (ocMutAttr && ocOld !== null && ocOld !== undefined) ocMutAttr(this, n, ocOld);
+    };
+    HtmlElement.prototype.toggleAttribute = function (name, force) {
+        var has = this.hasAttribute(name);
+        var want = force === undefined ? !has : !!force;
+        if (want) this.setAttribute(name, '');
+        else this.removeAttribute(name);
+        return want;
     };
     // 事件面：从空操作升级为真记录 + 派发。img.src 的异步 load/error
     // （three ImageLoader）依赖它；无人派发时行为与空操作一致。
@@ -1510,6 +2028,24 @@
             }
         }
     };
+    HtmlElement.prototype.insertAdjacentElement = function (position, el) {
+        if (!el || el.nodeType !== 1) throw new TypeError('insertAdjacentElement: not an element');
+        var pos = String(position == null ? 'beforeend' : position).toLowerCase();
+        if (pos === 'beforeend') {
+            this.appendChild(el);
+        } else if (pos === 'afterbegin') {
+            this.insertBefore(el, this.__kids[0] || null);
+        } else if (pos === 'beforebegin') {
+            if (this.parentNode) this.parentNode.insertBefore(el, this);
+            else return null;
+        } else if (pos === 'afterend') {
+            if (this.parentNode) this.parentNode.insertBefore(el, this.nextSibling);
+            else return null;
+        } else {
+            throw new SyntaxError('insertAdjacentElement: invalid position ' + position);
+        }
+        return el;
+    };
 
     // dataset:__attrs 里 data-* 的 camelCase 视图;写走 setAttribute 保证
     // 与选择器/序列化同源（扩展协议属性构造期已留原文进 __attrs）。
@@ -1556,6 +2092,23 @@
         for (var i = arguments.length - 1; i >= 0; i--) {
             var v = arguments[i];
             this.insertBefore(typeof v === 'string' ? new HtmlText(v) : v, this.__kids[0] || null);
+        }
+    };
+    HtmlElement.prototype.before = function () {
+        var p = this.parentNode;
+        if (!p) return;
+        for (var i = 0; i < arguments.length; i++) {
+            var v = arguments[i];
+            p.insertBefore(typeof v === 'string' ? new HtmlText(v) : v, this);
+        }
+    };
+    HtmlElement.prototype.after = function () {
+        var p = this.parentNode;
+        if (!p) return;
+        var anchor = this.nextSibling;
+        for (var i = arguments.length - 1; i >= 0; i--) {
+            var v = arguments[i];
+            p.insertBefore(typeof v === 'string' ? new HtmlText(v) : v, anchor);
         }
     };
 
@@ -1619,33 +2172,46 @@
                 reportClassChange(el);
                 return want;
             },
+            replace: function (oldC, newC) {
+                var cls = elClasses(el);
+                var at = cls.indexOf(String(oldC));
+                var nc = String(newC);
+                if (nc && nc.indexOf(' ') >= 0) throw new SyntaxError('classList.replace: token contains whitespace');
+                if (at < 0) return false;
+                cls[at] = nc;
+                el.__payload.className = cls.join(' ');
+                reportClassChange(el);
+                return true;
+            },
             contains: function (c) { return elClasses(el).indexOf(String(c)) >= 0; },
         };
         Object.defineProperty(face, 'value', { get: function () { return el.__payload.className || ''; } });
         return face;
     }
 
-    // 布局盒：先读本帧样式盒，声明盒为空（内容自适应尺寸）时退回上一帧布局
-    // 探针的视口坐标盒——`offsetWidth` 是浏览器布局的事实，页面脚本（k3 的
-    // pillDims）据它算位置，恒回 0 会让所有这类定位偏掉。
     function boxOf(el) {
         var id = el.__payload.id;
         var declaredText = el.__payload.text || '';
-        var raw = (typeof __read_box === 'function' && __read_box(id)) || {};
-        var box = {
-            left: Number(raw.left) || 0,
-            top: Number(raw.top) || 0,
-            width: Number(raw.width) || 0,
-            height: Number(raw.height) || 0,
-        };
-        if ((box.width === 0 || box.height === 0) && typeof __read_layout_box === 'function') {
+        var box = null;
+        if (typeof __read_layout_box === 'function') {
             var laid = __read_layout_box(id);
-            if (laid) {
-                box.left = Number(laid.left) || 0;
-                box.top = Number(laid.top) || 0;
-                box.width = Number(laid.width) || 0;
-                box.height = Number(laid.height) || 0;
+            if (laid && (Number(laid.width) > 0 || Number(laid.height) > 0)) {
+                box = {
+                    left: Number(laid.left) || 0,
+                    top: Number(laid.top) || 0,
+                    width: Number(laid.width) || 0,
+                    height: Number(laid.height) || 0,
+                };
             }
+        }
+        if (!box) {
+            var raw = (typeof __read_box === 'function' && __read_box(id)) || {};
+            box = {
+                left: Number(raw.left) || 0,
+                top: Number(raw.top) || 0,
+                width: Number(raw.width) || 0,
+                height: Number(raw.height) || 0,
+            };
         }
         if (box.width === 0 && typeof __text_element_boxes === 'function') {
             var ownInk = (__text_element_boxes(id, []) || [])[0];
@@ -1736,16 +2302,72 @@
     };
     Object.defineProperty(HtmlElement.prototype, 'offsetWidth', { get: function () { return boxOf(this).width; } });
     Object.defineProperty(HtmlElement.prototype, 'offsetHeight', { get: function () { return boxOf(this).height; } });
-    Object.defineProperty(HtmlElement.prototype, 'offsetLeft', { get: function () { return boxOf(this).left; } });
-    Object.defineProperty(HtmlElement.prototype, 'offsetTop', { get: function () { return boxOf(this).top; } });
-    Object.defineProperty(HtmlElement.prototype, 'clientWidth', { get: function () { return boxOf(this).width; } });
+    function offsetOrigin(el) {
+        for (var cur = el.parentNode; cur; cur = cur.parentNode) {
+            var cid = cur.__payload && cur.__payload.id;
+            if (!cid) continue;
+            var pos = '';
+            if (typeof __read_style_value === 'function') {
+                pos = String(__read_style_value(cid, 'position') || '');
+            }
+            if (!pos && typeof readStyle === 'function') pos = readStyle(cid, 'position');
+            if (pos) return boxOf(cur);
+        }
+        return { left: 0, top: 0 };
+    }
+    Object.defineProperty(HtmlElement.prototype, 'offsetLeft', {
+        get: function () {
+            var b = boxOf(this);
+            var o = offsetOrigin(this);
+            return b.left - (o.left || 0);
+        },
+    });
+    Object.defineProperty(HtmlElement.prototype, 'offsetTop', {
+        get: function () {
+            var b = boxOf(this);
+            var o = offsetOrigin(this);
+            return b.top - (o.top || 0);
+        },
+    });
+    function borderBoxFrame(el) {
+        var id = el.__payload && el.__payload.id;
+        if (!id || typeof __read_style_value !== 'function') return [0, 0];
+        var num = function (v) { return v === null || v === undefined ? null : Number(v) || 0; };
+        var top = num(__read_style_value(id, 'borderTopWidth'));
+        var bottom = num(__read_style_value(id, 'borderBottomWidth'));
+        var left = num(__read_style_value(id, 'borderLeftWidth'));
+        var right = num(__read_style_value(id, 'borderRightWidth'));
+        var uniform = num(__read_style_value(id, 'borderWidth'));
+        if (uniform === null) {
+            return [(left || 0) + (right || 0), (top || 0) + (bottom || 0)];
+        }
+        return [
+            (left === null ? uniform : left) + (right === null ? uniform : right),
+            (top === null ? uniform : top) + (bottom === null ? uniform : bottom),
+        ];
+    }
+    Object.defineProperty(HtmlElement.prototype, 'clientWidth', {
+        get: function () {
+            return Math.max(0, boxOf(this).width - borderBoxFrame(this)[0]);
+        },
+    });
+    // parentElement：浏览器语义 = 元素父（父为 document/fragment 时 null）。
+    // 种子树 face 只有实例 parentNode；01（viewport=canvas.parentElement）
+    // 等读 parentElement 的页面此前拿到 undefined。
+    Object.defineProperty(HtmlElement.prototype, 'parentElement', {
+        get: function () {
+            var p = this.parentNode;
+            return p && p.nodeType === 1 ? p : null;
+        },
+    });
     Object.defineProperty(HtmlElement.prototype, 'clientHeight', {
         get: function () {
             var b = boxOf(this);
+            var h = Math.max(0, b.height - borderBoxFrame(this)[1]);
             if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') {
-                __ocStderr('[clientH] id=' + this.__payload.id + ' h=' + b.height.toFixed(1) + ' top=' + b.top.toFixed(1));
+                __ocStderr('[clientH] id=' + this.__payload.id + ' h=' + h.toFixed(1) + ' top=' + b.top.toFixed(1));
             }
-            return b.height;
+            return h;
         },
     });
     // scrollHeight/Width：内容包围盒（含 overflow:hidden 裁掉的部分）。
@@ -1801,7 +2423,7 @@
     HtmlElement.prototype.getElementsByTagName = function (tag) { return byTagNames([this], tag); };
     HtmlElement.prototype.matches = function (sel) {
         var parsed = parseSelector(sel);
-        return !!parsed && matchesSelector(this, parsed);
+        return !!parsed && matchesSelectorScoped(this, parsed, null);
     };
 
     // innerHTML 读回（调试用途为主）。匿名文本 run（引擎合成 P，uaTag 缺席）
@@ -1811,8 +2433,18 @@
     function isSyntheticTextRun(el) {
         return el.__payload.type === 'p' && !el.__payload.uaTag;
     }
+    function escapeHtmlText(t) {
+        return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+    function escapeHtmlAttr(t) {
+        return String(t)
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+    }
     function serializeHtml(el) {
-        var s = String(el.__payload.text || '');
+        var s = escapeHtmlText(el.__payload.text || '');
         el.__kids.forEach(function (k) {
             if (k.nodeType === 3) s += k.data.replace(/&/g, '&amp;').replace(/</g, '&lt;');
             else if (k.nodeType === 1) {
@@ -1826,13 +2458,23 @@
                     s += serializeHtml(k);
                     return;
                 }
-                s += '<' + elTag(k);
-                if (k.__payload.className) s += ' class="' + k.__payload.className + '"';
+                var tag = elTag(k);
+                var voidTag = tag === 'br' || tag === 'img' || tag === 'hr' || tag === 'input';
+                s += '<' + tag;
+                if (k.__payload.className) s += ' class="' + escapeHtmlAttr(k.__payload.className) + '"';
                 // inline style 参与渲染（echo 克隆的 av 渐变头像），往返必须带回。
-                if (k.__payload.style) s += ' style="' + String(k.__payload.style).replace(/"/g, '&quot;') + '"';
+                if (k.__payload.style) s += ' style="' + escapeHtmlAttr(k.__payload.style) + '"';
+                for (var an in k.__attrs) {
+                    if (an === 'id' || an === 'class' || an === 'style') continue;
+                    s += ' ' + an + '="' + escapeHtmlAttr(k.__attrs[an]) + '"';
+                }
+                if (voidTag) {
+                    s += '>';
+                    return;
+                }
                 s += '>';
                 s += serializeHtml(k);
-                s += '</' + elTag(k) + '>';
+                s += '</' + tag + '>';
             }
         });
         return s;
@@ -1863,6 +2505,7 @@
             delete node.attrs['id'];
             var svgEl = createElementFace(svgPayload);
             svgEl.parentNode = parent;
+            if (node.attrs['viewBox'] !== undefined) svgEl.__attrs['viewbox'] = String(node.attrs['viewBox']);
             nodes[svgPayload.id] = svgEl;
             attachSvgQueryFaces(svgEl, svgPayload.__svgInline);
             return svgEl;
@@ -1978,12 +2621,34 @@
                     };
                 }
                 if (prop === 'putImageData') {
-                    return function (img, dx, dy) {
+                    return function (img, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight) {
                         if (!img || !img.data || typeof __opencatPutImageData !== 'function') return;
-                        var src = img.data;
-                        var u8 = src instanceof Uint8Array
-                            ? src
-                            : new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
+                        var dxx = Number(dx) || 0;
+                        var dyy = Number(dy) || 0;
+                        var u8;
+                        var w = img.width;
+                        var h = img.height;
+                        if (dirtyX !== undefined || dirtyY !== undefined
+                            || dirtyWidth !== undefined || dirtyHeight !== undefined) {
+                            var clipped = typeof globalThis.__ocPutImageDataDirtyRect === 'function'
+                                ? globalThis.__ocPutImageDataDirtyRect(
+                                    img,
+                                    dirtyX | 0, dirtyY | 0,
+                                    dirtyWidth === undefined ? img.width : dirtyWidth | 0,
+                                    dirtyHeight === undefined ? img.height : dirtyHeight | 0
+                                )
+                                : null;
+                            if (!clipped) return;
+                            dxx += clipped.dx;
+                            dyy += clipped.dy;
+                            u8 = clipped.data;
+                            w = clipped.width;
+                            h = clipped.height;
+                        } else {
+                            u8 = img.data instanceof Uint8Array
+                                ? img.data
+                                : new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+                        }
                         putSeq += 1;
                         // 内容寻址键包含帧时刻与像素序号；同帧重复写入或
                         // 跨帧同序号写入不同像素都不会撞 id。
@@ -1992,10 +2657,10 @@
                             streamId,
                             'html-put:' + streamId + ':' + t + ':' + putSeq,
                             u8,
-                            Number(dx) || 0,
-                            Number(dy) || 0,
-                            img.width,
-                            img.height
+                            dxx,
+                            dyy,
+                            w,
+                            h
                         );
                     };
                 }
@@ -2071,9 +2736,21 @@
         el.parentNode = parent;
         nodes[payload.id] = el;
         if (payload.type === 'svg') attachSvgQueryFaces(el, payload.inline || payload.__svgInline);
+        if (payload.type === 'p' && !payload.uaTag && payload.text !== undefined) {
+            var t = new HtmlText(payload.text);
+            t.parentNode = parent;
+            return t;
+        }
         var kids = payload.children || [];
         for (var i = 0; i < kids.length; i++) {
-            el.__kids.push(materializeSeed(kids[i], el));
+            var k = kids[i];
+            if (k.type === 'p' && !k.uaTag && k.text !== undefined) {
+                var tf = new HtmlText(k.text);
+                tf.parentNode = el;
+                el.__kids.push(tf);
+                continue;
+            }
+            el.__kids.push(materializeSeed(k, el));
         }
         // seed payload 的文本（text 字段）留在 payload —— 序列化取回。
         return el;
@@ -2171,19 +2848,22 @@
         // （style-loader 的 `document.querySelector("head")` 注入点）。
         docCandidates: function () {
             var all = [rootFace].concat(walkAll(rootFace, []));
-            if (this.head && this.head !== rootFace) all.push(this.head);
+            if (this.head && this.head !== rootFace) {
+                all.push(this.head);
+                all = all.concat(walkAll(this.head, []));
+            }
             return all;
         },
         querySelector: function (sel) {
             var parsed = parseSelector(sel);
             if (!parsed) return null;
-            var list = this.docCandidates().filter(function (el) { return matchesSelector(el, parsed); });
+            var list = this.docCandidates().filter(function (el) { return matchesSelectorScoped(el, parsed, null); });
             return list.length ? list[0] : null;
         },
         querySelectorAll: function (sel) {
             var parsed = parseSelector(sel);
             if (!parsed) return [];
-            return this.docCandidates().filter(function (el) { return matchesSelector(el, parsed); });
+            return this.docCandidates().filter(function (el) { return matchesSelectorScoped(el, parsed, null); });
         },
         getElementsByTagName: function (tag) { return byTagNames([rootFace], tag); },
         createElement: function (tag) {
@@ -2319,6 +2999,22 @@
         });
         nodes[headFace.__payload.id] = headFace;
         documentFace.head = headFace;
+        var headMeta = (seed && seed.head_meta) || [];
+        for (var hm = 0; hm < headMeta.length; hm++) {
+            var metaFace = createElementFace({
+                type: 'div',
+                uaTag: 'meta',
+                id: nextSynthId('meta'),
+                className: '',
+                style: '',
+            });
+            nodes[metaFace.__payload.id] = metaFace;
+            var metaPairs = headMeta[hm] || [];
+            for (var mp = 0; mp < metaPairs.length; mp++) {
+                metaFace.setAttribute(metaPairs[mp][0], String(metaPairs[mp][1]));
+            }
+            headFace.appendChild(metaFace);
+        }
     };
 
     // 持久文档的帧首：脚本不重跑，store 里的 DOM 状态原样留用，这里只
@@ -2547,22 +3243,33 @@
     }
     if (typeof globalThis.matchMedia !== 'function') {
         globalThis.matchMedia = function (query) {
+            var q = String(query);
+            var m = /\(\s*(min-width|max-width)\s*:\s*(-?[\d.]+)(px|em|rem)?\s*\)/i.exec(q);
+            var matches = false;
+            if (m) {
+                var vw = Number(globalThis.innerWidth);
+                var unit = (m[3] || 'px').toLowerCase();
+                var scale = unit === 'em' || unit === 'rem' ? 16 : 1;
+                var val = parseFloat(m[2]) * scale;
+                if (isFinite(vw) && vw > 0) {
+                    matches = m[1].toLowerCase() === 'min-width' ? vw >= val : vw <= val;
+                }
+            }
             return {
-                matches: false, media: String(query), onchange: null,
+                matches: matches, media: q, onchange: null,
                 addEventListener: function () {}, removeEventListener: function () {},
                 addListener: function () {}, removeListener: function () {},
                 dispatchEvent: function () { return false; },
             };
         };
     }
-    if (typeof globalThis.IntersectionObserver !== 'function') {
-        globalThis.IntersectionObserver = function (cb) {
-            this.observe = function () {};
-            this.unobserve = function () {};
-            this.disconnect = function () {};
-            this.takeRecords = function () { return []; };
-            void cb;
+    if (typeof globalThis.requestIdleCallback !== 'function') {
+        globalThis.requestIdleCallback = function (cb) {
+            return Promise.resolve().then(function () {
+                cb({ didTimeout: false, timeRemaining: function () { return 1; } });
+            });
         };
+        globalThis.cancelIdleCallback = function () {};
     }
     if (typeof globalThis.BroadcastChannel !== 'function') {
         // OffthreadVideo 的抽帧频道（渲染器注入 window.remotion_broadcastChannel
@@ -2597,13 +3304,15 @@
     if (ocWin) {
         if (!ocWin.requestAnimationFrame) ocWin.requestAnimationFrame = globalThis.requestAnimationFrame;
         if (!ocWin.cancelAnimationFrame) ocWin.cancelAnimationFrame = globalThis.cancelAnimationFrame;
-        if (!ocWin.setTimeout) ocWin.setTimeout = function (fn, ms) { return globalThis.setTimeout(fn, ms); };
-        if (!ocWin.clearTimeout) ocWin.clearTimeout = function (id) { return globalThis.clearTimeout(id); };
-        if (!ocWin.setInterval) ocWin.setInterval = function (fn, ms) { return globalThis.setInterval(fn, ms); };
-        if (!ocWin.clearInterval) ocWin.clearInterval = function (id) { return globalThis.clearInterval(id); };
+        if (!ocWin.setTimeout) ocWin.setTimeout = globalThis.setTimeout;
+        if (!ocWin.clearTimeout) ocWin.clearTimeout = globalThis.clearTimeout;
+        if (!ocWin.setInterval) ocWin.setInterval = globalThis.setInterval;
+        if (!ocWin.clearInterval) ocWin.clearInterval = globalThis.clearInterval;
         if (!ocWin.queueMicrotask) ocWin.queueMicrotask = globalThis.queueMicrotask;
         if (!ocWin.MessageChannel) ocWin.MessageChannel = globalThis.MessageChannel;
         if (!ocWin.matchMedia) ocWin.matchMedia = globalThis.matchMedia;
+        if (!ocWin.requestIdleCallback) ocWin.requestIdleCallback = globalThis.requestIdleCallback;
+        if (!ocWin.cancelIdleCallback) ocWin.cancelIdleCallback = globalThis.cancelIdleCallback;
         if (!ocWin.BroadcastChannel) ocWin.BroadcastChannel = globalThis.BroadcastChannel;
         if (!ocWin.self) ocWin.self = ocWin;
         if (!ocWin.localStorage) ocWin.localStorage = globalThis.localStorage;
@@ -2631,6 +3340,307 @@
         // （getActiveElementDeep）——window 面必须同步有。
         if (ocWin && !ocWin[n]) ocWin[n] = globalThis[n];
     });
+
+    if (!globalThis.__ocObserversInstalled) {
+        globalThis.__ocObserversInstalled = true;
+        var ocHub = { mo: [], ro: [], io: [] };
+        var ocContains = function (anc, node) {
+            var cur = node;
+            while (cur) { if (cur === anc) return true; cur = cur.parentNode; }
+            return false;
+        };
+        var ocLayoutBox = function (el) {
+            if (!el || !el.__payload || !el.__payload.id) return null;
+            var id = el.__payload.id;
+            if (typeof __read_layout_box === 'function') {
+                var raw = __read_layout_box(id);
+                if (raw && Number(raw.width) > 0 && Number(raw.height) > 0) {
+                    return {
+                        left: Number(raw.left) || 0,
+                        top: Number(raw.top) || 0,
+                        width: Number(raw.width) || 0,
+                        height: Number(raw.height) || 0,
+                    };
+                }
+            }
+            if (typeof __read_box === 'function') {
+                var decl = __read_box(id) || {};
+                var w = Number(decl.width) || 0;
+                var h = Number(decl.height) || 0;
+                if (w > 0 && h > 0) {
+                    return {
+                        left: Number(decl.left) || 0,
+                        top: Number(decl.top) || 0,
+                        width: w,
+                        height: h,
+                    };
+                }
+            }
+            return null;
+        };
+        var ocRect = function (l, t, w, h) {
+            return {
+                x: l, y: t, left: l, top: t,
+                width: w, height: h, right: l + w, bottom: t + h,
+            };
+        };        var ocEmit = function (label, fn, entries, face) {
+            try { fn(entries, face); } catch (e) {
+                if (typeof __ocStderr === 'function') __ocStderr(label + ' callback threw: ' + (e && e.stack || e));
+            }
+        };
+        globalThis.__ocMutEnqueueAttr = function (target, name, oldValue) {
+            for (var i = 0; i < ocHub.mo.length; i++) {
+                var o = ocHub.mo[i];
+                if (!o.connected) continue;
+                for (var j = 0; j < o.targets.length; j++) {
+                    var t = o.targets[j];
+                    if (t.el !== target && !(t.opts.subtree && ocContains(t.el, target))) continue;
+                    var hit = t.opts.attributes === true;
+                    var f = t.opts.attributeFilter;
+                    if (!hit && f && f.length) {
+                        for (var fi = 0; fi < f.length; fi++) {
+                            if (String(f[fi]).toLowerCase() === name) { hit = true; break; }
+                        }
+                    }
+                    if (!hit) continue;
+                    var merged = false;
+                    for (var k = 0; k < o.queue.length; k++) {
+                        if (o.queue[k].type === 'attributes' && o.queue[k].target === target && o.queue[k].attributeName === name) { merged = true; break; }
+                    }
+                    if (!merged) {
+                        o.queue.push({
+                            type: 'attributes', target: target, attributeName: name,
+                            oldValue: t.opts.attributeOldValue && oldValue !== undefined ? oldValue : null,
+                            addedNodes: [], removedNodes: [],
+                        });
+                    }
+                    break;
+                }
+            }
+        };
+        globalThis.__ocMutEnqueueChildList = function (target, added, removed) {
+            for (var i = 0; i < ocHub.mo.length; i++) {
+                var o = ocHub.mo[i];
+                if (!o.connected) continue;
+                for (var j = 0; j < o.targets.length; j++) {
+                    var t = o.targets[j];
+                    if (!t.opts.childList) continue;
+                    if (t.el !== target && !(t.opts.subtree && ocContains(t.el, target))) continue;
+                    o.queue.push({
+                        type: 'childList', target: target, attributeName: null, oldValue: null,
+                        addedNodes: added || [], removedNodes: removed || [],
+                    });
+                }
+            }
+        };
+        globalThis.__ocMutEnqueueCharData = function (node, oldValue) {
+            for (var i = 0; i < ocHub.mo.length; i++) {
+                var o = ocHub.mo[i];
+                if (!o.connected) continue;
+                for (var j = 0; j < o.targets.length; j++) {
+                    var t = o.targets[j];
+                    if (!t.opts.characterData) continue;
+                    if (t.el !== node && !(t.opts.subtree && ocContains(t.el, node))) continue;
+                    var merged = false;
+                    for (var k = 0; k < o.queue.length; k++) {
+                        if (o.queue[k].type === 'characterData' && o.queue[k].target === node) { merged = true; break; }
+                    }
+                    if (!merged) {
+                        o.queue.push({
+                            type: 'characterData', target: node, attributeName: null,
+                            oldValue: t.opts.characterDataOldValue && oldValue !== undefined ? oldValue : null,
+                            addedNodes: [], removedNodes: [],
+                        });
+                    }
+                }
+            }
+        };
+        var ocFlushMO = function () {
+            for (var i = 0; i < ocHub.mo.length; i++) {
+                var o = ocHub.mo[i];
+                if (!o.connected || !o.queue.length) continue;
+                var recs = o.queue;
+                o.queue = [];
+                ocEmit('MutationObserver', o.cb, recs, o.self);
+            }
+        };
+        var ocFlushRO = function () {
+            for (var i = 0; i < ocHub.ro.length; i++) {
+                var o = ocHub.ro[i];
+                if (!o.connected || !o.targets.length) continue;
+                var entries = [];
+                for (var j = 0; j < o.targets.length; j++) {
+                    var t = o.targets[j];
+                    var b = ocLayoutBox(t.el);
+                    if (!b) continue;
+                    if (!t.last || t.last.w !== b.width || t.last.h !== b.height) {
+                        t.last = { w: b.width, h: b.height };
+                        entries.push({
+                            target: t.el,
+                            contentRect: ocRect(0, 0, b.width, b.height),
+                            borderBoxSize: [{ inlineSize: b.width, blockSize: b.height }],
+                            contentBoxSize: [{ inlineSize: b.width, blockSize: b.height }],
+                            devicePixelContentBoxSize: [{ inlineSize: b.width, blockSize: b.height }],
+                        });
+                    }
+                }
+                if (entries.length) ocEmit('ResizeObserver', o.cb, entries, o.self);
+            }
+        };
+        var ocParseMargin = function (s) {
+            var parts = String(s === undefined || s === null || s === '' ? '0px' : s).trim().split(/\s+/);
+            var nums = [];
+            for (var i = 0; i < parts.length && i < 4; i++) {
+                var m = /^(-?[\d.]+)px$/.exec(parts[i]);
+                nums.push(m ? parseFloat(m[1]) : 0);
+            }
+            if (!nums.length) nums.push(0);
+            while (nums.length < 4) {
+                if (nums.length === 1) nums.push(nums[0], nums[0], nums[0]);
+                else if (nums.length === 2) nums.push(nums[0], nums[1]);
+                else nums.push(nums[2]);
+            }
+            return { top: nums[0], right: nums[1], bottom: nums[2], left: nums[3], raw: nums.join('px ') + 'px' };
+        };
+        var ocFlushIO = function () {
+            for (var i = 0; i < ocHub.io.length; i++) {
+                var o = ocHub.io[i];
+                if (!o.connected || !o.targets.length) continue;
+                var vw = Number(globalThis.innerWidth) || 0;
+                var vh = Number(globalThis.innerHeight) || 0;
+                var rl = -o.margin.left;
+                var rt = -o.margin.top;
+                var rw = vw + o.margin.left + o.margin.right;
+                var rh = vh + o.margin.top + o.margin.bottom;
+                var entries = [];
+                for (var j = 0; j < o.targets.length; j++) {
+                    var t = o.targets[j];
+                    var b = ocLayoutBox(t.el);
+                    if (!b) continue;
+                    var ix = Math.max(b.left, rl);
+                    var iy = Math.max(b.top, rt);
+                    var iw = Math.min(b.left + b.width, rl + rw) - ix;
+                    var ih = Math.min(b.top + b.height, rt + rh) - iy;
+                    if (iw < 0) iw = 0;
+                    if (ih < 0) ih = 0;
+                    var area = b.width * b.height;
+                    var ratio = area > 0 ? (iw * ih) / area : 0;
+                    if (ratio > 1) ratio = 1;
+                    var hit = ratio > 0 && ratio >= o.thresholds[0];
+                    if (!t.seen || hit !== t.hit) {
+                        t.seen = true;
+                        t.hit = hit;
+                        t.ratio = ratio;
+                        entries.push({
+                            target: t.el,
+                            isIntersecting: hit,
+                            intersectionRatio: ratio,
+                            boundingClientRect: ocRect(b.left, b.top, b.width, b.height),
+                            intersectionRect: ocRect(ix, iy, iw, ih),
+                            rootBounds: ocRect(rl, rt, rw, rh),
+                            time: globalThis.__ocClockMs ? globalThis.__ocClockMs() : 0,
+                        });
+                    }
+                }
+                if (entries.length) ocEmit('IntersectionObserver', o.cb, entries, o.self);
+            }
+        };
+        globalThis.__ocFlushObservers = function () {
+            if (!ocHub.mo.length && !ocHub.ro.length && !ocHub.io.length) return;
+            ocFlushMO();
+            if (ocHub.ro.length || ocHub.io.length) {
+                if (typeof __oc_invalidate_layout_probe === 'function') __oc_invalidate_layout_probe();
+                ocFlushRO();
+                ocFlushIO();
+            }
+        };
+        globalThis.MutationObserver = function (cb) {
+            var o = { cb: cb, connected: true, targets: [], queue: [], self: this };
+            ocHub.mo.push(o);
+            this.observe = function (target, options) {
+                if (!target || !target.nodeType) return;
+                o.connected = true;
+                var opts = {
+                    attributes: false, attributeFilter: null, attributeOldValue: false,
+                    childList: false, subtree: false, characterData: false, characterDataOldValue: false,
+                };
+                if (options && typeof options === 'object') {
+                    if (options.attributes) opts.attributes = true;
+                    if (options.attributeFilter) opts.attributeFilter = options.attributeFilter;
+                    if (options.attributeOldValue) opts.attributeOldValue = true;
+                    if (options.childList) opts.childList = true;
+                    if (options.subtree) opts.subtree = true;
+                    if (options.characterData) opts.characterData = true;
+                    if (options.characterDataOldValue) opts.characterDataOldValue = true;
+                }
+                for (var i = 0; i < o.targets.length; i++) {
+                    if (o.targets[i].el === target) { o.targets[i].opts = opts; return; }
+                }
+                o.targets.push({ el: target, opts: opts });
+            };
+            this.unobserve = function (target) {
+                for (var i = 0; i < o.targets.length; i++) {
+                    if (o.targets[i].el === target) { o.targets.splice(i, 1); return; }
+                }
+            };
+            this.disconnect = function () { o.connected = false; o.targets = []; o.queue = []; };
+            this.takeRecords = function () { var q = o.queue; o.queue = []; return q; };
+        };
+        globalThis.ResizeObserver = function (cb) {
+            var o = { cb: cb, connected: true, targets: [], self: this };
+            ocHub.ro.push(o);
+            this.observe = function (target) {
+                if (!target || !target.nodeType) return;
+                o.connected = true;
+                for (var i = 0; i < o.targets.length; i++) {
+                    if (o.targets[i].el === target) return;
+                }
+                o.targets.push({ el: target, last: null });
+            };
+            this.unobserve = function (target) {
+                for (var i = 0; i < o.targets.length; i++) {
+                    if (o.targets[i].el === target) { o.targets.splice(i, 1); return; }
+                }
+            };
+            this.disconnect = function () { o.connected = false; o.targets = []; };
+            this.takeRecords = function () { return []; };
+        };
+        globalThis.IntersectionObserver = function (cb, options) {
+            var o = { cb: cb, connected: true, targets: [], self: this };
+            ocHub.io.push(o);
+            var opt = options && typeof options === 'object' ? options : {};
+            var th = [];
+            if (Array.isArray(opt.threshold)) {
+                for (var i = 0; i < opt.threshold.length; i++) {
+                    var v = Number(opt.threshold[i]);
+                    if (isFinite(v)) th.push(Math.min(1, Math.max(0, v)));
+                }
+            } else if (typeof opt.threshold === 'number' && isFinite(opt.threshold)) {
+                th.push(Math.min(1, Math.max(0, opt.threshold)));
+            }
+            if (!th.length) th.push(0);
+            o.thresholds = th;
+            o.margin = ocParseMargin(opt.rootMargin);
+            this.observe = function (target) {
+                if (!target || !target.nodeType) return;
+                o.connected = true;
+                for (var i = 0; i < o.targets.length; i++) {
+                    if (o.targets[i].el === target) { o.targets[i].seen = false; return; }
+                }
+                o.targets.push({ el: target, seen: false, hit: false, ratio: 0 });
+            };
+            this.unobserve = function (target) {
+                for (var i = 0; i < o.targets.length; i++) {
+                    if (o.targets[i].el === target) { o.targets.splice(i, 1); return; }
+                }
+            };
+            this.disconnect = function () { o.connected = false; o.targets = []; };
+            this.takeRecords = function () { return []; };
+            Object.defineProperty(this, 'root', { get: function () { return opt.root === undefined ? null : opt.root; } });
+            Object.defineProperty(this, 'rootMargin', { get: function () { return o.margin.raw; } });
+            Object.defineProperty(this, 'thresholds', { get: function () { return th.slice(); } });
+        };
+    }
 
     // ── 真延迟 setTimeout（web 平台语义补全）────────────────────
     // dom_api 的降级版丢 delay 参数（每 pass 一步）：页面库的
@@ -2685,9 +3695,9 @@
         };
         var __ocRawFlushVirt = globalThis.__ocFlushRaf;
         globalThis.__ocFlushRaf = function () { globalThis.__ocRunDueTimers(); __ocRawFlushVirt(); };
-        if (ocWin && !ocWin.setTimeout) {
-            ocWin.setTimeout = function (fn, ms) { return globalThis.setTimeout(fn, ms); };
-            ocWin.clearTimeout = function (id) { return globalThis.clearTimeout(id); };
-        }
+    }
+    if (ocWin) {
+        ocWin.setTimeout = globalThis.setTimeout;
+        ocWin.clearTimeout = globalThis.clearTimeout;
     }
 })();

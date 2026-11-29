@@ -34,11 +34,10 @@ use taffy::style::{
     TrackSizingFunction,
 };
 
-/// CSS 初始值（浏览器默认）：`display: block`、border-box、relative、auto 尺寸。
-/// taffy 自己的 `Default` 在启用 flexbox feature 时 display 是 Flex，不能直接用。
 pub(crate) fn initial_style() -> Style {
     Style {
         display: taffy::prelude::Display::Block,
+        box_sizing: taffy::style::BoxSizing::ContentBox,
         ..Style::default()
     }
 }
@@ -56,7 +55,7 @@ pub(crate) fn apply_property(style: &mut Style, p: &Property, ctx: &EvalContext)
             style.position = match v {
                 CssPosition::Absolute | CssPosition::Fixed => taffy::prelude::Position::Absolute,
                 CssPosition::Static | CssPosition::Relative => taffy::prelude::Position::Relative,
-                CssPosition::Sticky(_) => return true,
+                CssPosition::Sticky(_) => taffy::prelude::Position::Relative,
             };
         }
         Property::Top(v) => apply_inset(&mut style.inset.top, &mut style.margin.top, v, ctx),
@@ -494,7 +493,11 @@ fn lp(v: &LengthPercentage, ctx: &EvalContext) -> Option<TaffyLP> {
     match v {
         LengthPercentage::Dimension(unit) => length_px(unit, ctx).map(TaffyLP::length),
         LengthPercentage::Percentage(p) => Some(TaffyLP::percent(p.0)),
-        LengthPercentage::Calc(_) => None,
+        LengthPercentage::Calc(calc) => match calc_px_pct(calc, ctx)? {
+            (px, 0.0) => Some(TaffyLP::length(px)),
+            (0.0, pct) => Some(TaffyLP::percent(pct)),
+            _ => None,
+        },
     }
 }
 
@@ -523,6 +526,29 @@ fn calc_px_pct(
         }
         lightningcss::values::calc::Calc::Function(f) => match &**f {
             MathFunction::Calc(inner) => calc_px_pct(inner, ctx),
+            // min()/max()/clamp() 只吃纯像素参数（百分比比较依赖宿主尺寸，
+            // taffy 两态表示无法表达，保守放弃）。
+            MathFunction::Min(args) => args
+                .iter()
+                .map(|c| calc_px_pct(c, ctx))
+                .collect::<Option<Vec<_>>>()
+                .filter(|v| v.iter().all(|(_, q)| *q == 0.0))
+                .map(|v| (v.iter().fold(f32::INFINITY, |a, (p, _)| a.min(*p)), 0.0)),
+            MathFunction::Max(args) => args
+                .iter()
+                .map(|c| calc_px_pct(c, ctx))
+                .collect::<Option<Vec<_>>>()
+                .filter(|v| v.iter().all(|(_, q)| *q == 0.0))
+                .map(|v| (v.iter().fold(f32::NEG_INFINITY, |a, (p, _)| a.max(*p)), 0.0)),
+            MathFunction::Clamp(min, val, max) => {
+                let (mn, mq) = calc_px_pct(min, ctx)?;
+                let (v, vq) = calc_px_pct(val, ctx)?;
+                let (mx, _) = calc_px_pct(max, ctx)?;
+                if mq != 0.0 || vq != 0.0 {
+                    return None;
+                }
+                Some((v.clamp(mn, mx), 0.0))
+            }
             _ => None,
         },
     }

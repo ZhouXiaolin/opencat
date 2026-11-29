@@ -73,6 +73,8 @@ pub struct InheritedStyle {
     pub vars: Option<std::sync::Arc<crate::css::VarLink>>,
     /// 最近尺寸查询容器（含祖先链）的内容盒尺寸。
     pub query_container: Option<(f32, f32)>,
+    /// 父元素的计算 `list-style-type`（继承属性）。
+    pub list_style_type: crate::style::ListStyleType,
 }
 
 impl InheritedStyle {
@@ -104,6 +106,7 @@ impl InheritedStyle {
             hidden: style.visual.hidden,
             vars: None,
             query_container: style.query_container,
+            list_style_type: style.visual.list_style_type,
         }
     }
 
@@ -192,6 +195,7 @@ crate::fp_struct! {
         // 3b 补进 Paint 维。
         pub blend_mode: BlendMode => [Paint],
         pub background_blend_mode: BlendMode => [Paint],
+        pub isolate: bool => [Paint],
         pub background: Vec<BackgroundFill> => [Paint],
         // background_clip 只影响渐变文本填充，display 层 TextFp 经
         // text_fill 覆盖（历史行为；3b 复核元素级是否补）。
@@ -220,6 +224,10 @@ crate::fp_struct! {
         /// CSS `mask-image`：本元素及其子树合成后按它裁剪 alpha。
         pub mask_image: Option<crate::style::MaskImage> => [Apply],
         pub object_fit: ObjectFit => [Paint],
+        pub object_position: Option<crate::style::ObjectPosition> => [Paint],
+        pub display_list_item: bool => [Paint],
+        pub list_style_type: crate::style::ListStyleType => [Paint],
+        pub marker_color: Option<crate::style::ColorToken> => [Paint],
         pub clip_contents: bool => [Paint],
         /// `clip_contents` 只作用于横向（`overflow-x:clip; overflow-y:visible`）。
         pub clip_x_only: bool => [Paint],

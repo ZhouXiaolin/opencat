@@ -96,6 +96,7 @@ impl Hash for DisplayItemFp<'_> {
                 bitmap.video_timing.hash(state);
                 bitmap.paint_epoch.hash(state);
                 bitmap.object_fit.hash(state);
+                bitmap.object_position.hash(state);
                 bitmap.paint.hash(state);
             }
             DisplayItem::Lottie(lottie) => {

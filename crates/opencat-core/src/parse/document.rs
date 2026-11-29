@@ -25,6 +25,9 @@ pub struct HtmlBuildCtx {
     pub manifest: crate::fonts::FontManifest,
     pub base_dir: Option<std::path::PathBuf>,
     pub html_frontend: bool,
+    /// 伪元素规则（`::before`/`::after`/滑块拇指）：运行期重建子树的
+    /// build_node 与主树同一套合成输入。
+    pub pseudo_rules: std::sync::Arc<Vec<crate::parse::html::PseudoRuleRaw>>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +51,7 @@ impl std::fmt::Debug for HtmlBuildCtx {
             .field("manifest", &self.manifest)
             .field("base_dir", &self.base_dir)
             .field("html_frontend", &self.html_frontend)
+            .field("pseudo_rules", &self.pseudo_rules.len())
             .finish()
     }
 }

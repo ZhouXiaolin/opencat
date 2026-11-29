@@ -359,10 +359,11 @@ export const OPCODE_FIELDS: readonly (readonly { name: string; bytes: number }[]
     ENC_BEGIN_COMPUTE_PASS: 37,
     PASS_DISPATCH_WORKGROUPS: 38,
     PASS_DISPATCH_WORKGROUPS_INDIRECT: 39,
+    PASS_SET_BIND_GROUP_DYNAMIC: 40,
 } as const;
 
          /// Payload length per WGPU opcode; -1 = variable (QUEUE_SUBMIT).
-         export const WGPU_PAYLOAD_LEN: readonly number[] = [8, 8, 12, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 9, 4, 16, 16, -1, 12, 36, 8, 8, 8, 8, 8, 12, 20, 17, 28, 20, 20, 8, 20, 24, 16, 16, 4, 12, 16, 16] as const;
+         export const WGPU_PAYLOAD_LEN: readonly number[] = [8, 8, 12, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 9, 12, 16, 16, -1, 12, 36, 8, 8, 8, 8, 8, 12, 20, 17, 28, 20, 20, 8, 20, 24, 16, 16, 4, 12, 16, 16, -1] as const;
 
 
 // ---------------------------------------------------------------------------

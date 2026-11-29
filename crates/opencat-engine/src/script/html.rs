@@ -347,7 +347,13 @@ pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Resul
     let (mut css_fonts, declared_families) = css_font_faces(base, &css_text)?;
     let css_fonts = append_default_html_fonts(base, &css_text, css_fonts, &declared_families);
 
-    let seed = json!({ "meta": meta, "tree": tree, "css": css_text, "html": true });
+    let seed = json!({
+        "meta": meta,
+        "tree": tree,
+        "css": css_text,
+        "html": true,
+        "head_meta": doc.head_meta,
+    });
 
     let driver = build_html_driver(
         &scripts,
@@ -397,6 +403,14 @@ pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Resul
         )?;
             ctx.install_dispatcher(dispatch_binding)?;
             ctx.eval(&binding_shim_js())?;
+            ctx.eval(
+                "var __opencatOriginalRandom = Math.random;\
+                 Math.random = function() {\
+                   var seed = (typeof ctx !== 'undefined' && ctx && ctx.current) ? Number(ctx.current.frame || 0) : 0;\
+                   return __util_random_seeded(seed + __opencatRandomCallIndex++);\
+                 };\
+                 globalThis.__opencatRandomCallIndex = 0;",
+            )?;
             // Runtime 安装序唯一来自 manifest（runtime::install_runtime）：
             // 与渲染 realm 同序，顺序不变量登记在清单条目注释里。
             opencat_core::script::runtime::install_runtime(&ctx)?;
@@ -433,6 +447,7 @@ pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Resul
                 ctx.eval("globalThis.__ocFlushRaf();")?;
             }
             ctx.run_microtasks();
+            ctx.eval("if (globalThis.__ocFlushObservers) globalThis.__ocFlushObservers();")?;
             // 动画驱动 = 虚拟 rAF（driver 逐帧段 setClock + 帧宿主 flush +
             // 幂等补 play）；构建期只负责把 async 续体落定、树提出来。
             let extract = eval_json_string(&ctx, "globalThis.__ocHtmlExtract()")?;
@@ -1211,7 +1226,6 @@ fn load_html_modules(
             }
         }
     }
-    let mut sources: serde_json::Map<String, Value> = serde_json::Map::new();
     let mut require_stmts: Vec<String> = Vec::new();
     let mut queue: std::collections::VecDeque<(String, String)> = std::collections::VecDeque::new();
     for (slot, (_, script)) in entries.iter().enumerate() {
@@ -1228,34 +1242,72 @@ fn load_html_modules(
         ));
         queue.push_back((key, source));
     }
+    // 产物的 require 保留原始 specifier（"three"、"./x.js"）；运行时
+    // resolveSpec 的 sources 键是文件路径——第二遍重写为解析后的键，两边
+    // 才接得上（oxc codegen 双引号形态，替换前后串正好对应）。
+    let mut raw: HashMap<String, String> = HashMap::new();
+    let mut deps: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+    let mut async_set: std::collections::HashSet<String> = std::collections::HashSet::new();
     while let Some((key, source)) = queue.pop_front() {
-        if sources.contains_key(&key) {
+        if raw.contains_key(&key) {
             continue;
         }
         let transformed = opencat_core::parse::module_transform::transform(&source)?;
-        let meta_url = serde_json::to_string(&key)?;
-        let code = transformed
-            .code
-            .replace("import.meta", &format!("({{ url: {meta_url} }})"));
-        // 产物的 require 保留原始 specifier（"three"、"./x.js"）；运行时
-        // resolveSpec 的 sources 键是文件路径——逐条重写为解析后的键，两边
-        // 才接得上（oxc codegen 双引号形态，替换前后串正好对应）。
-        let mut code = code;
+        let mut edges = Vec::new();
         for spec in &transformed.requires {
             let target = resolve_module_spec(spec, &key, &mapped);
-            let req_key = target
-                .as_ref()
-                .map(|t| module_key(t))
-                .unwrap_or_else(|| spec.clone());
-            let from = format!("__ocRequire(\"{spec}\")");
-            let to = format!("__ocRequire(\"{req_key}\")");
-            code = code.replace(&from, &to);
+            let next_key = target.as_ref().map(|t| module_key(t));
             if let Some(t) = target {
                 let next_key = module_key(&t);
                 let text = resolve_external(base_dir, &t)
                     .with_context(|| format!("html: module `{spec}` (from `{key}`)"))?;
                 queue.push_back((next_key, text));
             }
+            edges.push((spec.clone(), next_key));
+        }
+        if transformed.has_tla {
+            async_set.insert(key.clone());
+        }
+        raw.insert(key.clone(), transformed.code);
+        deps.insert(key, edges);
+    }
+    loop {
+        let mut changed = false;
+        for (key, edges) in &deps {
+            if async_set.contains(key) {
+                continue;
+            }
+            if edges
+                .iter()
+                .any(|(_, t)| t.as_ref().is_some_and(|k| async_set.contains(k)))
+            {
+                async_set.insert(key.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut sources: serde_json::Map<String, Value> = serde_json::Map::new();
+    for (key, code) in &raw {
+        let meta_url = serde_json::to_string(key)?;
+        let mut code = code.replace("import.meta", &format!("({{ url: {meta_url} }})"));
+        for (spec, target) in &deps[key] {
+            let req_key = target.clone().unwrap_or_else(|| spec.clone());
+            let from = format!("__ocRequire(\"{spec}\")");
+            let to = if async_set.contains(&req_key) {
+                format!("(await __ocRequireAsync(\"{req_key}\"))")
+            } else {
+                format!("__ocRequire(\"{req_key}\")")
+            };
+            code = code.replace(&from, &to);
+        }
+        if async_set.contains(key) {
+            let key_json = serde_json::to_string(key)?;
+            code = format!(
+                "(globalThis.__ocModuleDone = globalThis.__ocModuleDone || {{}})[{key_json}] = (async () => {{\n{code}\n}})().catch(function (e) {{ if (typeof __ocStderr === 'function') __ocStderr('oc-tla: ' + (e && e.message)); }});"
+            );
         }
         sources.insert(key.clone(), Value::String(code));
     }
@@ -1272,7 +1324,22 @@ fn resolve_module_spec(
 ) -> Option<String> {
     let spec = spec.trim();
     if !spec.starts_with('.') {
-        return mapped.get(spec).cloned();
+        if let Some(t) = mapped.get(spec) {
+            return Some(t.clone());
+        }
+        let mut best: Option<(usize, String)> = None;
+        for (k, v) in mapped {
+            if !k.ends_with('/') {
+                continue;
+            }
+            let Some(rest) = spec.strip_prefix(k.as_str()) else {
+                continue;
+            };
+            if best.as_ref().map_or(true, |(len, _)| k.len() > *len) {
+                best = Some((k.len(), format!("{v}{rest}")));
+            }
+        }
+        return best.map(|(_, t)| t);
     }
     let dir = match from_key.rfind('/') {
         Some(p) => &from_key[..p],

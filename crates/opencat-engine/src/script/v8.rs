@@ -876,6 +876,27 @@ fn raster_canvas_png(
     rv.set_int32(png.len() as i32);
 }
 
+fn canvas_command_count(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut rv: v8::ReturnValue<'_, Value>,
+) {
+    let Some(state) = native_state(scope) else {
+        throw(scope, "canvasCommandCount: realm native state missing");
+        return;
+    };
+    let id = args.get(0).to_rust_string_lossy(scope);
+    let Ok(mut store) = state.store.lock() else {
+        throw(scope, "canvasCommandCount: store lock poisoned");
+        return;
+    };
+    let len = store
+        .canvas_commands(&id)
+        .map(|c| c.commands.len())
+        .unwrap_or(0);
+    rv.set_int32(len as i32);
+}
+
 fn video_frame(
     scope: &mut PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
@@ -1673,6 +1694,9 @@ impl JsContext for V8JsContext {
             let raster_png = Function::new(scope, raster_canvas_png)
                 .ok_or_else(|| anyhow!("v8: failed to create __opencatRasterCanvasPNG"))?;
             set_global(scope, "__opencatRasterCanvasPNG", raster_png.into())?;
+            let cmd_count = Function::new(scope, canvas_command_count)
+                .ok_or_else(|| anyhow!("v8: failed to create __opencatCanvasCommandCount"))?;
+            set_global(scope, "__opencatCanvasCommandCount", cmd_count.into())?;
             let oreset = Function::new(scope, offscreen_canvas_reset)
                 .ok_or_else(|| anyhow!("v8: failed to create __opencatOffscreenReset"))?;
             set_global(scope, "__opencatOffscreenReset", oreset.into())?;

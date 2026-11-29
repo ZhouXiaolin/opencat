@@ -375,6 +375,10 @@ export class WgpuStreamExecutor {
         const count = u32(ops, i);
         payload = ops.subarray(i, i + 4 + 4 * count);
         i += payload.length;
+      } else if (opcode === WGPU.PASS_SET_BIND_GROUP_DYNAMIC) {
+        const total = 16 + 4 * u32(ops, i + 12);
+        payload = ops.subarray(i, i + total);
+        i += total;
       } else {
         const plen = WGPU_PAYLOAD_LEN[opcode];
         if (plen === undefined || plen < 0) throw new Error(`wgpu stream: unknown opcode ${opcode}`);
@@ -731,13 +735,20 @@ export class WgpuStreamExecutor {
           curPipeline = ph;
           break;
         }
-        case WGPU.PASS_SET_BIND_GROUP: {
+        case WGPU.PASS_SET_BIND_GROUP:
+        case WGPU.PASS_SET_BIND_GROUP_DYNAMIC: {
           const idx = u32(payload, 4);
           const bg = res.bindGroups.get(u32(payload, 8));
           if (!bg) throw new Error(`unknown bindGroup ${u32(payload, 8)}`);
+          let dynamicOffsets: number[] | undefined;
+          if (opcode === WGPU.PASS_SET_BIND_GROUP_DYNAMIC) {
+            const count = u32(payload, 12);
+            dynamicOffsets = [];
+            for (let k = 0; k < count; k++) dynamicOffsets.push(u32(payload, 16 + 4 * k));
+          }
           const rp = passes.get(u32(payload, 0));
-          if (rp) rp.setBindGroup(idx, bg);
-          else computePasses.get(u32(payload, 0))?.setBindGroup(idx, bg);
+          if (rp) rp.setBindGroup(idx, bg, dynamicOffsets);
+          else computePasses.get(u32(payload, 0))?.setBindGroup(idx, bg, dynamicOffsets);
           break;
         }
         case WGPU.PASS_SET_VERTEX_BUFFER: {

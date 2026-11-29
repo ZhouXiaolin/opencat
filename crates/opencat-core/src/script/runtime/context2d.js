@@ -201,27 +201,110 @@
     // 内容的光栅化（G2 pattern 三瓦片全串成一个的根因）。
     globalThis.__ocInvalidateOffscreenRaster = function (id) {
         delete offscreenRasterCache[id];
+        drawImageRasterCache = Object.create(null);
         // 同一时刻 __opencatOffscreenReset 清空了该画布的持久命令流。
         if (contexts[id]) contexts[id].__ocForgetSent();
     };
-    function rasterizeOffscreenCanvas(canvas) {
-        var cached = offscreenRasterCache[canvas.__ocOffscreenId];
-        if (cached) return cached;
+    function rasterizeCanvasStream(canvas, streamId, cacheKey) {
+        if (cacheKey) {
+            var cached = offscreenRasterCache[cacheKey];
+            if (cached) return cached;
+        }
         if (typeof __opencatRasterCanvasPNG !== 'function') {
-            throw new Error('rasterizeOffscreenCanvas: engine native __opencatRasterCanvasPNG unavailable');
+            throw new Error('rasterizeCanvasStream: engine native __opencatRasterCanvasPNG unavailable');
         }
         var w = Math.max(1, Math.ceil(canvas.width > 0 ? canvas.width : 1));
         var h = Math.max(1, Math.ceil(canvas.height > 0 ? canvas.height : 1));
         // PNG 上界：RGBA + 每行 filter 字节 + zlib stored 块开销 + 容器固定头尾
         var out = new Uint8Array(w * h * 4 + w + h + 4096);
-        var len = __opencatRasterCanvasPNG(canvas.__ocOffscreenId, w, h, out);
+        var len = __opencatRasterCanvasPNG(streamId, w, h, out);
         var record = {
             bytes: Array.from(out.subarray(0, len)),
             width: w,
             height: h,
         };
-        offscreenRasterCache[canvas.__ocOffscreenId] = record;
+        if (cacheKey) offscreenRasterCache[cacheKey] = record;
         return record;
+    }
+    function rasterizeOffscreenCanvas(canvas) {
+        return rasterizeCanvasStream(canvas, canvas.__ocOffscreenId, canvas.__ocOffscreenId);
+    }
+
+    var drawImageRasterCache = Object.create(null);
+    function canvasStreamPrefixLen(streamId) {
+        if (typeof __opencatCanvasCommandCount !== 'function') return -1;
+        return __opencatCanvasCommandCount(streamId);
+    }
+    function rasterizeTreeCanvasCached(canvas, streamId) {
+        var w = Math.max(1, Math.ceil(canvas.width > 0 ? canvas.width : 1));
+        var h = Math.max(1, Math.ceil(canvas.height > 0 ? canvas.height : 1));
+        var prefix = canvasStreamPrefixLen(streamId);
+        if (prefix >= 0) {
+            var key = streamId + ':' + prefix + ':' + w + 'x' + h;
+            var hit = drawImageRasterCache[key];
+            if (hit) return hit;
+            var rec = rasterizeCanvasStream(canvas, streamId, null);
+            drawImageRasterCache[key] = rec;
+            return rec;
+        }
+        return rasterizeCanvasStream(canvas, streamId, null);
+    }
+
+    function putImageDataDirtyRect(img, dX, dY, dW, dH) {
+        if (dW < 0) { dX += dW; dW = -dW; }
+        if (dH < 0) { dY += dH; dH = -dH; }
+        if (dX < 0) { dW += dX; dX = 0; }
+        if (dY < 0) { dH += dY; dY = 0; }
+        if (dX + dW > img.width) dW = img.width - dX;
+        if (dY + dH > img.height) dH = img.height - dY;
+        if (!(dW > 0) || !(dH > 0)) return null;
+        var src = img.data instanceof Uint8Array
+            ? img.data
+            : new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+        var out = new Uint8Array(dW * dH * 4);
+        for (var row = 0; row < dH; row++) {
+            var from = ((dY + row) * img.width + dX) * 4;
+            out.set(src.subarray(from, from + dW * 4), row * dW * 4);
+        }
+        return { dx: dX, dy: dY, width: dW, height: dH, data: out };
+    }
+    globalThis.__ocPutImageDataDirtyRect = putImageDataDirtyRect;
+
+    function normalizeDrawImageValues(args, nw, nh) {
+        var all = [];
+        for (var i = 0; i < args.length; i++) {
+            var v = Number(args[i]);
+            if (!isFinite(v)) return null;
+            all.push(v);
+        }
+        var sx = 0, sy = 0, sw = nw, sh = nh, dx, dy, dw, dh;
+        if (all.length === 2) {
+            dx = all[0]; dy = all[1]; dw = sw; dh = sh;
+        } else if (all.length === 4) {
+            dx = all[0]; dy = all[1]; dw = all[2]; dh = all[3];
+        } else if (all.length === 8) {
+            sx = all[0]; sy = all[1]; sw = all[2]; sh = all[3];
+            dx = all[4]; dy = all[5]; dw = all[6]; dh = all[7];
+        } else {
+            throw new Error('drawImage: expected 3, 5 or 9 arguments, got ' + (args.length + 1));
+        }
+        if (sw === 0 || sh === 0 || dw === 0 || dh === 0) return null;
+        var x0 = Math.min(sx, sx + sw), y0 = Math.min(sy, sy + sh);
+        var w0 = Math.abs(sw), h0 = Math.abs(sh);
+        var cx0 = Math.max(x0, 0), cy0 = Math.max(y0, 0);
+        var cx1 = Math.min(x0 + w0, nw), cy1 = Math.min(y0 + h0, nh);
+        if (cx1 <= cx0 || cy1 <= cy0) return null;
+        var kx = dw / w0, ky = dh / h0;
+        return [
+            dx + (cx0 - x0) * kx,
+            dy + (cy0 - y0) * ky,
+            (cx1 - cx0) * kx,
+            (cy1 - cy0) * ky,
+            cx0,
+            cy0,
+            cx1 - cx0,
+            cy1 - cy0,
+        ];
     }
 
     function makeContext2d(id) {
@@ -636,6 +719,7 @@
             // 重置上下文状态。本帧已录命令整体作废，不再进光栅化。
             __ocResetBitmap() {
                 __canvas_reset(id);
+                drawImageRasterCache = Object.create(null);
                 cur.x = 0; cur.y = 0; cur.known = false;
                 pathBounds = null;
                 this.__ocResetFrameState();
@@ -688,6 +772,9 @@
                     for (var i = 0; i < savedDash.length; i++) dash.push(savedDash[i]);
                 }
                 __canvas_restore(id);
+            },
+            reset() {
+                this.__ocResetBitmap();
             },
             translate(x, y) {
                 flushPath();
@@ -784,7 +871,7 @@
             // 编码字节随 op 一起进记录器，由 execute_draw_op 内联进帧字节表。
             drawImage(image, ...args) {
                 batchFlush();
-                var bytes, nw, nh;
+                var bytes, nw, nh, values;
                 if (image && image.__ocImageArray) {
                     bytes = image.__ocImageArray;
                     nw = num(image.naturalWidth || image.width) || 0;
@@ -797,10 +884,24 @@
                     bytes = rasterized.bytes;
                     nw = rasterized.width;
                     nh = rasterized.height;
+                } else if (image && image.__payload && image.__payload.type === 'canvas') {
+                    var streamId = image.__offscreenId || String(image.__payload.id);
+                    var srcW = Math.max(1, Math.ceil(Number(image.width) > 0 ? Number(image.width) : 1));
+                    var srcH = Math.max(1, Math.ceil(Number(image.height) > 0 ? Number(image.height) : 1));
+                    var normalized = normalizeDrawImageValues(args, srcW, srcH);
+                    if (!normalized) return;
+                    var elementRasterized = image.__offscreenId
+                        ? rasterizeCanvasStream(image, streamId, streamId)
+                        : rasterizeTreeCanvasCached(image, streamId);
+                    bytes = elementRasterized.bytes;
+                    nw = elementRasterized.width;
+                    nh = elementRasterized.height;
+                    values = normalized;
+                    __canvas_draw_image_bytes(id, bytes, values, num(state.globalAlpha), true);
+                    return;
                 } else {
                     throw new Error('drawImage: only decoded Image or offscreen canvas sources are supported');
                 }
-                let values;
                 if (args.length === 2) {
                     values = [num(args[0]), num(args[1]), nw, nh];
                 } else if (args.length === 4) {
@@ -898,11 +999,29 @@
                     bytes = rasterized.bytes;
                     w = rasterized.width;
                     h = rasterized.height;
+                } else if (source && source.__payload && source.__payload.type === 'canvas') {
+                    var pStreamId = source.__offscreenId || String(source.__payload.id);
+                    var pW = Math.ceil(Number(source.width) || 0);
+                    var pH = Math.ceil(Number(source.height) || 0);
+                    if (!(pW > 0) || !(pH > 0)) {
+                        throw new Error(
+                            "InvalidStateError: createPattern canvas source has a zero dimension"
+                        );
+                    }
+                    if (!source.__ctx2d) {
+                        throw new Error(
+                            "InvalidStateError: createPattern canvas source has no data"
+                        );
+                    }
+                    var pRasterized = rasterizeCanvasStream(source, pStreamId, source.__offscreenId || null);
+                    bytes = pRasterized.bytes;
+                    w = pRasterized.width;
+                    h = pRasterized.height;
                 } else {
                     throw new Error('createPattern: only decoded Image or offscreen canvas sources are supported');
                 }
                 if (!(w > 0 && h > 0)) throw new Error('createPattern: empty source image');
-                var tile = String(repetition === undefined ? 'repeat' : repetition);
+                var tile = String(repetition === undefined || repetition === '' ? 'repeat' : repetition);
                 if (tile !== 'repeat') {
                     throw new Error(
                         "createPattern: only repetition 'repeat' is supported, got '" + tile + "'"
@@ -1272,18 +1391,37 @@
             // node.putImageData 是同一 native 的旧挂法）。直写像素以
             // CanvasOp::PutImage 进离屏 op 流；key 帧（调用序）唯一——
             // 同 id 异像素共用键会被 native 判 hard error。
-            putImageData(img, dx, dy) {
+            putImageData(img, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight) {
                 if (!id.indexOf || id.indexOf('__oc_offscreen_') !== 0) {
                     throw new Error('putImageData: only offscreen canvases support pixel writes');
                 }
                 if (typeof __opencatPutImageData !== 'function') {
                     throw new Error('putImageData: engine native __opencatPutImageData unavailable');
                 }
-                var u8 = img.data instanceof Uint8Array
-                    ? img.data
-                    : new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+                var dxx = dx | 0, dyy = dy | 0, u8, w, h;
+                if (dirtyWidth === undefined && dirtyHeight === undefined
+                    && dirtyX === undefined && dirtyY === undefined) {
+                    u8 = img.data instanceof Uint8Array
+                        ? img.data
+                        : new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+                    w = img.width;
+                    h = img.height;
+                } else {
+                    var clipped = putImageDataDirtyRect(
+                        img,
+                        dirtyX | 0, dirtyY | 0,
+                        dirtyWidth === undefined ? img.width : dirtyWidth | 0,
+                        dirtyHeight === undefined ? img.height : dirtyHeight | 0
+                    );
+                    if (!clipped) return;
+                    dxx += clipped.dx;
+                    dyy += clipped.dy;
+                    u8 = clipped.data;
+                    w = clipped.width;
+                    h = clipped.height;
+                }
                 putImageSeq += 1;
-                __opencatPutImageData(id, id + ':' + putImageSeq, u8, dx | 0, dy | 0, img.width, img.height);
+                __opencatPutImageData(id, id + ':' + putImageSeq, u8, dxx, dyy, w, h);
             },
         };
     }
@@ -1413,11 +1551,6 @@
     }
 
     function checkFilter(v) {
-        if (String(v) !== 'none' && parseCtxFilter(v) === null) {
-            throw new Error(
-                "context2d.filter: only 'none' or 'blur(<N>px)' is supported, got '" + String(v) + "'"
-            );
-        }
     }
 
     var STATE_PROPS = [
@@ -1494,6 +1627,7 @@
     // 离屏画布的流跨帧持久，作废只多一次冗余下发（顺带兜住 LRU 驱逐）。
     globalThis.__ocContext2dNewFrame = function () {
         for (var key in contexts) contexts[key].__ocForgetSent();
+        drawImageRasterCache = Object.create(null);
     };
     // 帧尾批 flush（realm run_frame 尾、op 流 take 之前调用）：批点必须
     // 进本帧 op 流，否则 drawHalftone 这类「画完整帧不触发其他 canvas 调用」

@@ -1100,6 +1100,11 @@ macro_rules! for_each_binding {
             })
         }}
 
+        $binding! { cmd $store oc_invalidate_layout_probe () -> bool {
+            $store.bump_layout_probe();
+            Ok(true)
+        }}
+
         // ── Cmd: 资产与媒体像素（img/video face 的 `__ocPixels` 供给）──────
         // 编码图像的自然尺寸（`Image` 元素的 naturalWidth/naturalHeight）。
         // 解码器由宿主注入；失败返回空表（JS 侧当作加载失败）。

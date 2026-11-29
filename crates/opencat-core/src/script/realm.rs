@@ -368,6 +368,25 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
             self.ctx.eval(
                 "globalThis.__ocHyperframes.dispatchSeek((globalThis.__ocClockMs() || 0) / 1000);",
             )?;
+            // hf-seek waitUntil drain：handler 经 detail.waitUntil(p) 登记的
+            // 本帧 promise（重绘提交完成）必须在读回前 settle。空表（无
+            // waitUntil 页面）一次 eval 短路，行为不变；有登记时 microtasks
+            // 与 rAF flush 交替推进，MICROTASK_DRAIN_PASSES 封顶。
+            self.ctx.eval(
+                "if (globalThis.__ocSeekPending && globalThis.__ocSeekPending.length) { var ps = globalThis.__ocSeekPending; globalThis.__ocSeekPending = []; globalThis.__ocSeekSettled = false; var left = ps.length; var one = function () { if (--left === 0) globalThis.__ocSeekSettled = true; }; for (var i = 0; i < ps.length; i++) Promise.resolve(ps[i]).then(one, one); } else { globalThis.__ocSeekSettled = true; }",
+            )?;
+            for _ in 0..MICROTASK_DRAIN_PASSES {
+                self.ctx.run_microtasks();
+                if self
+                    .ctx
+                    .eval_json("globalThis.__ocSeekSettled === true")?
+                    .as_bool()
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                self.ctx.eval("__ocFlushRaf();")?;
+            }
             let d_seek = d0.map(|t| t.elapsed());
             // Native web GL: rAF callbacks have issued the real WebGL draw
             // calls; read the canvas drawing buffers into the generated-image
@@ -375,6 +394,7 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
             self.ctx.eval(
                 "if (globalThis.__ocNativeCanvasFrameEnd) globalThis.__ocNativeCanvasFrameEnd();",
             )?;
+            self.ctx.eval("if (globalThis.__ocFlushObservers) globalThis.__ocFlushObservers();")?;
             if let (Some(t0), Some(hooks), Some(raf), Some(seek)) = (d0, d_hooks, d_raf, d_seek) {
                 let end = t0.elapsed();
                 eprintln!(

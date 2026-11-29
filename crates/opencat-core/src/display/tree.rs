@@ -27,6 +27,9 @@ pub struct DisplayNode {
     pub recorded_subtree_fingerprint: DisplayRecordedSubtreeFingerprint,
     pub transform: DisplayTransform,
     pub opacity: f32,
+    pub blend_mode: crate::canvas::paint::BlendMode,
+    pub isolate: bool,
+    pub subtree_has_blend: bool,
     /// `filter` 折算产物（build 期经 `css_filter_image_filter`）；
     /// display 层不携带 style 词汇（H1）。
     pub css_filter_image: Option<ImageFilterSpec>,

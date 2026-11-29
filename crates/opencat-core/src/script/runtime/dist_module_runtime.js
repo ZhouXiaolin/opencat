@@ -94,6 +94,12 @@
     }
 
     globalThis.__ocRequire = requireModule;
+    globalThis.__ocRequireAsync = function (key) {
+        var exports = requireModule(key);
+        var done = globalThis.__ocModuleDone && globalThis.__ocModuleDone[key];
+        if (done) return done.then(function () { return modules[key].exports; });
+        return Promise.resolve(exports);
+    };
     globalThis.__ocResetDistModules = function () {
         var kept = {};
         for (var lib in { gsap: 1, three: 1, 'canvaskit-wasm': 1, g2: 1 }) {

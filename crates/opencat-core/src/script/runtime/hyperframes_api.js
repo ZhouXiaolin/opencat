@@ -26,9 +26,20 @@
 
     // 每帧派发入口：构造事件并经标准 window 事件面派发。单监听异常由共享层
     // 留痕（__ocLogs），这里只兜装配面缺失等自身错误。
+    //
+    // detail.waitUntil(promise) 与 HF 播放器一致：handler 登记的本帧重绘
+    // promise 收进 __ocSeekPending，帧宿主（realm 的 dispatchSeek 调用方）
+    // 读回前 drain 到 settle。每次派发重置，未登记的页面空表短路。
     function dispatchSeek(timeSecs) {
         try {
-            globalThis.dispatchEvent(new CustomEvent(SEEK_EVENT, { detail: { time: timeSecs } }));
+            var pending = [];
+            globalThis.__ocSeekPending = pending;
+            globalThis.dispatchEvent(new CustomEvent(SEEK_EVENT, {
+                detail: {
+                    time: timeSecs,
+                    waitUntil: function (promise) { pending.push(promise); },
+                },
+            }));
         } catch (error) {
             (globalThis.__ocLogs = globalThis.__ocLogs || []).push(
                 SEEK_EVENT + ' handler threw: ' + (error && (error.stack || error))

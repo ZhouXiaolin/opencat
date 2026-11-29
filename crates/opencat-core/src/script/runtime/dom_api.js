@@ -59,6 +59,17 @@
         globalThis.removeEventListener = shimWindow.removeEventListener;
         globalThis.dispatchEvent = shimWindow.dispatchEvent;
     }
+    // 浏览器把 window 的视口属性铺在全局作用域（页面裸写 innerWidth 合法），
+    // module 沙箱只绑定 window/document 名字。shimWindow 上已有的视口属性以
+    // 同名 getter 转发铺到 globalThis；真浏览器已有同名属性，绝不覆盖。
+    ['innerWidth', 'innerHeight', 'devicePixelRatio'].forEach(function (key) {
+        if (key in shimWindow && typeof globalThis[key] === 'undefined') {
+            Object.defineProperty(globalThis, key, {
+                get: function () { return shimWindow[key]; },
+                configurable: true,
+            });
+        }
+    });
 
     function unknownId(api, id) {
         throw new Error(api + ": unknown id '" + String(id) + "'");
@@ -480,6 +491,13 @@
             hasAttribute: function (name) {
                 return Object.prototype.hasOwnProperty.call(node.attributes, name);
             },
+            toggleAttribute: function (name, force) {
+                var has = Object.prototype.hasOwnProperty.call(node.attributes, name);
+                var want = force === undefined ? !has : !!force;
+                if (want) node.attributes[name] = '';
+                else delete node.attributes[name];
+                return want;
+            },
             addEventListener: function () {},
             removeEventListener: function () {},
             dispatchEvent: function () { return true; },
@@ -498,7 +516,7 @@
                 return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
             },
         };
-        Object.defineProperty(node, 'children', { get: function () { return node.childNodes; } });
+        Object.defineProperty(node, 'children', { get: function () { return node.childNodes.filter(function (c) { return c && c.nodeType === 1; }); } });
         Object.defineProperty(node, 'className', {
             get: function () { return node.attributes['class'] || ''; },
             set: function (value) { node.attributes['class'] = String(value); },
@@ -878,6 +896,13 @@
             removeAttribute: function (name) { delete node.attributes[name]; },
             hasAttribute: function (name) {
                 return Object.prototype.hasOwnProperty.call(node.attributes, name);
+            },
+            toggleAttribute: function (name, force) {
+                var has = Object.prototype.hasOwnProperty.call(node.attributes, name);
+                var want = force === undefined ? !has : !!force;
+                if (want) node.attributes[name] = '';
+                else delete node.attributes[name];
+                return want;
             },
             addEventListener: function () {},
             removeEventListener: function () {},
@@ -1346,26 +1371,6 @@
         globalThis.window = shimWindow;
     }
 
-    // SplitText's `autoSplit` observes its elements so a resize re-splits. A
-    // composition's box is fixed by the composition, never by a viewport, so
-    // the observation can never fire; the constructor has to exist and be
-    // disconnectable.
-    if (typeof globalThis.ResizeObserver !== 'function') {
-        globalThis.ResizeObserver = function ResizeObserver() {
-            this.observe = function () {};
-            this.unobserve = function () {};
-            this.disconnect = function () {};
-        };
-    }
-    // 图表库（@antv/g）在初始化路径探测 MutationObserver；离线帧没有
-    // mutation，桩只要求可构造、可断开。
-    if (typeof globalThis.MutationObserver !== 'function') {
-        globalThis.MutationObserver = function MutationObserver() {
-            this.observe = function () {};
-            this.unobserve = function () {};
-            this.disconnect = function () {};
-        };
-    }
     // 图表库按 DPR 缩放画布；离线帧的坐标空间就是合成坐标空间，固定 1。
     if (typeof globalThis.devicePixelRatio === 'undefined') {
         globalThis.devicePixelRatio = 1;

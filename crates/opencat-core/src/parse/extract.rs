@@ -57,6 +57,11 @@ pub fn from_extract(
             .unwrap_or(false),
         ..DomDocument::default()
     };
+    // 伪元素规则从**终态** css 抽取（含运行期注入的 `<style>`，CSS-in-JS
+    // 组件库的 `.title:before` 就在那里）；parse 期静态合成只见过文档初稿。
+    if let Some(css_text) = extract.get("css").and_then(Value::as_str) {
+        doc.pseudo_rules = crate::parse::html::extract_pseudo_rules_lenient(css_text);
+    }
     doc.audio = tree_audio_from_extract(extract)?;
 
     let tree = serde_json::from_value::<Vec<DomElement>>(Value::Array(tree.clone()))

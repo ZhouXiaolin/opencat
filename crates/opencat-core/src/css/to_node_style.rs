@@ -53,7 +53,8 @@ use crate::canvas::paint::BlendMode;
 use crate::style::{
     ArbitraryGradient, BackgroundFill, BorderRadius, BoxShadow as CatBoxShadow, ColorToken,
     CssFilter, CssFilterKind, CssFilterOp, FlexDirection, FlexWrap, GenericFamily,
-    GradientDirection, GradientStop, InsetShadow, JustifyContent, LengthPercentageAuto, StopUnit,
+    GradientDirection, GradientStop, InsetShadow, JustifyContent, LengthPercentageAuto,
+    ObjectPosition, StopUnit,
     TextAlign, TextShadow as CatTextShadow, TextTransform, Transform as CatTransform,
     TransformOrigin,
 };
@@ -69,7 +70,7 @@ fn warn_unsupported(pid: PropertyId, why: &str) {
     log::warn!("css: {name} 暂不支持（{why}），已跳过");
 }
 
-fn color_token(color: &CssColor) -> Option<ColorToken> {
+pub(crate) fn color_token(color: &CssColor) -> Option<ColorToken> {
     let [r, g, b, a] = css_color_to_f32(color)?;
     let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Some(ColorToken::Custom(ch(r), ch(g), ch(b), ch(a)))
@@ -99,8 +100,56 @@ fn lp_to_len_percent(lp: &LengthPercentage, ctx: &EvalContext) -> Option<LenPerc
             _ => return None,
         },
         LengthPercentage::Percentage(p) => LenPercent::Pct(p.0),
-        LengthPercentage::Calc(_) => return None,
+        LengthPercentage::Calc(calc) => return calc_len_percent(calc, ctx),
     })
+}
+
+/// `calc()` 求值到 px/percent 两态。min()/max()/clamp() 只在参数可完全
+/// 化简为单一 px（或单一 percent）时求值——混合 px/% 的比较依赖宿主
+/// 尺寸，级联期无载体，保守放弃（语料 clamp 均为 px 形态，如
+/// `clamp(110px, 16vw, 180px)`）。
+fn calc_len_percent(
+    calc: &lightningcss::values::calc::Calc<LengthPercentage>,
+    ctx: &EvalContext,
+) -> Option<LenPercent> {
+    let one = |c: &lightningcss::values::calc::Calc<LengthPercentage>| calc_len_percent(c, ctx);
+    match calc {
+        lightningcss::values::calc::Calc::Value(v) => lp_to_len_percent(v, ctx),
+        lightningcss::values::calc::Calc::Number(n) => Some(LenPercent::Px(*n)),
+        lightningcss::values::calc::Calc::Sum(a, b) => match (one(a)?, one(b)?) {
+            (LenPercent::Px(x), LenPercent::Px(y)) => Some(LenPercent::Px(x + y)),
+            (LenPercent::Pct(x), LenPercent::Pct(y)) => Some(LenPercent::Pct(x + y)),
+            _ => None,
+        },
+        lightningcss::values::calc::Calc::Product(k, v) => match one(v)? {
+            LenPercent::Px(x) => Some(LenPercent::Px(x * k)),
+            LenPercent::Pct(x) => Some(LenPercent::Pct(x * k)),
+        },
+        lightningcss::values::calc::Calc::Function(f) => calc_len_percent_inner(f, ctx),
+    }
+}
+
+fn calc_len_percent_inner(
+    f: &lightningcss::values::calc::MathFunction<LengthPercentage>,
+    ctx: &EvalContext,
+) -> Option<LenPercent> {
+    use lightningcss::values::calc::MathFunction;
+    let px = |c: &lightningcss::values::calc::Calc<LengthPercentage>| -> Option<f32> {
+        match calc_len_percent(c, ctx)? {
+            LenPercent::Px(v) => Some(v),
+            LenPercent::Pct(_) => None,
+        }
+    };
+    match f {
+        MathFunction::Calc(inner) => calc_len_percent(inner, ctx),
+        MathFunction::Min(args) => args.iter().map(px).collect::<Option<Vec<_>>>().map(|v| LenPercent::Px(v.into_iter().fold(f32::INFINITY, f32::min))),
+        MathFunction::Max(args) => args.iter().map(px).collect::<Option<Vec<_>>>().map(|v| LenPercent::Px(v.into_iter().fold(f32::NEG_INFINITY, f32::max))),
+        MathFunction::Clamp(min, val, max) => {
+            let (mn, v, mx) = (px(min)?, px(val)?, px(max)?);
+            Some(LenPercent::Px(v.clamp(mn, mx)))
+        }
+        _ => None,
+    }
 }
 
 fn lp_to_px(lp: &LengthPercentage, ctx: &EvalContext) -> Option<f32> {
@@ -177,6 +226,7 @@ pub fn apply_property(
                 style.inline_atomic =
                     style.inline_level && !matches!(pair.inside, DisplayInside::Flow);
                 style.display_block_level = !style.inline_level;
+                style.display_list_item = pair.is_list_item;
             }
             _ => {
                 style.is_flex = false;
@@ -184,6 +234,7 @@ pub fn apply_property(
                 style.inline_level = false;
                 style.inline_atomic = false;
                 style.display_block_level = true;
+                style.display_list_item = false;
             }
         },
         Property::VerticalAlign(v) => {
@@ -305,7 +356,7 @@ pub fn apply_property(
                 }
                 CssPosition::Relative => Some(crate::style::Position::Relative),
                 CssPosition::Static => None,
-                CssPosition::Sticky(_) => return,
+                CssPosition::Sticky(_) => Some(crate::style::Position::Relative),
             };
         }
         Property::Top(v) => style.inset_top = lpoa_to_cat(v, ctx),
@@ -362,7 +413,11 @@ pub fn apply_property(
                     style.bg_position = Some(bg_position_parts(&bg.position));
                     style.bg_repeat = Some(bg_repeat_axes(&bg.repeat));
                 }
-                if let Some(fill) = image_to_fill(&bg.image) {
+                if let Some(mut fill) = image_to_fill(&bg.image) {
+                    // 渐变层的 position/size/no-repeat 同样要落层
+                    // （`linear-gradient(...) center / 100% 2px no-repeat`
+                    // 的细线条带语义），与 var 展开兜底分支一致。
+                    apply_shorthand_box(&mut fill, bg);
                     style.background_layers.push(fill);
                 }
             }
@@ -455,6 +510,11 @@ pub fn apply_property(
             });
         }
         Property::MixBlendMode(v) => style.blend_mode = blend_to_cat(*v),
+        Property::ListStyleType(t) => style.list_style_type = list_style_type_to_cat(t),
+        Property::ListStyle(ls) => {
+            style.list_style_type = list_style_type_to_cat(&ls.list_style_type)
+        }
+        Property::ListStylePosition(_) => {}
         Property::Filter(list, _) => style.css_filter = filter_list_to_css_filter(list, ctx),
         // `clip-path: inset(...)`（s4 均衡器的揭示裁切）。序列化回 CSS 文本
         // 再走 `ClipPath::parse_css`——只在脚本通道里存在的能力，样式表
@@ -797,15 +857,22 @@ pub fn apply_custom_property<V: VarSource + ?Sized>(
     match name.as_ref() {
         "object-fit" => {
             if let Some(text) = serialize_tokens(&cp.value) {
-                style.object_fit = match text.as_str() {
+                style.object_fit = match text.trim() {
                     "contain" => Some(crate::style::ObjectFit::Contain),
                     "cover" => Some(crate::style::ObjectFit::Cover),
                     "fill" => Some(crate::style::ObjectFit::Fill),
+                    "none" => Some(crate::style::ObjectFit::None),
+                    "scale-down" => Some(crate::style::ObjectFit::ScaleDown),
                     other => {
                         log::warn!("css: object-fit 值 {other} 无法识别，已跳过");
                         None
                     }
                 };
+            }
+        }
+        "object-position" => {
+            if let Some(text) = serialize_tokens(&cp.value) {
+                style.object_position = object_position_parts(&text).map(ObjectPosition);
             }
         }
         // `-webkit-text-stroke: <length> <color>`：webkit 专有属性，
@@ -814,6 +881,15 @@ pub fn apply_custom_property<V: VarSource + ?Sized>(
         // （texture 4 / frame-md 3 / spacex 1 / claude-paper 1）。
         "-webkit-text-stroke" | "text-stroke" => {
             apply_text_stroke(style, cp, vars, ctx);
+        }
+        "isolation" => {
+            if let Some(text) = crate::css::eval::serialize_tokens(&cp.value) {
+                match text.trim() {
+                    "isolate" => style.isolate = true,
+                    "auto" => style.isolate = false,
+                    other => log::warn!("css: isolation 值 {other} 无法识别，已跳过"),
+                }
+            }
         }
         "background-blend-mode" => {
             if let Some(text) = crate::css::eval::serialize_tokens(&cp.value) {
@@ -1518,6 +1594,61 @@ fn bg_position_parts(
     [x, y]
 }
 
+fn object_position_parts(text: &str) -> Option<[[f32; 2]; 2]> {
+    let part = |token: &str| -> Option<[f32; 2]> {
+        match token {
+            "left" | "top" => Some([0.0, 0.0]),
+            "center" => Some([0.5, 0.0]),
+            "right" | "bottom" => Some([1.0, 0.0]),
+            _ => {
+                if let Some(pct) = token.strip_suffix('%') {
+                    pct.trim().parse::<f32>().ok().map(|v| [v / 100.0, 0.0])
+                } else if let Some(px) = token.strip_suffix("px") {
+                    px.trim().parse::<f32>().ok().map(|v| [0.0, v])
+                } else {
+                    None
+                }
+            }
+        }
+    };
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    match tokens.as_slice() {
+        [one] => {
+            let [x, y] = part(one)?;
+            if matches!(*one, "top" | "bottom") {
+                Some([[0.5, 0.0], [x, y]])
+            } else {
+                Some([[x, y], [0.5, 0.0]])
+            }
+        }
+        [x_tok, y_tok] => {
+            let x = part(x_tok)?;
+            let y = part(y_tok)?;
+            Some([x, y])
+        }
+        _ => None,
+    }
+}
+
+fn list_style_type_to_cat(
+    t: &lightningcss::properties::list::ListStyleType<'static>,
+) -> Option<crate::style::ListStyleType> {
+    use lightningcss::properties::list::{CounterStyle, ListStyleType as Css, PredefinedCounterStyle};
+    Some(match t {
+        Css::None => crate::style::ListStyleType::None,
+        Css::String(_) => crate::style::ListStyleType::None,
+        Css::CounterStyle(CounterStyle::Predefined(p)) => match p {
+            PredefinedCounterStyle::Disc
+            | PredefinedCounterStyle::Circle
+            | PredefinedCounterStyle::Square
+            | PredefinedCounterStyle::DisclosureOpen
+            | PredefinedCounterStyle::DisclosureClosed => crate::style::ListStyleType::Disc,
+            _ => crate::style::ListStyleType::Decimal,
+        },
+        Css::CounterStyle(_) => crate::style::ListStyleType::Decimal,
+    })
+}
+
 /// `background-repeat` → `[repeat-x, repeat-y]`（space/round 近似为 repeat）。
 fn bg_repeat_axes(repeat: &lightningcss::properties::background::BackgroundRepeat) -> [bool; 2] {
     use lightningcss::properties::background::BackgroundRepeatKeyword as K;
@@ -1857,20 +1988,25 @@ fn apply_shorthand_box(fill: &mut crate::style::BackgroundFill, bg: &Background)
     if let BackgroundSize::Explicit { width, height } = &bg.size {
         let mut pct = [0.0f32; 2];
         let mut px = [0.0f32; 2];
-        let mut pct_ok = true;
+        let mut auto = false;
         for (i, v) in [width, height].into_iter().enumerate() {
             match v {
                 LengthPercentageOrAuto::LengthPercentage(lp) => {
                     let (f, p) = lp_split(lp);
                     pct[i] = f;
                     px[i] = p;
-                    pct_ok &= f > 0.0;
                 }
-                LengthPercentageOrAuto::Auto => pct_ok = false,
+                // auto = 用图像固有尺寸（渐变即整盒），退回铺满。
+                LengthPercentageOrAuto::Auto => auto = true,
             }
         }
+        if auto {
+            return;
+        }
+        // pct 与 px 两段独立保留（`center / 100% 2px` = 宽 100% 高 2px 的
+        // 混合形态），绘制侧 `extent * frac + px` 合成。
         *size = Some(px);
-        *size_pct = pct_ok.then_some(pct);
+        *size_pct = pct.iter().any(|f| *f != 0.0).then_some(pct);
     }
 
     let [x, y] = bg_position_parts(&bg.position);

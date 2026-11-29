@@ -321,6 +321,29 @@ impl StyleStore {
         add_f32!("strokeDashoffset", stroke_dashoffset);
         add_f32!("strokeWidth", stroke_width);
         add_f32!("borderWidth", border_width);
+        add_f32!("borderTopWidth", border_top_width);
+        add_f32!("borderRightWidth", border_right_width);
+        add_f32!("borderBottomWidth", border_bottom_width);
+        add_f32!("borderLeftWidth", border_left_width);
+        if let Some(css) = &style.css_layout {
+            props.insert(
+                "boxSizing".into(),
+                json!(if css.0.box_sizing == taffy::style::BoxSizing::BorderBox {
+                    "border-box"
+                } else {
+                    "content-box"
+                }),
+            );
+        }
+        if let Some(position) = style.position {
+            props.insert(
+                "position".into(),
+                json!(match position {
+                    crate::style::Position::Relative => "relative",
+                    crate::style::Position::Absolute => "absolute",
+                }),
+            );
+        }
         add_f32!("fontSize", text_px);
         if let Some(v) = &style.font_family {
             props.insert("fontFamily".into(), json!(v));
@@ -481,6 +504,22 @@ impl StyleStore {
                         .map(|f| json!(f))
                 }
                 "borderWidth" => mutations.border_width.map(|f| json!(f)),
+                "borderTopWidth" => mutations
+                    .border_top_width
+                    .or(mutations.border_width)
+                    .map(|f| json!(f)),
+                "borderRightWidth" => mutations
+                    .border_right_width
+                    .or(mutations.border_width)
+                    .map(|f| json!(f)),
+                "borderBottomWidth" => mutations
+                    .border_bottom_width
+                    .or(mutations.border_width)
+                    .map(|f| json!(f)),
+                "borderLeftWidth" => mutations
+                    .border_left_width
+                    .or(mutations.border_width)
+                    .map(|f| json!(f)),
                 "fontSize" => mutations.text_px.map(|f| json!(f)),
                 "fontFamily" => mutations.font_family.clone().map(serde_json::Value::String),
                 "letterSpacing" => mutations.letter_spacing.map(|f| json!(f)),
@@ -562,6 +601,10 @@ impl StyleStore {
                 "paddingTop" => mutations.padding_top.map(|f| json!(f)),
                 "paddingRight" => mutations.padding_right.map(|f| json!(f)),
                 "paddingBottom" => mutations.padding_bottom.map(|f| json!(f)),
+                "position" => mutations.position.map(|p| match p {
+                    crate::style::Position::Relative => json!("relative"),
+                    crate::style::Position::Absolute => json!("absolute"),
+                }),
                 // colors (serialize as "#RRGGBBAA" or "transparent")
                 "fill" => mutations.fill_none.then(|| json!("none")).or_else(|| {
                     mutations.fill_color.as_ref().map(|c| {
@@ -978,7 +1021,6 @@ impl StyleStore {
             "text" => {
                 if let Some(s) = value.as_str() {
                     entry.text_content = Some(s.to_string());
-                    self.text_writes += 1;
                 }
             }
             "morphSVG" | "d" => {
@@ -1005,6 +1047,7 @@ impl StyleStore {
                 }
             }
         }
+        self.text_writes = self.text_writes.wrapping_add(1);
     }
 }
 
@@ -1932,6 +1975,10 @@ impl MutationStore {
         self.style
             .text_writes
             .wrapping_add(self.children.version << 32)
+    }
+
+    pub fn bump_layout_probe(&mut self) {
+        self.style.text_writes = self.style.text_writes.wrapping_add(1);
     }
 
     /// 本帧到目前为止的样式突变（不消耗、不含 canvas 流）：布局探针按它

@@ -230,6 +230,8 @@ pub fn object_fit_from_name(name: &str) -> Option<ObjectFit> {
         "contain" => Some(ObjectFit::Contain),
         "cover" => Some(ObjectFit::Cover),
         "fill" => Some(ObjectFit::Fill),
+        "none" => Some(ObjectFit::None),
+        "scale-down" => Some(ObjectFit::ScaleDown),
         _ => None,
     }
 }

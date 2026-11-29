@@ -72,11 +72,17 @@ pub(crate) fn layer_tile_rect(fill: &crate::style::BackgroundFill, rect: Rect) -
     };
     let pos = position.as_ref()?;
     let (bw, bh) = (rect.width() as f32, rect.height() as f32);
+    // `extent * frac + px`（CSS 显式尺寸的百分比+像素混合轴，如
+    // `center / 100% 2px` 的宽 100% 高 2px）。
     let (w, h) = match (size_pct, size) {
-        (Some([sx, sy]), _) => (bw * sx, bh * sy),
+        (Some([sx, sy]), Some([px, py])) => (bw * sx + px, bh * sy + py),
+        (Some([sx, sy]), None) => (bw * sx, bh * sy),
         (None, Some([w, h])) => (*w, *h),
         _ => (bw, bh),
     };
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
     let off = position_px.unwrap_or([0.0, 0.0]);
     let x0 = rect.x0 + f64::from((bw - w) * pos[0] + off[0]);
     let y0 = rect.y0 + f64::from((bh - h) * pos[1] + off[1]);

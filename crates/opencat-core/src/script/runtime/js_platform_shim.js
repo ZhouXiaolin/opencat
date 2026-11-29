@@ -17,12 +17,17 @@
         globalThis.TextDecoder = function TextDecoder() {};
         globalThis.TextDecoder.prototype.decode = function (bytes) {
             if (!bytes) return '';
+            var view = bytes;
+            if (view instanceof ArrayBuffer) view = new Uint8Array(view);
+            else if (ArrayBuffer.isView(view) && !(view instanceof Uint8Array)) {
+                view = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+            }
             var out = '';
-            for (var i = 0; i < bytes.length;) {
-                var b = bytes[i++];
+            for (var i = 0; i < view.length;) {
+                var b = view[i++];
                 if (b < 0x80) out += String.fromCharCode(b);
-                else if (b < 0xe0) out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i++] & 0x3f));
-                else out += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
+                else if (b < 0xe0) out += String.fromCharCode(((b & 0x1f) << 6) | (view[i++] & 0x3f));
+                else out += String.fromCharCode(((b & 0x0f) << 12) | ((view[i++] & 0x3f) << 6) | (view[i++] & 0x3f));
             }
             return out;
         };
@@ -184,6 +189,67 @@
     }
     if (typeof globalThis.navigator.userAgent !== 'string') {
         globalThis.navigator.userAgent = 'opencat';
+    }
+    if (typeof globalThis.structuredClone !== 'function') {
+        globalThis.structuredClone = function (value, options) {
+            var seen = new Map();
+            var taCtors = [
+                [Int8Array, 'getInt8'], [Uint8Array, 'getUint8'], [Uint8ClampedArray, 'getUint8'],
+                [Int16Array, 'getInt16'], [Uint16Array, 'getUint16'],
+                [Int32Array, 'getInt32'], [Uint32Array, 'getUint32'],
+                [Float32Array, 'getFloat32'], [Float64Array, 'getFloat64'],
+                [BigInt64Array, 'getBigInt64'], [BigUint64Array, 'getBigUint64'],
+            ];
+            function clone(v) {
+                if (v === null || typeof v !== 'object') {
+                    if (typeof v === 'function' || typeof v === 'symbol') {
+                        throw new globalThis.DOMException
+                            ? new globalThis.DOMException('value could not be cloned', 'DataCloneError')
+                            : new Error('structuredClone: value could not be cloned');
+                    }
+                    return v;
+                }
+                if (seen.has(v)) return seen.get(v);
+                if (v instanceof Date) { var d = new Date(v.getTime()); seen.set(v, d); return d; }
+                if (v instanceof RegExp) { var r = new RegExp(v.source, v.flags); r.lastIndex = v.lastIndex; seen.set(v, r); return r; }
+                if (v instanceof ArrayBuffer) { var ab = v.slice(0); seen.set(v, ab); return ab; }
+                for (var ti = 0; ti < taCtors.length; ti++) {
+                    if (v instanceof taCtors[ti][0]) {
+                        var cp = new taCtors[ti][0](v.length);
+                        cp.set(v);
+                        seen.set(v, cp);
+                        return cp;
+                    }
+                }
+                if (typeof Map !== 'undefined' && v instanceof Map) {
+                    var m = new Map();
+                    seen.set(v, m);
+                    v.forEach(function (mv, k) { m.set(clone(k), clone(mv)); });
+                    return m;
+                }
+                if (typeof Set !== 'undefined' && v instanceof Set) {
+                    var st = new Set();
+                    seen.set(v, st);
+                    v.forEach(function (sv) { st.add(clone(sv)); });
+                    return st;
+                }
+                if (Array.isArray(v)) {
+                    var arr = new Array(v.length);
+                    seen.set(v, arr);
+                    for (var i = 0; i < v.length; i++) {
+                        if (i in v) arr[i] = clone(v[i]);
+                    }
+                    return arr;
+                }
+                var o = {};
+                seen.set(v, o);
+                for (var k2 in v) {
+                    if (Object.prototype.hasOwnProperty.call(v, k2)) o[k2] = clone(v[k2]);
+                }
+                return o;
+            }
+            return clone(value);
+        };
     }
     // 浏览器 `URL` 是构造函数；页面脚本（module 通道）用它做「相对
     // import.meta.url 定位资产」的路径合并。最小语义：相对 base 目录 join +

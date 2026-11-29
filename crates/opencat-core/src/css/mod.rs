@@ -18,11 +18,11 @@ mod stylesheet;
 mod to_node_style;
 mod to_taffy;
 
-pub use cascade::{SelectorContext, SelectorNode, match_rules_ctx};
+pub use cascade::{HasNode, HasOwnedNode, SelectorContext, SelectorNode, match_rules_ctx};
 pub use eval::VarSource;
 pub use eval_units::to_px as css_text_to_px;
 pub use property_semantics::{origin_px_to_fractions, parse_css_transform};
-pub use stylesheet::CssStylesheet;
+pub use stylesheet::{CssStylesheet, sheet_has_has_rules};
 pub use to_node_style::{background_from_css, box_shadow_from_css};
 
 use std::collections::{HashMap, HashSet};
@@ -411,6 +411,9 @@ impl CssEngine {
 /// 版式零漂移优先——不引入浏览器默认 margin（与既有 p 约定一致），
 /// 间距一律由作者 class/inline 提供。层叠时整表压进 layer 0，
 /// 作者规则（unlayered 或任何 @layer）都压过它。
+/// `input[type=range]`：Chrome 桌面默认的内联块控件盒（129×16）与定位
+/// 上下文——拇指是 dom 构建期合成的绝对定位子盒（parse::dom），轨线
+/// 兜底近似 Chrome 默认外观（作者 background 压过）。
 const UA_CSS: &str = concat!(
     "h1 { font-size: 32px; font-weight: 700; }\n",
     "h2 { font-size: 24px; font-weight: 700; }\n",
@@ -421,6 +424,13 @@ const UA_CSS: &str = concat!(
     "b, strong { font-weight: 700; }\n",
     "i, em { font-style: italic; }\n",
     "u, ins { text-decoration: underline; }\n",
+    "li { display: list-item; }\n",
+    "ul { list-style-type: disc; }\n",
+    "ol { list-style-type: decimal; }\n",
+    "[hidden] { display: none; }\n",
+    "input[type=range] { display: inline-block; width: 129px; height: 16px; ",
+    "position: relative; background: linear-gradient(to right, #b9b9b9, #b9b9b9) ",
+    "center / 100% 4px no-repeat; }\n",
 );
 
 fn ua_sheet() -> &'static CssStylesheet {
@@ -466,7 +476,11 @@ impl CssEngine {
         ctx: &cascade::SelectorContext<'_>,
         inline_style: Option<&str>,
     ) -> (NodeStyle, CssVars) {
-        let matched = cascade::match_rules_ctx(&self.sheet, class_name, element_id, tag, ctx);
+        let matched = if tag.is_empty() {
+            Vec::new()
+        } else {
+            cascade::match_rules_ctx(&self.sheet, class_name, element_id, tag, ctx)
+        };
         // UA 兜底层压进 layer 0：作者规则（unlayered = usize::MAX 或任何
         // 显式 @layer）在层叠键上天然压过它，同 specificity 时 `text-4xl`
         // 这类作者字号照常覆盖 h2 的 UA 字号。去重是「后者胜」且不重排，
@@ -477,6 +491,9 @@ impl CssEngine {
         }
         ua.extend(matched);
         let matched = cascade::sort_and_dedup(ua);
+        let mut marker_decls = cascade::match_marker_rules(self.sheet.as_ref(), class_name, element_id, tag, ctx);
+        marker_decls.extend(cascade::match_marker_rules(ua_sheet(), class_name, element_id, tag, ctx));
+        let marker_decls = cascade::sort_and_dedup(marker_decls);
         let mut style = NodeStyle {
             id: element_id.to_string(),
             ..NodeStyle::default()
@@ -509,6 +526,11 @@ impl CssEngine {
             },
             ctx.parent_font_px,
         );
+        for decl in &marker_decls {
+            if let Property::Color(color) = &decl.property {
+                style.marker_color = to_node_style::color_token(color);
+            }
+        }
         to_node_style::apply_background_size_to_layers(&mut style);
         style.css_layout = Some(crate::style::CssLayout::sourced(taffy_style));
         // 变量继承链只在树形层叠里成立：根节点带根变量表，其余节点只带

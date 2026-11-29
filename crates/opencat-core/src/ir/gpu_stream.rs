@@ -692,8 +692,7 @@ pub mod wgpu_opcode {
     // ── render pass 热路径（每帧逐 drawcall）────────────────────────
     /// {pass: u32, pipeline: u32}
     pub const PASS_SET_PIPELINE: u8 = 24;
-    /// {pass: u32, index: u32, bind_group: u32} — dynamicOffsets 不支持
-    /// （g-device-api setBindings 不传；录制面遇到即 throw，fail-loud）
+    /// {pass: u32, index: u32, bind_group: u32}
     pub const PASS_SET_BIND_GROUP: u8 = 25;
     /// {pass: u32, slot: u32, buffer: u32, offset: u64}
     pub const PASS_SET_VERTEX_BUFFER: u8 = 26;
@@ -727,8 +726,13 @@ pub mod wgpu_opcode {
     pub const PASS_DISPATCH_WORKGROUPS: u8 = 38;
     /// {pass: u32, buffer: u32, offset: u64}
     pub const PASS_DISPATCH_WORKGROUPS_INDIRECT: u8 = 39;
+    /// {pass: u32, index: u32, bind_group: u32, count: u32, offsets: u32 ×
+    /// count} — 变长。setBindGroup 的 dynamicOffsets 通道（GAP29）：布局
+    /// `hasDynamicOffset` 槽的步进偏移在绑定期生效（WebGPU 规范语义）。
+    /// 空 offsets 走 [`PASS_SET_BIND_GROUP`]，旧流无此 opcode，天然兼容。
+    pub const PASS_SET_BIND_GROUP_DYNAMIC: u8 = 40;
 
-    pub const MAX_OPCODE: u8 = PASS_DISPATCH_WORKGROUPS_INDIRECT;
+    pub const MAX_OPCODE: u8 = PASS_SET_BIND_GROUP_DYNAMIC;
 
     /// (名字, opcode) 全表 —— 与 gl_opcode::NAMES 同构：生成面消费
     /// （TS WGPU 常量对象、realm wgpu-opcodes.generated.js 均由它迭代产出）。
@@ -773,6 +777,7 @@ pub mod wgpu_opcode {
         ("ENC_BEGIN_COMPUTE_PASS", ENC_BEGIN_COMPUTE_PASS),
         ("PASS_DISPATCH_WORKGROUPS", PASS_DISPATCH_WORKGROUPS),
         ("PASS_DISPATCH_WORKGROUPS_INDIRECT", PASS_DISPATCH_WORKGROUPS_INDIRECT),
+        ("PASS_SET_BIND_GROUP_DYNAMIC", PASS_SET_BIND_GROUP_DYNAMIC),
     ];
 
     /// 定长 payload 长度表；`None` = 变长（QUEUE_SUBMIT）。
@@ -797,7 +802,9 @@ pub mod wgpu_opcode {
         table[RESOURCE_DESTROY as usize] = Some(4);
         // 画布
         table[CANVAS_CONFIGURE as usize] = Some(9);
-        table[CANVAS_GET_CURRENT_TEXTURE as usize] = Some(4);
+        // {handle: u32, width: u32, height: u32} —— 尺寸随行（canvas.width
+        // 此刻值），执行端按它取面重建输出纹理。
+        table[CANVAS_GET_CURRENT_TEXTURE as usize] = Some(12);
         // queue
         table[QUEUE_WRITE_BUFFER as usize] = Some(16);
         table[QUEUE_WRITE_TEXTURE as usize] = Some(16); // dest+data+size+layout ranges
@@ -832,9 +839,14 @@ pub mod wgpu_opcode {
     }
 }
 
-/// WebGPU 变长命令：QUEUE_SUBMIT（count 首部，之后每元素 u32 encoder 句柄）。
+/// WebGPU 变长命令：QUEUE_SUBMIT（count 首部，之后每元素 u32 encoder 句柄）
+/// 与 PASS_SET_BIND_GROUP_DYNAMIC（pass/index/bg/count 定长 16 + u32 偏移
+/// × count）。
 pub fn wgpu_variable_payload_submit(opcode: u8) -> bool {
-    matches!(opcode, wgpu_opcode::QUEUE_SUBMIT)
+    matches!(
+        opcode,
+        wgpu_opcode::QUEUE_SUBMIT | wgpu_opcode::PASS_SET_BIND_GROUP_DYNAMIC
+    )
 }
 
 /// 变长命令首部（loc/count 等）之后的每元素字节数。

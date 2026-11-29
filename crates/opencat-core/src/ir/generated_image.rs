@@ -119,6 +119,11 @@ pub struct GeneratedImageTable {
     clock: u64,
     /// Entries untouched for more than this many `advance_frame` calls drop.
     max_age_frames: u32,
+    /// Ids referenced by the frame media plan last built; refreshed to the
+    /// current clock on every [`Self::advance_frame`] before retirement, so a
+    /// DrawOp replayed from the display cache across frames never outlives its
+    /// table entry.
+    plan_refs: std::collections::HashSet<GeneratedImageId>,
 }
 
 impl GeneratedImageTable {
@@ -135,6 +140,7 @@ impl GeneratedImageTable {
             last_seen: HashMap::new(),
             clock: 0,
             max_age_frames: max_age_frames.min(u32::MAX as usize) as u32,
+            plan_refs: Default::default(),
         }
     }
 
@@ -164,6 +170,11 @@ impl GeneratedImageTable {
     /// expire an entry the current frame still needs.
     pub fn advance_frame(&mut self, frame_index: u64) {
         self.clock = frame_index;
+        for id in &self.plan_refs {
+            if self.entries.contains_key(id) {
+                self.last_seen.insert(*id, self.clock);
+            }
+        }
         let max_age = self.max_age_frames as u64;
         let dead: Vec<GeneratedImageId> = self
             .last_seen
@@ -188,12 +199,21 @@ impl GeneratedImageTable {
         }
     }
 
+    /// Record the id set the current frame's media plan references. The next
+    /// [`Self::advance_frame`] refreshes these to the new clock before
+    /// retiring, so an op replayed from the incremental display cache across
+    /// frames always finds its entry (the DrawOp-emit side never re-inserts).
+    pub fn note_plan_refs(&mut self, ids: impl IntoIterator<Item = GeneratedImageId>) {
+        self.plan_refs = ids.into_iter().collect();
+    }
+
     /// Drop every entry and reset all ages. Hosts call this when switching
     /// compositions so a closed composition's bitmaps are returned at once.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.last_seen.clear();
         self.clock = 0;
+        self.plan_refs.clear();
     }
 
     /// Register a generated image under `id` (CPU pixels).

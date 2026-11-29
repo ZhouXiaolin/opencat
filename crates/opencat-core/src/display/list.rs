@@ -219,6 +219,7 @@ pub struct BitmapDisplayItem {
     pub video_timing: Option<VideoFrameTiming>,
     pub paint_epoch: u64,
     pub object_fit: ObjectFit,
+    pub object_position: Option<crate::style::ObjectPosition>,
     pub paint: BitmapPaintStyle,
 }
 

@@ -442,6 +442,32 @@ pub enum ObjectFit {
     Contain,
     Cover,
     Fill,
+    None,
+    ScaleDown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObjectPosition(pub [[f32; 2]; 2]);
+
+impl std::hash::Hash for ObjectPosition {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for axis in &self.0 {
+            for v in axis {
+                v.to_bits().hash(state);
+            }
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum ListStyleType {
+    #[default]
+    Disc,
+    Decimal,
+    None,
 }
 
 /// CSS `visibility`（继承属性）。`Inherit` 是脚本显式写回的 `inherit`
@@ -2098,10 +2124,9 @@ impl std::fmt::Debug for CssLayout {
 
 impl Default for CssLayout {
     fn default() -> Self {
-        // taffy 默认在 flexbox feature 下 display 是 Flex；CSS 语义要求
-        // block 初始值，与 css::to_taffy::initial_style 保持一致。
         Self::sourced(taffy::Style {
             display: taffy::prelude::Display::Block,
+            box_sizing: taffy::style::BoxSizing::ContentBox,
             ..taffy::Style::default()
         })
     }
@@ -2187,6 +2212,7 @@ pub struct NodeStyle {
     /// CSS `background-blend-mode` — blend used between the element's own
     /// background layers. `None` means `normal` (`SrcOver`).
     pub background_blend_mode: Option<BlendMode>,
+    pub isolate: bool,
     pub bg_color: Option<ColorToken>,
     pub bg_gradient_from: Option<ColorToken>,
     pub bg_gradient_via: Option<ColorToken>,
@@ -2237,6 +2263,10 @@ pub struct NodeStyle {
     /// CSS `mask-image`：本元素及其子树合成后按它裁剪 alpha。
     pub mask_image: Option<MaskImage>,
     pub object_fit: Option<ObjectFit>,
+    pub object_position: Option<ObjectPosition>,
+    pub display_list_item: bool,
+    pub list_style_type: Option<ListStyleType>,
+    pub marker_color: Option<ColorToken>,
     pub overflow_hidden: bool,
     /// `overflow-y: visible` 配裁剪的 `overflow-x`：只裁横向。
     pub overflow_y_visible: bool,

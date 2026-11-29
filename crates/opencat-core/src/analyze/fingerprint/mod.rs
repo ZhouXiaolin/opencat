@@ -86,6 +86,7 @@ pub fn display_recorded_subtree_fingerprint(
         .paint_input_subtree
         .hash(&mut hasher);
     node.mask_image.hash(&mut hasher);
+    node.blend_mode.hash(&mut hasher);
     DisplayRecordedFingerprint::from_display_node(node).hash(&mut hasher);
     node.draw_slot.is_some().hash(&mut hasher);
     if let Some(slot) = &node.draw_slot {
@@ -184,6 +185,8 @@ fn hash_display_node_composite<H: Hasher>(node: &DisplayNode, hasher: &mut H) {
     FpF32(node.transform.origin.x_px).hash(hasher);
     FpF32(node.transform.origin.y_px).hash(hasher);
     FpF32(node.opacity).hash(hasher);
+    node.blend_mode.hash(hasher);
+    node.isolate.hash(hasher);
     node.css_filter_image.hash(hasher);
     node.backdrop_blur_sigma.map(FpF32).hash(hasher);
     node.backdrop_filter_image.hash(hasher);

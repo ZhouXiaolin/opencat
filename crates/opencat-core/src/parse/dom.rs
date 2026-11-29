@@ -76,6 +76,8 @@ pub enum DomElement {
         #[serde(rename = "uaTag", default)]
         ua_tag: Option<String>,
         duration: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attrs: Vec<(String, String)>,
     },
     #[serde(rename = "span")]
     Span {
@@ -88,6 +90,8 @@ pub enum DomElement {
         #[serde(rename = "uaTag", default)]
         ua_tag: Option<String>,
         duration: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attrs: Vec<(String, String)>,
     },
     #[serde(rename = "canvas")]
     Canvas {
@@ -102,6 +106,8 @@ pub enum DomElement {
         width: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<f32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attrs: Vec<(String, String)>,
         #[serde(default)]
         children: Vec<DomElement>,
     },
@@ -121,6 +127,8 @@ pub enum DomElement {
         width: Option<f32>,
         height: Option<f32>,
         duration: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attrs: Vec<(String, String)>,
     },
     #[serde(rename = "video")]
     Video {
@@ -143,6 +151,8 @@ pub enum DomElement {
         hide_after_end: Option<bool>,
         #[serde(rename = "loop")]
         looping: Option<bool>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attrs: Vec<(String, String)>,
         #[serde(default)]
         children: Vec<DomElement>,
     },
@@ -155,6 +165,8 @@ pub enum DomElement {
         path: Option<String>,
         url: Option<String>,
         duration: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attrs: Vec<(String, String)>,
     },
     #[serde(rename = "path")]
     Path {
@@ -166,6 +178,8 @@ pub enum DomElement {
         #[serde(rename = "viewBox")]
         view_box: Option<String>,
         duration: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attrs: Vec<(String, String)>,
     },
     #[serde(rename = "svg")]
     Svg {
@@ -182,6 +196,8 @@ pub enum DomElement {
         #[serde(rename = "preserveAspectRatio")]
         preserve_aspect_ratio: Option<String>,
         duration: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attrs: Vec<(String, String)>,
     },
     /// 特例一：timeline。直接子元素是场景（各带 `duration`），其间可穿插
     /// [`DomElement::Transition`]。
@@ -192,6 +208,8 @@ pub enum DomElement {
         class: Option<String>,
         style: Option<String>,
         duration: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attrs: Vec<(String, String)>,
         #[serde(default)]
         children: Vec<DomElement>,
     },
@@ -227,6 +245,8 @@ pub enum DomElement {
         /// 元素增益，混音期乘到采样上。
         #[serde(default, rename = "data-volume")]
         volume: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attrs: Vec<(String, String)>,
     },
 }
 
@@ -363,11 +383,20 @@ impl DomElement {
         }
     }
 
-    /// 原文属性表（HTML 前端产；其余变体为空）。属性选择器的匹配输入。
     pub fn html_attrs(&self) -> &[(String, String)] {
         match self {
-            DomElement::Div { attrs, .. } => attrs,
-            _ => &[],
+            DomElement::Div { attrs, .. }
+            | DomElement::P { attrs, .. }
+            | DomElement::Span { attrs, .. }
+            | DomElement::Canvas { attrs, .. }
+            | DomElement::Image { attrs, .. }
+            | DomElement::Video { attrs, .. }
+            | DomElement::Lottie { attrs, .. }
+            | DomElement::Path { attrs, .. }
+            | DomElement::Svg { attrs, .. }
+            | DomElement::Timeline { attrs, .. }
+            | DomElement::Audio { attrs, .. } => attrs,
+            DomElement::Transition { .. } => &[],
         }
     }
 
@@ -413,6 +442,7 @@ fn css_tag_static(tag: &str) -> &'static str {
         "td",
         "th",
         "button",
+        "input",
         "form",
         "label",
         "a",
@@ -437,7 +467,7 @@ fn css_tag_static(tag: &str) -> &'static str {
 /// HTML UA 表里默认 `display: inline`（或替换元素 inline-block）的标签。
 const INLINE_TAGS: &[&str] = &[
     "span", "a", "b", "strong", "i", "em", "u", "s", "small", "mark", "code", "label", "sub",
-    "sup", "abbr", "cite", "q", "time", "kbd", "var", "samp", "button",
+    "sup", "abbr", "cite", "q", "time", "kbd", "var", "samp", "button", "input",
 ];
 
 /// 行内格式化的子项分级（按级联后的 `display`；未声明时取 HTML 标签默认）。
@@ -451,24 +481,384 @@ enum FlowLevel {
     OutOfFlow,
 }
 
-fn flow_level(el: &DomElement, ctx: &DomContext<'_>) -> FlowLevel {
-    if anonymous_text_run(el) {
+// ── 伪元素通道（GAP30/31）────────────────────────────────────────────
+// parse 期合成（parse::html::apply_pseudo_rules）只覆盖静态树，且
+// `content:"文本"` 的文本不渲染。这里在 dom 构建期补齐两层：已有伪子盒
+// 富化（文本 + inline 缺省 display），运行时树上命中规则的宿主现场合成
+// `::before`/`::after`/range 拇指。所有伪子盒带 `data-oc-pseudo` 标记，
+// 构建输入每次重新解码，重入天然幂等。
+
+/// 伪子盒的 `data-oc-pseudo` 标记值（`::before` 等）。
+fn pseudo_node_kind(el: &DomElement) -> Option<&str> {
+    match el {
+        DomElement::Div { attrs, .. } => attrs
+            .iter()
+            .find(|(k, _)| k == "data-oc-pseudo")
+            .map(|(_, v)| v.as_str()),
+        _ => None,
+    }
+}
+
+/// parse 期合成的伪子盒补齐：`content:"文本"` 的文本补 P 文本子节点
+/// （解析期只按生成空盒处理）；未声明 display 的补 Chrome 的 inline
+/// 缺省。作者声明过 display 的原样保留。
+fn enrich_pseudo_node(el: &mut DomElement) {
+    let DomElement::Div {
+        id,
+        style,
+        children,
+        ..
+    } = el
+    else {
+        return;
+    };
+    let Some(decls) = style.as_deref() else {
+        return;
+    };
+    let (generates, text) = pseudo_content(decls);
+    if !generates {
+        return;
+    }
+    if !has_display_decl(decls) {
+        *style = Some(format!("{decls};display:inline"));
+    }
+    if !text.is_empty() && children.is_empty() {
+        children.push(DomElement::P {
+            id: format!("{id}:t"),
+            class: None,
+            style: None,
+            text,
+            ua_tag: None,
+            duration: None,
+            attrs: Vec::new(),
+        });
+    }
+}
+
+/// build 期伪元素合成：命中 `::before`/`::after` 规则且 content 生成盒的
+/// 宿主，把伪盒当首/末内联子节点（Chrome 语义：伪元素是子盒，位于首/末
+/// 子位置，参与换行与对齐）。同宿主同伪类型的多条规则按文档序合并声明
+/// （inline 通道后者胜 = 级联源序；`content:none` 的 reset 规则天然把
+/// 前面的 content 取消）。子树里已带同伪类型标记（parse 期合成、随 JS
+/// 序列化回传）的宿主跳过——不与 parse 期路径重复合成。
+fn synthesize_pseudo_children(
+    host_id: &str,
+    tag: &str,
+    class: Option<&str>,
+    children: &mut Vec<DomElement>,
+    ctx: &DomContext<'_>,
+) {
+    for kind in ["::before", "::after"] {
+        if children.iter().any(|c| pseudo_node_kind(c) == Some(kind)) {
+            continue;
+        }
+        let mut decls: Vec<&str> = Vec::new();
+        for rule in ctx.pseudo_rules {
+            if rule.pseudo != kind {
+                continue;
+            }
+            if crate::parse::html::pseudo_host_matches(
+                &rule.host,
+                host_id,
+                class,
+                tag,
+                &ctx.ancestors,
+            ) {
+                decls.push(&rule.decls);
+            }
+        }
+        if decls.is_empty() {
+            continue;
+        }
+        let merged = decls.join(";");
+        let (generates, text) = pseudo_content(&merged);
+        if !generates {
+            continue;
+        }
+        let style = if has_display_decl(&merged) {
+            merged
+        } else {
+            format!("{merged};display:inline")
+        };
+        let mut box_children = Vec::new();
+        if !text.is_empty() {
+            box_children.push(DomElement::P {
+                id: format!("{host_id}{kind}:t"),
+                class: None,
+                style: None,
+                text,
+                ua_tag: None,
+                duration: None,
+                attrs: Vec::new(),
+            });
+        }
+        let node = DomElement::Div {
+            id: format!("{host_id}{kind}"),
+            class: None,
+            style: Some(style),
+            duration: None,
+            data_start: None,
+            data_duration: None,
+            ua_tag: None,
+            attrs: vec![("data-oc-pseudo".to_string(), kind.to_string())],
+            children: box_children,
+        };
+        if kind == "::before" {
+            children.insert(0, node);
+        } else {
+            children.push(node);
+        }
+    }
+}
+
+/// `input[type=range]` 的滑块拇指合成（GAP31）：渲染侧无原生控件绘制，
+/// 拇指按 Chrome 语义做成绝对定位子盒——作者 `::-webkit-slider-thumb`
+/// 声明优先（宽/高/背景/圆角，UA 兜底 16px 圆），水平位置由
+/// value/min/max 决定（页面运行期写 `value` 的反射路径已回传 attrs），
+/// 垂直居中（对应 Chrome 拇指对轨居中的合成结果）。定位声明排最后，
+/// 引擎级居中压过作者 margin（作者 margin 是相对轨盒的语义）。
+fn synthesize_range_thumb(
+    host_id: &str,
+    tag: &str,
+    class: Option<&str>,
+    attrs: &[(String, String)],
+    children: &mut Vec<DomElement>,
+    ctx: &DomContext<'_>,
+) {
+    if tag != "input" {
+        return;
+    }
+    let attr = |name: &str| {
+        attrs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    if attr("type").map(|t| t.eq_ignore_ascii_case("range")) != Some(true) {
+        return;
+    }
+    if children
+        .iter()
+        .any(|c| pseudo_node_kind(c) == Some("::-webkit-slider-thumb"))
+    {
+        return;
+    }
+    let mut author: Vec<&str> = Vec::new();
+    for rule in ctx.pseudo_rules {
+        if rule.pseudo != "::-webkit-slider-thumb" {
+            continue;
+        }
+        if crate::parse::html::pseudo_host_matches(
+            &rule.host,
+            host_id,
+            class,
+            tag,
+            &ctx.ancestors,
+        ) {
+            author.push(&rule.decls);
+        }
+    }
+    let author_merged = author.join(";");
+    let width = px_decl(&author_merged, "width").unwrap_or(16.0);
+    let height = px_decl(&author_merged, "height").unwrap_or(16.0);
+    let min = num_attr(attrs, "min").unwrap_or(0.0);
+    let max = num_attr(attrs, "max").filter(|m| *m > min).unwrap_or(100.0);
+    let value = num_attr(attrs, "value").unwrap_or(min);
+    let progress = ((value - min) / (max - min)).clamp(0.0, 1.0);
+    let style = format!(
+        "width:16px;height:16px;border-radius:50%;background:#dcdcdc;{author_merged}\
+         position:absolute;left:{:.4}%;top:50%;margin-left:-{:.3}px;margin-top:-{:.3}px",
+        progress * 100.0,
+        width / 2.0,
+        height / 2.0,
+    );
+    children.push(DomElement::Div {
+        id: format!("{host_id}::-webkit-slider-thumb"),
+        class: None,
+        style: Some(style),
+        duration: None,
+        data_start: None,
+        data_duration: None,
+        ua_tag: None,
+        attrs: vec![(
+            "data-oc-pseudo".to_string(),
+            "::-webkit-slider-thumb".to_string(),
+        )],
+        children: Vec::new(),
+    });
+}
+
+/// 伪元素 `content` 声明的解析：(生成盒, 文本)。
+/// - `none`/`normal`/缺省 → (false, "")
+/// - `attr(..)`/`url(..)`/`counter(..)` → (true, "")（生成空盒，文本通道
+///   语料外形态不做）
+/// - 字符串字面量（可多个拼接，含 CSS 转义）→ (true, 解码文本)
+/// 取**最后一条** content 声明（inline 通道后者胜 = 级联源序语义）。
+fn pseudo_content(decls: &str) -> (bool, String) {
+    let lower = decls.to_ascii_lowercase();
+    let needle = "content:";
+    let mut last: Option<(usize, usize)> = None;
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find(needle) {
+        let at = from + pos + needle.len();
+        let rest = &lower[at..];
+        let end = rest.find([';', '}']).unwrap_or(rest.len());
+        last = Some((at, at + end));
+        from = at + end;
+    }
+    match last {
+        Some((s, e)) => decode_content_value(&decls[s..e]),
+        None => (false, String::new()),
+    }
+}
+
+/// content 值的解码：字符串字面量拼接（CSS 转义）、函数值识别、
+/// none/normal 关字。
+fn decode_content_value(value: &str) -> (bool, String) {
+    let cs: Vec<char> = value.trim().chars().collect();
+    if cs.is_empty() {
+        return (false, String::new());
+    }
+    let mut i = 0usize;
+    let mut text = String::new();
+    let mut has_string = false;
+    let mut has_fn = false;
+    let mut ident = String::new();
+    while i < cs.len() {
+        let c = cs[i];
+        i += 1;
+        match c {
+            ' ' | '\t' | '\n' | '\r' => {}
+            '"' | '\'' => match read_css_string(&cs, &mut i, c) {
+                Some(lit) => {
+                    has_string = true;
+                    text.push_str(&lit);
+                }
+                // 未闭合字面量按错误恢复处理：不生成盒。
+                None => return (false, String::new()),
+            },
+            '(' if !ident.is_empty() => {
+                has_fn = true;
+                ident.clear();
+                let mut depth = 1usize;
+                while i < cs.len() {
+                    match cs[i] {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            c if c.is_ascii_alphanumeric() || c == '-' || c == '_' => ident.push(c),
+            _ => ident.clear(),
+        }
+    }
+    if has_string {
+        return (true, text);
+    }
+    // none/normal/未知关键字与裸值都不生成盒（错误恢复语义）。
+    let _ = ident;
+    (false, String::new())
+}
+
+/// 带引号 CSS 字符串字面量读取（`cs[*i]` 从开引号后起）：`\` + 1..6 位
+/// hex（吃掉其后至多一个空白）→ 码点；`\` + 其他字符 → 字面（`\n` 行续
+/// 被吃掉）。返回 None = 遇尾未闭合。
+fn read_css_string(cs: &[char], i: &mut usize, quote: char) -> Option<String> {
+    let mut lit = String::new();
+    while *i < cs.len() {
+        let c = cs[*i];
+        *i += 1;
+        if c == quote {
+            return Some(lit);
+        }
+        if c == '\\' {
+            let mut hex = String::new();
+            while *i < cs.len() && hex.len() < 6 && cs[*i].is_ascii_hexdigit() {
+                hex.push(cs[*i]);
+                *i += 1;
+            }
+            if !hex.is_empty() {
+                if *i < cs.len() && cs[*i].is_whitespace() {
+                    *i += 1;
+                }
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(ch) => lit.push(ch),
+                    None => lit.push('\u{fffd}'),
+                }
+            } else if *i < cs.len() {
+                let ch = cs[*i];
+                *i += 1;
+                if ch != '\n' {
+                    lit.push(ch);
+                }
+            }
+            continue;
+        }
+        lit.push(c);
+    }
+    None
+}
+
+/// 声明串是否出现 `display:`（伪盒的 inline 缺省只补未声明者）。
+fn has_display_decl(decls: &str) -> bool {
+    decls.to_ascii_lowercase().contains("display:")
+}
+
+/// 声明串里 `name:` 的最后一个 px 值（作者拇指尺寸输入）；缺/非 px →
+/// None（UA 16px 兜底）。
+fn px_decl(decls: &str, name: &str) -> Option<f64> {
+    let lower = decls.to_ascii_lowercase();
+    let needle = format!("{name}:");
+    let mut last: Option<f64> = None;
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find(&needle) {
+        let at = from + pos + needle.len();
+        let rest = &lower[at..];
+        let end = rest.find([';', '}']).unwrap_or(rest.len());
+        if let Some(num) = rest[..end]
+            .trim()
+            .strip_suffix("px")
+            .and_then(|n| n.trim().parse::<f64>().ok())
+        {
+            last = Some(num);
+        }
+        from = at + end;
+    }
+    last
+}
+
+fn num_attr(attrs: &[(String, String)], name: &str) -> Option<f64> {
+    attrs
+        .iter()
+        .find(|(k, _)| k == name)
+        .and_then(|(_, v)| v.trim().parse::<f64>().ok())
+}
+
+fn flow_level(el: &DomElement, ctx: &DomContext<'_>) -> FlowLevel {    if anonymous_text_run(el) {
         return FlowLevel::Inline;
     }
-    let none: &[(String, String)] = &[];
     let (id, tag, class, inline_style, attrs) = match el {
         DomElement::Span {
             id,
             class,
             style,
             ua_tag,
+            attrs,
             ..
         } => (
             id.as_str(),
             ua_tag.as_deref().unwrap_or("span"),
             class,
             style,
-            none,
+            attrs.as_slice(),
         ),
         DomElement::Div {
             id,
@@ -489,26 +879,43 @@ fn flow_level(el: &DomElement, ctx: &DomContext<'_>) -> FlowLevel {
             class,
             style,
             ua_tag,
+            attrs,
             ..
         } => (
             id.as_str(),
             ua_tag.as_deref().unwrap_or("p"),
             class,
             style,
-            none,
+            attrs.as_slice(),
         ),
         DomElement::Image {
-            id, class, style, ..
-        } => (id.as_str(), "image", class, style, none),
+            id,
+            class,
+            style,
+            attrs,
+            ..
+        } => (id.as_str(), "image", class, style, attrs.as_slice()),
         DomElement::Svg {
-            id, class, style, ..
-        } => (id.as_str(), "svg", class, style, none),
+            id,
+            class,
+            style,
+            attrs,
+            ..
+        } => (id.as_str(), "svg", class, style, attrs.as_slice()),
         DomElement::Canvas {
-            id, class, style, ..
-        } => (id.as_str(), "canvas", class, style, none),
+            id,
+            class,
+            style,
+            attrs,
+            ..
+        } => (id.as_str(), "canvas", class, style, attrs.as_slice()),
         DomElement::Video {
-            id, class, style, ..
-        } => (id.as_str(), "video", class, style, none),
+            id,
+            class,
+            style,
+            attrs,
+            ..
+        } => (id.as_str(), "video", class, style, attrs.as_slice()),
         _ => return FlowLevel::Block,
     };
     let style = resolve_style_for(
@@ -517,6 +924,7 @@ fn flow_level(el: &DomElement, ctx: &DomContext<'_>) -> FlowLevel {
         class.as_deref(),
         inline_style.as_deref(),
         attrs,
+        ctx.self_slot,
         ctx,
     );
     if style.css_layout.as_ref().is_some_and(|css| {
@@ -566,6 +974,13 @@ pub(crate) fn establishes_inline_flow(children: &[DomElement], ctx: &mut DomCont
     let mut siblings: Vec<CssNodeInfo> = Vec::new();
     for child in children {
         ctx.prev_siblings = siblings.clone();
+        ctx.sibling_infos = siblings
+            .iter()
+            .chain(std::iter::once(&CssNodeInfo::of(child)))
+            .cloned()
+            .collect();
+        ctx.self_slot = siblings.len();
+        ctx.child_count = 0;
         match flow_level(child, ctx) {
             FlowLevel::Block => return false,
             FlowLevel::Inline => has_element |= !anonymous_text_run(child) || line_break(child),
@@ -585,6 +1000,88 @@ fn anonymous_text_run(el: &DomElement) -> bool {
 /// `<br>` 的降级产物（html.rs `Lowered::Break`）。
 fn line_break(el: &DomElement) -> bool {
     matches!(el, DomElement::P { ua_tag: Some(tag), .. } if tag == "br")
+}
+
+
+fn build_has_table(
+    self_info: &CssNodeInfo,
+    children: &[DomElement],
+    next_siblings: &[CssNodeInfo],
+) -> Vec<crate::css::HasOwnedNode> {
+    let mut table = vec![crate::css::HasOwnedNode {
+        tag: self_info.tag.clone(),
+        id: self_info.id.clone(),
+        classes: self_info.classes.clone(),
+        attrs: self_info.attrs.clone(),
+        child_start: 1,
+        child_end: 1,
+        next_sibling: None,
+        depth: 0,
+    }];
+    let mut prev_child: Option<usize> = None;
+    for kid in children {
+        let c = append_subtree(&mut table, kid, 1);
+        prev_child = Some(c);
+    }
+    table[0].child_end = prev_child.map_or(1, |c| c + 1);
+    let mut prev: Option<usize> = None;
+    for sib in next_siblings {
+        let idx = table.len();
+        table.push(crate::css::HasOwnedNode {
+            tag: sib.tag.clone(),
+            id: sib.id.clone(),
+            classes: sib.classes.clone(),
+            attrs: sib.attrs.clone(),
+            child_start: idx + 1,
+            child_end: idx + 1,
+            next_sibling: None,
+            depth: 0,
+        });
+        if let Some(p) = prev {
+            table[p].next_sibling = Some(idx);
+        } else {
+            table[0].next_sibling = Some(idx);
+        }
+        prev = Some(idx);
+    }
+    table
+}
+
+fn subtree_len(el: &DomElement) -> usize {
+    let mut n = 1;
+    for kid in el.children() {
+        n += subtree_len(kid);
+    }
+    n
+}
+
+fn append_subtree(table: &mut Vec<crate::css::HasOwnedNode>, el: &DomElement, depth: usize) -> usize {
+    let idx = table.len();
+    let kids = el.children();
+    let mut child_start = idx + 1;
+    table.push(crate::css::HasOwnedNode {
+        tag: el.css_tag().to_string(),
+        id: el.id().to_string(),
+        classes: el.css_class().unwrap_or_default().to_string(),
+        attrs: el.html_attrs().to_vec(),
+        child_start,
+        child_end: child_start,
+        next_sibling: None,
+        depth,
+    });
+    let mut prev: Option<usize> = None;
+    let mut last_child: Option<usize> = None;
+    for kid in kids {
+        let c = append_subtree(table, kid, depth + 1);
+        if let Some(p) = prev {
+            table[p].next_sibling = Some(c);
+        }
+        prev = Some(c);
+        last_child = Some(c);
+    }
+    table[idx].child_start = idx + 1;
+    table[idx].child_end = last_child.map_or(idx + 1, |c| c + 1);
+    idx
 }
 
 /// hyperframes 时间窗协议：计时元素（`data-start`）在窗内由运行时显式置
@@ -724,6 +1221,7 @@ pub struct CssNodeInfo {
     pub classes: String,
     /// 原文属性表（属性选择器用；JSX 通道为空）。
     pub attrs: Vec<(String, String)>,
+    pub is_element: bool,
 }
 
 impl CssNodeInfo {
@@ -733,6 +1231,7 @@ impl CssNodeInfo {
             id: el.id().to_string(),
             classes: el.css_class().unwrap_or_default().to_string(),
             attrs: el.html_attrs().to_vec(),
+            is_element: !matches!(el, DomElement::P { ua_tag: None, .. }),
         }
     }
 }
@@ -765,6 +1264,10 @@ pub struct DomDocument {
     pub scripts_by_parent: HashMap<String, Vec<DeclaredScript>>,
     pub global_scripts: Vec<DeclaredScript>,
     pub audio: Vec<DomAudio>,
+    /// `::before`/`::after`/滑块拇指伪元素规则（dom 构建期对运行时树上
+    /// 命中的宿主合成伪子盒；parse 期合成的静态路径见
+    /// `parse::html::apply_pseudo_rules`）。
+    pub pseudo_rules: Vec<crate::parse::html::PseudoRuleRaw>,
 }
 
 /// DOM 文档 → [`ParsedComposition`]（Node 树）。
@@ -783,6 +1286,7 @@ pub fn composition_from_dom(
         doc.root = Some(root);
     }
     doc.audio = pool;
+    let pseudo_rules = std::mem::take(&mut doc.pseudo_rules);
     let ctx = DomContext {
         base_dir,
         css,
@@ -793,6 +1297,9 @@ pub fn composition_from_dom(
         timeline_ids: HashSet::new(),
         ancestors: Vec::new(),
         prev_siblings: Vec::new(),
+        sibling_infos: Vec::new(),
+        self_slot: 0,
+        child_count: 0,
         tag_aliases: doc
             .html_frontend
             .then(|| vec!["body", "html"])
@@ -803,6 +1310,9 @@ pub fn composition_from_dom(
         query_container: Vec::new(),
         content_box: Vec::new(),
         in_inline_flow: false,
+        pseudo_rules: &pseudo_rules,
+        has_rules: css.is_some_and(|engine| crate::css::sheet_has_has_rules(engine.sheet_arc().as_ref())),
+        has_table: None,
     };
     let mut ctx = ctx;
     // 音频池元素也占 id 命名空间（`<audio>` 是文档元素）。
@@ -864,6 +1374,7 @@ pub fn composition_from_dom(
                 manifest: manifest.cloned().unwrap_or_default(),
                 base_dir: base_dir.map(|p| p.to_path_buf()),
                 html_frontend: true,
+                pseudo_rules: std::sync::Arc::new(pseudo_rules.clone()),
             })
         }),
         width: doc.width,
@@ -896,6 +1407,11 @@ pub(crate) struct DomContext<'a> {
     /// DFS push/pop；前兄链由父分支的子循环维护。
     pub(crate) ancestors: Vec<CssNodeInfo>,
     pub(crate) prev_siblings: Vec<CssNodeInfo>,
+    pub(crate) sibling_infos: Vec<CssNodeInfo>,
+    pub(crate) self_slot: usize,
+    pub(crate) child_count: usize,
+    pub(crate) has_rules: bool,
+    pub(crate) has_table: Option<Vec<crate::css::HasOwnedNode>>,
     /// 当前待装配节点的 tag 别名（html 前端根 = body/html），装配后清空。
     pub(crate) tag_aliases: Vec<&'static str>,
     /// HTML 前端（docs/html-align/DESIGN.md）：开启行内格式化标记——
@@ -913,6 +1429,9 @@ pub(crate) struct DomContext<'a> {
     pub(crate) content_box: Vec<(f32, f32)>,
     /// 父元素建立了行内流（子文本节点是行内 run）。
     pub(crate) in_inline_flow: bool,
+    /// 伪元素规则（`::before`/`::after`/`::-webkit-slider-thumb`）：dom
+    /// 构建期对命中宿主合成伪子盒。空表零开销。
+    pub(crate) pseudo_rules: &'a [crate::parse::html::PseudoRuleRaw],
 }
 
 /// 树内 `<audio>` 收进音频池（保持文档顺序）；其余子树继续下探。
@@ -935,6 +1454,7 @@ fn harvest_audio(
                 url,
                 duration,
                 volume,
+                ..
             } => {
                 if attach.is_empty() {
                     // 根下直挂的 <audio>（html 顶层 body 级 clip）挂根自身。
@@ -982,9 +1502,10 @@ fn resolve_style_for(
     class: Option<&str>,
     inline_style: Option<&str>,
     attrs: &[(String, String)],
+    self_index: usize,
     ctx: &DomContext<'_>,
 ) -> NodeStyle {
-    resolve_style_vars_for(el_id, tag, class, inline_style, attrs, ctx).0
+    resolve_style_vars_for(el_id, tag, class, inline_style, attrs, self_index, ctx).0
 }
 
 /// HTML 文本叶按 `white-space` 折行（初始值 `normal`）。盒宽归布局算法：
@@ -1004,6 +1525,7 @@ fn resolve_style_vars_for(
     class: Option<&str>,
     inline_style: Option<&str>,
     attrs: &[(String, String)],
+    self_index: usize,
     ctx: &DomContext<'_>,
 ) -> (NodeStyle, crate::css::CssVars) {
     let aliases = ctx.tag_aliases.clone();
@@ -1017,6 +1539,7 @@ fn resolve_style_vars_for(
             id: &n.id,
             classes: &n.classes,
             attrs: &n.attrs,
+            is_element: n.is_element,
         })
         .collect();
     let sibling_views: Vec<crate::css::SelectorNode<'_>> = ctx
@@ -1028,17 +1551,40 @@ fn resolve_style_vars_for(
             id: &n.id,
             classes: &n.classes,
             attrs: &n.attrs,
+            is_element: n.is_element,
         })
         .collect();
+    let anon_run = self_index == usize::MAX;
+    let next_slice = if anon_run {
+        &[][..]
+    } else {
+        ctx.sibling_infos.get(self_index + 1..).unwrap_or(&[])
+    };
+    let has_views: Vec<crate::css::HasOwnedNode> =
+        ctx.has_table.as_ref().map(|t| t.clone()).unwrap_or_default();
+    let has_node_views: Vec<crate::css::HasNode<'_>> =
+        has_views.iter().map(|n| n.borrow()).collect();
     let sel_ctx = crate::css::SelectorContext {
         ancestors: &ancestor_views,
         prev_siblings: &sibling_views,
         tag_aliases: &aliases,
         subject_attrs: attrs,
+        has_nodes: if has_views.is_empty() { None } else { Some(has_node_views.as_slice()) },
+        has_subject: if has_views.is_empty() { None } else { Some(0) },
         parent_font_px: parent_font_px(ctx),
         inherited_vars: ctx.vars.last(),
         tree_root: ctx.vars.is_empty(),
         query_container: ctx.query_container.last().copied(),
+        next_element_siblings: next_slice
+            .iter()
+            .filter(|s| s.is_element)
+            .count(),
+        next_same_tag: next_slice
+            .iter()
+            .filter(|s| s.is_element && s.tag == tag)
+            .count(),
+        has_children: ctx.child_count > 0,
+        subject_tag: tag,
     };
     let (mut style, vars) = crate::parse::elements::resolve_style_ctx(
         ctx.css,
@@ -1157,14 +1703,54 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             } else {
                 ua_tag.as_deref().map(css_tag_static).unwrap_or("div")
             };
+            // 伪元素通道（GAP30/31）：parse 期合成的伪子盒补 content 文本
+            // 与 inline 缺省；运行时树上命中规则的宿主现场合成
+            // `::before`/`::after` 子盒与 range 拇指（均带 data-oc-pseudo
+            // 标记，重入幂等）。合成先于行内流判定——伪子盒要参与换行。
+            let children = if ctx.pseudo_rules.is_empty() {
+                children
+            } else {
+                let mut children = children;
+                for child in children.iter_mut() {
+                    if pseudo_node_kind(child).is_some() {
+                        enrich_pseudo_node(child);
+                    }
+                }
+                synthesize_pseudo_children(&id, tag, class.as_deref(), &mut children, ctx);
+                synthesize_range_thumb(&id, tag, class.as_deref(), &attrs, &mut children, ctx);
+                children
+            };
+            let self_index = ctx.sibling_infos
+                .iter()
+                .position(|s| s.id == id)
+                .unwrap_or(ctx.sibling_infos.len());
+            ctx.child_count = children.len();
+            let saved_has_table = ctx.has_table.take();
+            if ctx.has_rules {
+                let self_info = CssNodeInfo {
+                    tag: tag.to_string(),
+                    id: id.clone(),
+                    classes: class.clone().unwrap_or_default(),
+                    attrs: attrs.clone(),
+                    is_element: true,
+                };
+                let prev_count = ctx.prev_siblings.len();
+                ctx.has_table = Some(build_has_table(
+                    &self_info,
+                    &children,
+                    ctx.sibling_infos.get(prev_count + 1..).unwrap_or(&[]),
+                ));
+            }
             let (mut style, vars) = resolve_style_vars_for(
                 &id,
                 tag,
                 class.as_deref(),
                 inline_style.as_deref(),
                 &attrs,
+                self_index,
                 ctx,
             );
+            ctx.has_table = saved_has_table;
             // CSS 画布传播（css-backgrounds 文档根语义）：html/body 规则的
             // 背景传播到画布，与根元素自身声明的背景无关。tag 别名把
             // `html,body{…}` 压进根元素级联后，作者 id/inline 声明（如
@@ -1181,11 +1767,12 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                     class.as_deref(),
                     inline_style.as_deref(),
                     &attrs,
+                    self_index,
                     ctx,
                 )
                 .0;
                 if author.bg_color.is_some() || !author.background_layers.is_empty() {
-                    let tag_only = resolve_style_vars_for("", "body", None, None, &[], ctx).0;
+                    let tag_only = resolve_style_vars_for("", "body", None, None, &[], self_index, ctx).0;
                     style.bg_canvas_color = tag_only.bg_color;
                 }
                 ctx.tag_aliases = aliases;
@@ -1240,6 +1827,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             );
             ctx.content_box.push(child_box);
             let saved_siblings = std::mem::take(&mut ctx.prev_siblings);
+            let saved_all_siblings = std::mem::take(&mut ctx.sibling_infos);
             // 行内格式化：HTML 前端的块级盒，在流子项全为行内级（文本 run、
             // 行内元素、原子行内盒）且至少有一个行内元素时建立行内流（布局
             // 端折行重排，taffy 无 IFC）。纯文本容器走 Text 节点路径；flex/grid
@@ -1286,17 +1874,23 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             let is_query_container = style.container_type.is_some();
             div_node.style = style;
             let saved_flow = std::mem::replace(&mut ctx.in_inline_flow, div_node.style.inline_flow);
+            let all_infos: Vec<CssNodeInfo> = children.iter().map(CssNodeInfo::of).collect();
             let mut sibling_infos: Vec<CssNodeInfo> = Vec::new();
             let mut built = Vec::with_capacity(children.len());
-            for child in children {
-                ctx.prev_siblings = sibling_infos.clone();
-                let child_info = CssNodeInfo::of(&child);
+            for (i, child) in children.into_iter().enumerate() {
+                ctx.prev_siblings = all_infos[..i].iter().rev().cloned().collect();
+                ctx.sibling_infos = all_infos.clone();
+                ctx.self_slot = i;
                 let blank = blank_text_run(&child);
+                let is_text_child = !all_infos[i].is_element;
+                ctx.child_count = if is_text_child { 1 } else { 0 };
                 if let Some(node) = build_node(child, ctx)? {
                     built.push((blank, node));
                 }
-                sibling_infos.push(child_info);
+                sibling_infos.push(all_infos[i].clone());
             }
+            ctx.child_count = 0;
+            ctx.sibling_infos = saved_all_siblings;
             if div_node.style.inline_flow {
                 built = collapse_flow_spaces(built);
             }
@@ -1325,19 +1919,31 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             style: inline_style,
             text: content,
             ua_tag,
+            attrs,
             ..
         } => {
-            // 匿名 run（ua_tag=None）不进 tag 级联：浏览器里匿名盒不匹配
-            // tag 选择器，作者 `p{position:absolute}` 不能打到裸文本上
-            // （空 tag 不命中任何 type selector）。
-            let mut style = resolve_style_for(
-                &id,
-                ua_tag.as_deref().unwrap_or(""),
-                class.as_deref(),
-                inline_style.as_deref(),
-                &[],
-                ctx,
-            );
+            let self_index = ctx
+                .sibling_infos
+                .iter()
+                .position(|s| s.id == id)
+                .unwrap_or(ctx.sibling_infos.len());
+            let mut style = match (&ctx.css, ua_tag.as_deref()) {
+                (Some(_), None) => {
+                    ctx.child_count = 1;
+                    resolve_style_vars_for(&id, "", None, inline_style.as_deref(), &attrs, usize::MAX, ctx)
+                        .0
+                }
+                (_, tag) => resolve_style_for(
+                    &id,
+                    tag.unwrap_or(""),
+                    class.as_deref(),
+                    inline_style.as_deref(),
+                    &attrs,
+                    self_index,
+                    ctx,
+                ),
+            };
+            ctx.child_count = 1;
             style.inline_run = ctx.in_inline_flow;
             wrap_html_text(&mut style, ctx);
             attach_driver(&mut style, &id, ctx)?;
@@ -1351,16 +1957,24 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             style: inline_style,
             text: content,
             ua_tag,
+            attrs,
             ..
         } => {
+            let self_index = ctx
+                .sibling_infos
+                .iter()
+                .position(|s| s.id == id)
+                .unwrap_or(ctx.sibling_infos.len());
             let mut style = resolve_style_for(
                 &id,
                 ua_tag.as_deref().unwrap_or("span"),
                 class.as_deref(),
                 inline_style.as_deref(),
-                &[],
+                &attrs,
+                self_index,
                 ctx,
             );
+            ctx.child_count = 1;
             style.inline_run = ctx.in_inline_flow;
             wrap_html_text(&mut style, ctx);
             attach_driver(&mut style, &id, ctx)?;
@@ -1375,6 +1989,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             children,
             width,
             height,
+            attrs,
             ..
         } => {
             let mut style = resolve_style_for(
@@ -1382,7 +1997,8 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 "canvas",
                 class.as_deref(),
                 inline_style.as_deref(),
-                &[],
+                &attrs,
+                ctx.self_slot,
                 ctx,
             );
             attach_driver(&mut style, &id, ctx)?;
@@ -1436,6 +2052,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             aspect_ratio,
             width,
             height,
+            attrs,
             ..
         } => {
             let mut style = resolve_style_for(
@@ -1443,7 +2060,8 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 "image",
                 class.as_deref(),
                 inline_style.as_deref(),
-                &[],
+                &attrs,
+                ctx.self_slot,
                 ctx,
             );
             attach_driver(&mut style, &id, ctx)?;
@@ -1483,6 +2101,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             looping,
             hide_after_end,
             children,
+            attrs,
             ..
         } => {
             let mut style = resolve_style_for(
@@ -1490,7 +2109,8 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 "video",
                 class.as_deref(),
                 inline_style.as_deref(),
-                &[],
+                &attrs,
+                ctx.self_slot,
                 ctx,
             );
             // 计时媒体同是 clip：窗外隐藏（timeline 的 act4 根级视频 21.0–26.7s
@@ -1539,6 +2159,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             style: inline_style,
             path,
             url,
+            attrs,
             ..
         } => {
             let mut style = resolve_style_for(
@@ -1546,7 +2167,8 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 "div",
                 class.as_deref(),
                 inline_style.as_deref(),
-                &[],
+                &attrs,
+                ctx.self_slot,
                 ctx,
             );
             attach_driver(&mut style, &id, ctx)?;
@@ -1574,6 +2196,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             style: inline_style,
             d,
             view_box,
+            attrs,
             ..
         } => {
             let mut style = resolve_style_for(
@@ -1581,7 +2204,8 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 "path",
                 class.as_deref(),
                 inline_style.as_deref(),
-                &[],
+                &attrs,
+                ctx.self_slot,
                 ctx,
             );
             attach_driver(&mut style, &id, ctx)?;
@@ -1602,6 +2226,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             width,
             height,
             preserve_aspect_ratio,
+            attrs,
             ..
         } => {
             // 选择器按 svg 标签匹配（`#cursor svg { width: 100% }` 这类后代
@@ -1611,7 +2236,8 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 "svg",
                 class.as_deref(),
                 inline_style.as_deref(),
-                &[],
+                &attrs,
+                ctx.self_slot,
                 ctx,
             );
             attach_driver(&mut style, &id, ctx)?;
@@ -1663,6 +2289,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             class,
             style: inline_style,
             children,
+            attrs,
             ..
         } => {
             let mut style = resolve_style_for(
@@ -1670,7 +2297,8 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 "div",
                 class.as_deref(),
                 inline_style.as_deref(),
-                &[],
+                &attrs,
+                ctx.self_slot,
                 ctx,
             );
             attach_driver(&mut style, &id, ctx)?;

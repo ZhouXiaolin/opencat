@@ -91,21 +91,20 @@
     }
 
     function box(id) {
-        var raw = __read_box(id) || {};
-        var left = Number(raw.left) || 0;
-        var top = Number(raw.top) || 0;
-        var width = Number(raw.width) || 0;
-        var height = Number(raw.height) || 0;
-        // An inline text element has no declared box: its rect is the layout
-        // box, which is viewport-relative and needs a layout pass to exist.
-        if (width === 0 || height === 0) {
-            var laid = (typeof __read_layout_box === 'function' && __read_layout_box(id)) || null;
-            if (laid) {
-                left = Number(laid.left) || 0;
-                top = Number(laid.top) || 0;
-                width = Number(laid.width) || 0;
-                height = Number(laid.height) || 0;
-            } else {
+        var laid = (typeof __read_layout_box === 'function' && __read_layout_box(id)) || null;
+        var left, top, width, height;
+        if (laid && (Number(laid.width) > 0 || Number(laid.height) > 0)) {
+            left = Number(laid.left) || 0;
+            top = Number(laid.top) || 0;
+            width = Number(laid.width) || 0;
+            height = Number(laid.height) || 0;
+        } else {
+            var raw = __read_box(id) || {};
+            left = Number(raw.left) || 0;
+            top = Number(raw.top) || 0;
+            width = Number(raw.width) || 0;
+            height = Number(raw.height) || 0;
+            if (width === 0 || height === 0) {
                 var ink = (__text_element_boxes(id, []) || [])[0];
                 if (ink) {
                     left = Number(ink.left) || 0;
@@ -130,6 +129,18 @@
     function wrapperBox(id) {
         var range = __dom_text_range(id);
         if (!range) return box(id);
+        var laid = (typeof __read_layout_box === 'function' && __read_layout_box(id)) || null;
+        if (laid && (Number(laid.width) > 0 || Number(laid.height) > 0)) {
+            var l = Number(laid.left) || 0;
+            var t = Number(laid.top) || 0;
+            var w = Number(laid.width) || 0;
+            var h = Number(laid.height) || 0;
+            return {
+                left: l, top: t, width: w, height: h,
+                right: l + w, bottom: t + h,
+                x: l, y: t,
+            };
+        }
         var b = (__text_element_boxes(String(range[2]), [[range[0], range[1]]]) || [])[0];
         if (!b) return box(id);
         var left = Number(b.left) || 0;
@@ -311,6 +322,12 @@
             removeAttribute: function (name) { writeAttribute(id, name, ''); },
             removeAttributeNS: function (_ns, name) { writeAttribute(id, name, ''); },
             hasAttribute: function (name) { return readAttribute(id, name) !== null; },
+            toggleAttribute: function (name, force) {
+                var has = readAttribute(id, name) !== null;
+                var want = force === undefined ? !has : !!force;
+                writeAttribute(id, name, want ? '' : '');
+                return want;
+            },
 
             // `getBBox` is SVG user space — the path's own bounds, not the
             // laid-out box. DrawSVG probes it, MotionPath transforms it.

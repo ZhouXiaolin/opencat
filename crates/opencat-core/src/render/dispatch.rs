@@ -96,6 +96,7 @@ pub(crate) struct BackdropLayerState {
 pub(crate) fn save_composite_layer(
     builder: &mut DrawOpBuilder,
     opacity: f32,
+    blend_mode: BlendMode,
     css_filter_image: Option<&ImageFilterSpec>,
     backdrop_filter_image: Option<&ImageFilterSpec>,
     backdrop_blur: Option<f32>,
@@ -103,6 +104,8 @@ pub(crate) fn save_composite_layer(
     bounds: Option<DisplayRect>,
     backdrop_bounds: DisplayRect,
     backdrop_radius: BorderRadius,
+    isolate_subtree: bool,
+    subtree_blend: bool,
 ) -> BackdropLayerState {
     // `backdrop-filter` 生效条件：blur sigma 或非 blur 算子任一存在。
     let backdrop_sigma = backdrop_blur.filter(|sigma| *sigma > 0.0);
@@ -111,11 +114,14 @@ pub(crate) fn save_composite_layer(
     let uses_backdrop_filter = backdrop_filter_image.is_some();
     let uses_css_filter = css_filter_image.is_some();
     let uses_mask = mask_image.is_some();
+    let uses_blend = blend_mode != BlendMode::SrcOver;
     let uses_layer = opacity < 1.0
+        || uses_blend
         || backdrop_sigma.is_some()
         || uses_backdrop_filter
         || uses_css_filter
-        || uses_mask;
+        || uses_mask
+        || (isolate_subtree && subtree_blend);
     let mut has_backdrop_clip = false;
     let mut has_content_layer = false;
     if uses_layer {
@@ -164,7 +170,7 @@ pub(crate) fn save_composite_layer(
                 style: PaintStyle::Fill,
                 stroke: None,
                 anti_alias: true,
-                blend_mode: BlendMode::SrcOver,
+                blend_mode,
                 image_filter: Some(image_filter),
                 color_filter: None,
                 mask_filter: None,
@@ -230,8 +236,27 @@ pub(crate) fn save_composite_layer(
                 style: PaintStyle::Fill,
                 stroke: None,
                 anti_alias: true,
-                blend_mode: BlendMode::SrcOver,
+                blend_mode,
                 image_filter: Some(image_filter),
+                color_filter: None,
+                mask_filter: None,
+                path_effect: None,
+            };
+            let paint_id = builder.intern_paint(paint);
+            builder.push(DrawOp::SaveLayer {
+                bounds: layer_bounds,
+                paint: Some(paint_id),
+                alpha: opacity,
+                backdrop: false,
+            });
+        } else if uses_blend {
+            let paint = PaintSpec {
+                fill: FillSpec::Solid([1.0, 1.0, 1.0, 1.0]),
+                style: PaintStyle::Fill,
+                stroke: None,
+                anti_alias: true,
+                blend_mode,
+                image_filter: None,
                 color_filter: None,
                 mask_filter: None,
                 path_effect: None,
@@ -334,6 +359,7 @@ pub(crate) struct NodeCompositeParams<'a> {
     /// The node's transform — applied between the Save and the layer.
     transform: &'a DisplayTransform,
     opacity: f32,
+    blend_mode: BlendMode,
     css_filter_image: Option<&'a ImageFilterSpec>,
     backdrop_filter_image: Option<&'a ImageFilterSpec>,
     backdrop_blur_sigma: Option<f32>,
@@ -344,6 +370,8 @@ pub(crate) struct NodeCompositeParams<'a> {
     layer_bounds: Option<DisplayRect>,
     /// Bounds the backdrop filter is clipped to (the element rect).
     backdrop_bounds: DisplayRect,
+    isolate_subtree: bool,
+    subtree_blend: bool,
 }
 
 impl<'a> NodeCompositeParams<'a> {
@@ -373,6 +401,7 @@ impl<'a> NodeCompositeParams<'a> {
         Self {
             transform: &node.transform,
             opacity: node.opacity,
+            blend_mode: node.blend_mode,
             css_filter_image: node.css_filter_image.as_ref(),
             backdrop_filter_image: node.backdrop_filter_image.as_ref(),
             backdrop_blur_sigma: node.backdrop_blur_sigma,
@@ -380,6 +409,8 @@ impl<'a> NodeCompositeParams<'a> {
             backdrop_radius,
             layer_bounds,
             backdrop_bounds: node.transform.bounds,
+            isolate_subtree: node.isolate,
+            subtree_blend: node.subtree_has_blend,
         }
     }
 }
@@ -404,6 +435,7 @@ pub(crate) fn begin_node_composite(
     let mut layer_state = save_composite_layer(
         builder,
         params.opacity,
+        params.blend_mode,
         params.css_filter_image,
         params.backdrop_filter_image,
         params.backdrop_blur_sigma,
@@ -411,6 +443,8 @@ pub(crate) fn begin_node_composite(
         params.layer_bounds,
         params.backdrop_bounds,
         params.backdrop_radius,
+        params.isolate_subtree && params.subtree_blend,
+        params.subtree_blend,
     );
     let mask_paint = layer_state.mask_paint.take();
     let mask_rect = layer_state.mask_rect.take();

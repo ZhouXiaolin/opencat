@@ -444,14 +444,26 @@ impl WgpuStreamExecutor {
                     apply_limit_buckets: false,
                 }))
                 .map_err(|e| anyhow!("wgpu: request_adapter 失败: {e}"))?;
-            let want_features = wgpu::Features::INDIRECT_FIRST_INSTANCE;
-            if !adapter.features().contains(want_features) {
+            let mut want_features = wgpu::Features::INDIRECT_FIRST_INSTANCE;
+            if !adapter.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
                 anyhow::bail!("wgpu: adapter lacks INDIRECT_FIRST_INSTANCE (available {:?})", adapter.features());
             }
+            // 与录音面 webgpu_api.js 的 SUPPORTED_FEATURES 对齐：three 系 TSL
+            // 页面拿 rg11b10ufloat 当渲染目标，设备不申请该可选特性时
+            // createTexture 校验拒绝 RENDER_ATTACHMENT。adapter 不支持则降级，
+            // 不当硬门槛。
+            if adapter.features().contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE) {
+                want_features |= wgpu::Features::RG11B10UFLOAT_RENDERABLE;
+            }
+            let mut device_limits = wgpu::Limits::default();
+            device_limits.max_storage_buffer_binding_size = device_limits
+                .max_storage_buffer_binding_size
+                .max(1 << 30)
+                .min(adapter.limits().max_storage_buffer_binding_size);
             let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
                 label: Some("opencat-wgpu-stream"),
                 required_features: want_features,
-                required_limits: Default::default(),
+                required_limits: device_limits,
                 experimental_features: Default::default(),
                 memory_hints: Default::default(),
                 trace: Default::default(),
@@ -493,7 +505,7 @@ impl WgpuStreamExecutor {
         } = self;
         let rt = rt.as_ref().expect("runtime checked above");
         for stream in streams {
-            if let Err(e) = execute_stream(rt, res, frame, *out_format, *out_usage, stream, plan) {
+            if let Err(e) = execute_stream(rt, res, frame, out_format, out_usage, stream, plan) {
                 bail!(
                     "webgpu stream '{}' ({}x{}): {e:#}",
                     stream.target_id,
@@ -510,8 +522,11 @@ fn execute_stream(
     rt: &WgpuRuntime,
     res: &mut WgpuResources,
     frame: &mut FrameState,
-    mut out_format: TextureFormat,
-    mut out_usage: TextureUsages,
+    // 可变借用直通：CANVAS_CONFIGURE 的格式/usage 写回执行器字段——流头
+    // 不携带格式，后续流（每帧一条、无 configure）沿用上次 configure，
+    // 否则重落默认 Bgra8Unorm，与按画布格式编译的管线失配（16 HDR 画布）。
+    mut out_format: &mut TextureFormat,
+    mut out_usage: &mut TextureUsages,
     stream: &GpuStream,
     plan: &mut opencat_core::ir::FrameMediaPlan,
 ) -> Result<()> {
@@ -540,8 +555,8 @@ fn execute_stream(
         mip_level_count: 1,
         sample_count: 1,
         dimension: TextureDimension::D2,
-        format: out_format,
-        usage: out_usage,
+        format: *out_format,
+        usage: *out_usage,
         view_formats: &[],
     }));
 
@@ -571,7 +586,7 @@ fn execute_stream(
     while i < ops.len() {
         let opcode = ops[i];
         i += 1;
-        // QUEUE_SUBMIT 变长（count 首部）；其余按定长表切。
+        // QUEUE_SUBMIT / PASS_SET_BIND_GROUP_DYNAMIC 变长（count 首部）；其余按定长表切。
         let payload: Vec<u8> = if opcode == W::QUEUE_SUBMIT {
             let count =
                 ops.get(i..i + 4)
@@ -580,6 +595,16 @@ fn execute_stream(
             let total = 4 + 4 * count;
             ops.get(i..i + total)
                 .ok_or_else(|| anyhow!("QUEUE_SUBMIT: payload 截断"))?
+                .to_vec()
+        } else if opcode == W::PASS_SET_BIND_GROUP_DYNAMIC {
+            // 定长 16 首部（pass/index/bg/count）+ u32 偏移 × count。
+            let count =
+                ops.get(i + 12..i + 16)
+                    .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+                    .ok_or_else(|| anyhow!("PASS_SET_BIND_GROUP_DYNAMIC: count 截断"))? as usize;
+            let total = 16 + 4 * count;
+            ops.get(i..i + total)
+                .ok_or_else(|| anyhow!("PASS_SET_BIND_GROUP_DYNAMIC: payload 截断"))?
                 .to_vec()
         } else {
             let plen = W::PAYLOAD_LEN
@@ -606,9 +631,9 @@ fn execute_stream(
                 let fr = u32(&payload, 0)? as usize;
                 let usage = u32(&payload, 5)?;
                 let fmt_name = std::str::from_utf8(range(bytes, ranges, fr)?)?;
-                out_format = spec::must("format", fmt_name, spec::texture_format)?;
-                let fmt = out_format;
-                out_usage = TextureUsages::from_bits_truncate(usage)
+                *out_format = spec::must("format", fmt_name, spec::texture_format)?;
+                let fmt = *out_format;
+                *out_usage = TextureUsages::from_bits_truncate(usage)
                     | TextureUsages::RENDER_ATTACHMENT
                     | TextureUsages::COPY_SRC
                     | TextureUsages::COPY_DST;
@@ -637,7 +662,7 @@ fn execute_stream(
                         sample_count: 1,
                         dimension: TextureDimension::D2,
                         format: fmt,
-                        usage: out_usage,
+                        usage: *out_usage,
                         view_formats: &[],
                     }));
                 }
@@ -648,6 +673,39 @@ fn execute_stream(
                     eprintln!("[wg-copy] insert canvas tex {h}");
                 }
                 frame.out_handle = Some(h);
+                // 随行尺寸（录制端 getCurrentTexture 带 canvas.width 此刻
+                // 值）：同一帧流内 canvas 尺寸可变（页面 renderer.setSize），
+                // Chrome 的 current texture 跟随该值；流头只在帧首定型，故
+                // 在取面点重建输出纹理。旧流（4 字节无尺寸）按流头走。
+                if payload.len() >= 12 {
+                    let w = u32(&payload, 4)?;
+                    let hgt = u32(&payload, 8)?;
+                    let same = out_texture.as_ref().is_some_and(|t| {
+                        t.size()
+                            == Extent3d {
+                                width: w,
+                                height: hgt,
+                                depth_or_array_layers: 1,
+                            }
+                            && t.format() == *out_format
+                    });
+                    if !same && w > 0 && hgt > 0 {
+                        out_texture = Some(rt.device.create_texture(&TextureDescriptor {
+                            label: Some("opencat-wgpu-out"),
+                            size: Extent3d {
+                                width: w,
+                                height: hgt,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: TextureDimension::D2,
+                            format: *out_format,
+                            usage: *out_usage,
+                            view_formats: &[],
+                        }));
+                    }
+                }
                 // canvas current texture 句柄注册为输出纹理别名（wgpu
                 // Texture 是 Arc 内核，clone 共享同一后端资源）——G2 的
                 // fake-resolve copy 目标按普通纹理引用它，录制面不为其
@@ -851,22 +909,23 @@ fn execute_stream(
             W::SHADER_MODULE_CREATE => {
                 let handle = u32(&payload, 0)?;
                 let r = u32(&payload, 4)? as usize;
-                let code = std::str::from_utf8(range(bytes, ranges, r)?)?;
+                let raw = std::str::from_utf8(range(bytes, ranges, r)?)?;
                 if let Some(dir) = std::env::var_os("OC_DUMP_WGPU_STREAM") {
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = std::fs::write(
                         std::path::Path::new(&dir).join(format!("shader-{handle}.wgsl")),
-                        code,
+                        raw,
                     );
                 }
+                let code = normalize_wgsl_text(raw);
                 let module = rt
                     .device
                     .create_shader_module(wgpu::ShaderModuleDescriptor {
                         label: None,
-                        source: ShaderSource::Wgsl(code.into()),
+                        source: ShaderSource::Wgsl(code.clone().into()),
                     });
                 res.shaders.insert(handle, module);
-                res.shader_codes.insert(handle, code.to_string());
+                res.shader_codes.insert(handle, code);
                 res.kind_of.insert(handle, Kind::ShaderModule);
             }
             W::RENDER_PIPELINE_CREATE => {
@@ -1108,6 +1167,7 @@ fn execute_stream(
             }
             W::PASS_SET_PIPELINE
             | W::PASS_SET_BIND_GROUP
+            | W::PASS_SET_BIND_GROUP_DYNAMIC
             | W::PASS_SET_VERTEX_BUFFER
             | W::PASS_SET_INDEX_BUFFER
             | W::PASS_SET_VIEWPORT
@@ -1149,6 +1209,9 @@ fn execute_stream(
     // 的该 copy 在 wgpu 30 下静默无效。desc 驱动，dst 一律取输出纹理。
     if !resolve_copies.is_empty() {
         if let Some(out_tex2) = out_texture.as_ref() {
+            let out_sz = out_tex2.size();
+            let copy_w = stream.width.min(out_sz.width);
+            let copy_h = stream.height.min(out_sz.height);
             let mut enc = rt.device.create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("opencat-wgpu-resolve"),
             });
@@ -1174,8 +1237,8 @@ fn execute_stream(
                         aspect: TextureAspect::All,
                     },
                     Extent3d {
-                        width: stream.width,
-                        height: stream.height,
+                        width: copy_w,
+                        height: copy_h,
                         depth_or_array_layers: 1,
                     },
                 );
@@ -1196,7 +1259,8 @@ fn execute_stream(
     };
     // readback 前排空队列——首读发生在未排空的队列上会拿到零内容。
     let _ = rt.device.poll(wgpu::PollType::wait_indefinitely());
-    let rgba = readback_rgba(rt, &out_tex, stream.width, stream.height)?;
+    let out_size = out_tex.size();
+    let rgba = readback_rgba(rt, &out_tex)?;
     if let Some(dir) = std::env::var_os("OC_DUMP_STREAM_OUTPUT") {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(
@@ -1207,6 +1271,8 @@ fn execute_stream(
     }
     entry.rgba = std::sync::Arc::from(rgba);
     entry.gpu = None;
+    entry.width = out_size.width;
+    entry.height = out_size.height;
     Ok(())
 }
 
@@ -1289,7 +1355,7 @@ fn finish_encoder(
                     for (op, p) in &seg.cmds {
                         match *op {
                             W::PASS_SET_PIPELINE => pre = Some(u32(p, 4)?),
-                            W::PASS_SET_BIND_GROUP => {
+                            W::PASS_SET_BIND_GROUP | W::PASS_SET_BIND_GROUP_DYNAMIC => {
                                 let bg = u32(p, 8)?;
                                 if let Some(cp) = pre {
                                     let auto = res.pipeline_auto.get(&cp).copied().unwrap_or(false);
@@ -1356,7 +1422,7 @@ fn apply_compute_pass_cmd(
             cpass.set_pipeline(res.compute_pipeline_ref(ph)?);
             *cur_pipeline = Some(ph);
         }
-        W::PASS_SET_BIND_GROUP => {
+        W::PASS_SET_BIND_GROUP | W::PASS_SET_BIND_GROUP_DYNAMIC => {
             let (idx, bg) = (u32(p, 4)?, u32(p, 8)?);
             if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
                 eprintln!(
@@ -1364,7 +1430,16 @@ fn apply_compute_pass_cmd(
                     res.bind_group_desc.get(&bg)
                 );
             }
-            cpass.set_bind_group(idx, res.bind_group_ref(bg)?, &[]);
+            if opcode == W::PASS_SET_BIND_GROUP_DYNAMIC {
+                let count = u32(p, 12)? as usize;
+                let mut offsets = Vec::with_capacity(count);
+                for k in 0..count {
+                    offsets.push(u32(p, 16 + 4 * k)?);
+                }
+                cpass.set_bind_group(idx, res.bind_group_ref(bg)?, &offsets);
+            } else {
+                cpass.set_bind_group(idx, res.bind_group_ref(bg)?, &[]);
+            }
         }
         // {pass, x(4), y(8), z(12)}
         W::PASS_DISPATCH_WORKGROUPS => {
@@ -1512,7 +1587,7 @@ fn apply_pass_cmd(
             rpass.set_pipeline(res.render_pipeline_ref(ph)?);
             *cur_pipeline = Some(ph);
         }
-        W::PASS_SET_BIND_GROUP => {
+        W::PASS_SET_BIND_GROUP | W::PASS_SET_BIND_GROUP_DYNAMIC => {
             let (idx, bg) = (u32(p, 4)?, u32(p, 8)?);
             if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
                 eprintln!(
@@ -1523,7 +1598,16 @@ fn apply_pass_cmd(
             // 跨 pipeline 的派生 bind group 复用已在 finish_encoder 预扫
             // 阶段按 Dawn 语义整段拒掉（auto layout 只认自身派生的 BGL），
             // 走到这里的绑定都合法，直接取原对象。
-            rpass.set_bind_group(idx, res.bind_group_ref(bg)?, &[]);
+            if opcode == W::PASS_SET_BIND_GROUP_DYNAMIC {
+                let count = u32(p, 12)? as usize;
+                let mut offsets = Vec::with_capacity(count);
+                for k in 0..count {
+                    offsets.push(u32(p, 16 + 4 * k)?);
+                }
+                rpass.set_bind_group(idx, res.bind_group_ref(bg)?, &offsets);
+            } else {
+                rpass.set_bind_group(idx, res.bind_group_ref(bg)?, &[]);
+            }
         }
         W::PASS_SET_VERTEX_BUFFER => {
             if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
@@ -2367,6 +2451,1054 @@ fn res_kind(res: &WgpuResources, h: u32) -> Result<Kind> {
         .ok_or_else(|| anyhow!("句柄 {h} 未注册（kind 缺失）"))
 }
 
+/// Chrome/Tint 接受而 naga 30 拒绝的三类 WGSL 写法，进 naga 前的确定性归
+/// 一化（幂等，结构不匹配保持原文，绝不引入新语义）：
+/// 1. 深度纹理 textureLoad 标量 swizzle：深度纹理的 textureLoad 本就返回
+///    标量，three/TSL 生成器仍按 vec4 写 `.x` 尾巴（naga 报 invalid field
+///    accessor）。收集深度纹理声明名，对 `textureLoad( NAME, … )` 括号配
+///    平，去掉闭括号后紧随的 `[xyzw]+`；其余 swizzle 不动。
+/// 2. textureGather 的 f32 三参重载（texture, sampler, coords）：规范里
+///    component 缺省 0，Dawn 接受；naga 只认 depth 三参与 f32 四参，把第
+///    一参误当 component 报 const 错。对三参调用且第一参不是深度纹理名时
+///    前插显式 `0`（与规范缺省一致）。
+/// 3. 全字面量实参调用的浮点字面量物化（见 normalize_abstract_literal_calls）。
+/// 4. `ptr<storage,…>` 函数参数的调用点专用化（见
+///    normalize_storage_ptr_params）。
+fn normalize_wgsl_text(raw: &str) -> String {
+    normalize_storage_ptr_params(&normalize_abstract_literal_calls(&normalize_depth_load_swizzles(
+        raw,
+    )))
+}
+
+/// 规则 3：naga 30.0.1 对全字面量实参的内建调用不物化抽象类型（WGSL 规
+/// 范应物化为 f32，Dawn 接受；naga 报 `Abstract types may only appear in
+/// constant expressions`）。最小可证伪集合：仅当一个调用的所有顶层实参
+/// 都是无后缀十进制数字字面量（可含正负号/科学计数法）时，给其中浮点字
+/// 面量（含小数点或指数）补 `f` 后缀；整数字面量、已有 f/h/u/i 后缀、非
+/// 字面量实参的调用一律不动；注释区跳过。嵌套调用各自独立判定——外层
+/// 含非常量实参即不触发，且外层触发时实参全为字面量、不可能嵌套内层调
+/// 用，改写区间天然不重叠。幂等：改完后实参带后缀，规则不再命中。
+fn normalize_depth_load_swizzles(code: &str) -> String {
+    let bytes = code.as_bytes();
+    let mut names: Vec<&str> = Vec::new();
+    for ty in [
+        "texture_depth_2d_array",
+        "texture_depth_multisampled_2d",
+        "texture_depth_cube_array",
+        "texture_depth_cube",
+        "texture_depth_2d",
+    ] {
+        let mut from = 0usize;
+        while let Some(rel) = code[from..].find(ty) {
+            let start = from + rel;
+            let end = start + ty.len();
+            let prev_ok = code[..start]
+                .chars()
+                .next_back()
+                .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
+            let next_ok = code[end..]
+                .chars()
+                .next()
+                .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
+            if prev_ok && next_ok {
+                // `var NAME : TYPE`：类型名前回扫 ` : ` 注解，再取变量名
+                // ident 段。
+                let mut s = start;
+                while let Some(c) = code[..s].chars().next_back() {
+                    if c.is_whitespace() {
+                        s -= c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if code[..s].chars().next_back() == Some(':') {
+                    s -= 1;
+                    while let Some(c) = code[..s].chars().next_back() {
+                        if c.is_whitespace() {
+                            s -= c.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let mut e = s;
+                while let Some(c) = code[..e].chars().next_back() {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        e -= c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if e < s {
+                    names.push(&code[e..s]);
+                }
+            }
+            from = end;
+        }
+    }
+    // 待改点按原文坐标收集（[start, end) 替换为 text；嵌套 textureLoad 的
+    // 内层区间落在外层参数里，两两不重叠），最后统一拼接。
+    let mut cuts: Vec<(usize, usize, &'static str)> = Vec::new();
+    for (pos, _) in code.match_indices("textureLoad") {
+        let after = pos + "textureLoad".len();
+        let mut i = after;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'(' {
+            continue;
+        }
+        let open = i;
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        if !names.contains(&&code[name_start..i]) {
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut j = open;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        if depth != 0 {
+            continue;
+        }
+        let k = j + 1;
+        if k < bytes.len() && bytes[k] == b'.' {
+            let mut e = k + 1;
+            while e < bytes.len() && matches!(bytes[e], b'x' | b'y' | b'z' | b'w') {
+                e += 1;
+            }
+            if e > k + 1
+                && (e >= bytes.len() || !(bytes[e].is_ascii_alphanumeric() || bytes[e] == b'_'))
+            {
+                cuts.push((j + 1, e, ""));
+            }
+        }
+    }
+    for (pos, _) in code.match_indices("textureGather") {
+        let mut i = pos + "textureGather".len();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'(' {
+            continue;
+        }
+        let open = i;
+        let (close, segs) = top_level_call_span(bytes, open);
+        if close.is_none() || segs.len() != 3 {
+            continue;
+        }
+        let p0 = trim_span(bytes, segs[0].0, segs[0].1);
+        let is_ident = p0.1 > p0.0
+            && bytes[p0.0..p0.1]
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+        if !is_ident || names.contains(&&code[p0.0..p0.1]) {
+            continue;
+        }
+        cuts.push((p0.0, p0.0, "0, "));
+    }
+    if cuts.is_empty() {
+        return code.to_string();
+    }
+    cuts.sort_unstable();
+    let mut out = String::with_capacity(code.len());
+    let mut copied = 0usize;
+    for (s0, e0, text) in cuts {
+        out.push_str(&code[copied..s0]);
+        out.push_str(text);
+        copied = e0;
+    }
+    out.push_str(&code[copied..]);
+    out
+}
+
+fn normalize_abstract_literal_calls(code: &str) -> String {
+    let bytes = code.as_bytes();
+    let comment = wgsl_comment_mask(bytes);
+    let mut cuts: Vec<(usize, usize, &'static str)> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if comment[i] || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+            i += 1;
+            continue;
+        }
+        if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        if matches!(&code[s..i], "if" | "for" | "while" | "switch" | "return" | "loop") {
+            continue;
+        }
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b'(' {
+            continue;
+        }
+        let (close, segs) = top_level_call_span(bytes, j);
+        let Some(close) = close else {
+            continue;
+        };
+        if segs.is_empty() {
+            continue;
+        }
+        let mut ins: Vec<usize> = Vec::new();
+        let mut all = true;
+        for (a, b) in &segs {
+            match plain_decimal_literal_span(bytes, *a, *b) {
+                Some((_, true, end)) => ins.push(end),
+                Some((_, false, _)) => {}
+                None => {
+                    all = false;
+                    break;
+                }
+            }
+        }
+        if all {
+            for end in ins {
+                cuts.push((end, end, "f"));
+            }
+        }
+    }
+    if cuts.is_empty() {
+        return code.to_string();
+    }
+    cuts.sort_unstable();
+    let mut out = String::with_capacity(code.len());
+    let mut copied = 0usize;
+    for (s0, e0, text) in cuts {
+        out.push_str(&code[copied..s0]);
+        out.push_str(text);
+        copied = e0;
+    }
+    out.push_str(&code[copied..]);
+    out
+}
+
+/// 顶层实参是否为无后缀十进制数字字面量；命中返回 (起, 是否浮点, 末)。
+/// 浮点 = 含小数点或指数（这两种要补 `f`）；纯整数不加后缀；带后缀或其
+/// 他尾随字符（含十六进制）一律不命中。
+fn plain_decimal_literal_span(bytes: &[u8], a: usize, b: usize) -> Option<(usize, bool, usize)> {
+    let (s, e) = trim_span(bytes, a, b);
+    if s == e {
+        return None;
+    }
+    let mut i = s;
+    if bytes[i] == b'+' || bytes[i] == b'-' {
+        i += 1;
+        while i < e && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
+    let ds = i;
+    while i < e && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == ds {
+        return None;
+    }
+    let mut is_float = false;
+    if i < e && bytes[i] == b'.' {
+        is_float = true;
+        i += 1;
+        while i < e && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    if i < e && (bytes[i] == b'e' || bytes[i] == b'E') {
+        is_float = true;
+        i += 1;
+        if i < e && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        let es = i;
+        while i < e && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == es {
+            return None;
+        }
+    }
+    if i != e {
+        return None;
+    }
+    Some((s, is_float, e))
+}
+
+/// 调用 `(` 起的括号配平：返回 (闭括号位置, 顶层逗号分割的参数区间表，
+/// 每段 [start, end) 不含逗号，末段到闭括号前)。
+fn top_level_call_span(bytes: &[u8], open: usize) -> (Option<usize>, Vec<(usize, usize)>) {
+    let mut depth = 0i32;
+    let mut close = None;
+    let mut j = open;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(j);
+                    break;
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    let Some(close) = close else {
+        return (None, Vec::new());
+    };
+    let mut segs: Vec<(usize, usize)> = Vec::new();
+    let mut d2 = 0i32;
+    let mut seg = open + 1;
+    let mut k = open + 1;
+    while k < close {
+        match bytes[k] {
+            b'(' => d2 += 1,
+            b')' => d2 -= 1,
+            b',' if d2 == 0 => {
+                segs.push((seg, k));
+                seg = k + 1;
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    segs.push((seg, close));
+    (Some(close), segs)
+}
+
+fn trim_span(bytes: &[u8], a: usize, b: usize) -> (usize, usize) {
+    let mut s = a;
+    let mut e = b;
+    while s < e && bytes[s].is_ascii_whitespace() {
+        s += 1;
+    }
+    while e > s && bytes[e - 1].is_ascii_whitespace() {
+        e -= 1;
+    }
+    (s, e)
+}
+
+fn wgsl_comment_mask(bytes: &[u8]) -> Vec<bool> {
+    let mut comment = vec![false; bytes.len()];
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    comment[i] = true;
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                let mut depth = 0usize;
+                while i < bytes.len() {
+                    if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        comment[i] = true;
+                        comment[i + 1] = true;
+                        i += 2;
+                    } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        comment[i] = true;
+                        comment[i + 1] = true;
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        comment[i] = true;
+                        i += 1;
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    comment
+}
+
+fn is_ident_bytes(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
+fn is_ident_chain(text: &str) -> bool {
+    !text.is_empty() && text.split('.').all(|seg| is_ident_bytes(seg.as_bytes()))
+}
+
+fn trailing_ident(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let trimmed = text.trim_end();
+    let mut e = trimmed.len();
+    let b = trimmed.as_bytes();
+    while e > 0 && !(b[e - 1].is_ascii_alphanumeric() || b[e - 1] == b'_') {
+        e -= 1;
+    }
+    let _ = bytes;
+    let mut s = e;
+    while s > 0 && (b[s - 1].is_ascii_alphanumeric() || b[s - 1] == b'_') {
+        s -= 1;
+    }
+    &trimmed[s..e]
+}
+
+fn simple_ptr_arg_text(code: &str, bytes: &[u8], a: usize, b: usize) -> Option<String> {
+    let (mut s, mut e) = trim_span(bytes, a, b);
+    while s < e && (bytes[s] == b'(' || bytes[s].is_ascii_whitespace()) {
+        if bytes[s] == b'(' {
+            let mut depth = 0i32;
+            let mut close = None;
+            for k in s..e {
+                match bytes[k] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(k);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            match close {
+                Some(c) if trim_span(bytes, c + 1, e) == (c + 1, c + 1) => {
+                    s += 1;
+                    e = c;
+                }
+                _ => break,
+            }
+        } else {
+            s += 1;
+        }
+    }
+    while e > s && bytes[e - 1].is_ascii_whitespace() {
+        e -= 1;
+    }
+    if s >= e {
+        return None;
+    }
+    let t = &code[s..e];
+    if is_ident_chain(t) {
+        return Some(t.to_string());
+    }
+    if t.starts_with('&') {
+        let rest = t[1..].trim();
+        if is_ident_chain(rest) {
+            return Some(t.to_string());
+        }
+    }
+    None
+}
+
+fn attr_scan_start(code: &str, bytes: &[u8], comment: &[bool], fn_pos: usize) -> usize {
+    let mut a = fn_pos;
+    loop {
+        let mut p = a;
+        while p > 0 && bytes[p - 1].is_ascii_whitespace() {
+            p -= 1;
+        }
+        if p == 0 || comment[p - 1] {
+            return a;
+        }
+        let mut at;
+        if bytes[p - 1] == b')' {
+            let mut depth = 0i32;
+            let mut k = p;
+            loop {
+                if k == 0 || comment[k - 1] {
+                    return a;
+                }
+                match bytes[k - 1] {
+                    b')' => depth += 1,
+                    b'(' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                k -= 1;
+            }
+            let mut q = k.saturating_sub(1);
+            let ident_end = q;
+            while q > 0 && (bytes[q - 1].is_ascii_alphanumeric() || bytes[q - 1] == b'_') {
+                q -= 1;
+            }
+            if q == ident_end || q == 0 || bytes[q - 1] != b'@' {
+                return a;
+            }
+            at = q - 1;
+        } else {
+            let mut q = p;
+            while q > 0 && (bytes[q - 1].is_ascii_alphanumeric() || bytes[q - 1] == b'_') {
+                q -= 1;
+            }
+            if q == p || q == 0 || bytes[q - 1] != b'@' {
+                return a;
+            }
+            at = q - 1;
+        }
+        if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_') {
+            return a;
+        }
+        if comment[at] {
+            return a;
+        }
+        a = at;
+    }
+}
+
+struct WgslParam {
+    name: String,
+    storage_ptr: bool,
+}
+
+struct WgslFnDef {
+    del_start: usize,
+    span_end: usize,
+    name: String,
+    params: Vec<WgslParam>,
+    params_span: (usize, usize),
+    ret_text: String,
+    body: (usize, usize),
+}
+
+fn split_toplevel(bytes: &[u8], comment: &[bool], a: usize, b: usize) -> Option<Vec<(usize, usize)>> {
+    let mut segs = Vec::new();
+    let mut depth = 0i32;
+    let mut seg = a;
+    for k in a..b {
+        if comment[k] {
+            return None;
+        }
+        match bytes[k] {
+            b'(' | b'<' | b'[' => depth += 1,
+            b')' | b'>' | b']' => depth -= 1,
+            b',' if depth == 0 => {
+                segs.push((seg, k));
+                seg = k + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    segs.push((seg, b));
+    Some(segs)
+}
+
+fn collect_wgsl_fn_defs(
+    code: &str,
+    bytes: &[u8],
+    comment: &[bool],
+) -> Option<Vec<WgslFnDef>> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if comment[i] || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+            i += 1;
+            continue;
+        }
+        if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        if &code[s..i] != "fn" {
+            continue;
+        }
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        let ns = j;
+        while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+            j += 1;
+        }
+        if ns == j {
+            return None;
+        }
+        let name = code[ns..j].to_string();
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b'(' {
+            return None;
+        }
+        let open = j;
+        let mut depth = 0i32;
+        let mut close = None;
+        let mut k = open;
+        while k < bytes.len() {
+            match bytes[k] {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(k);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            if comment[k] {
+                return None;
+            }
+            k += 1;
+        }
+        let Some(close) = close else {
+            return None;
+        };
+        let Some(param_segs) = split_toplevel(bytes, comment, open + 1, close) else {
+            return None;
+        };
+        let mut params = Vec::new();
+        for (a, b) in param_segs {
+            let (ps, pe) = trim_span(bytes, a, b);
+            if ps == pe {
+                return None;
+            }
+            let mut ci = ps;
+            while ci < pe && bytes[ci] != b':' {
+                ci += 1;
+            }
+            if ci == pe {
+                return None;
+            }
+            let pname = trailing_ident(&code[ps..ci]);
+            let pty = code[ci + 1..pe].trim();
+            if !is_ident_bytes(pname.as_bytes()) || pty.is_empty() {
+                return None;
+            }
+            let storage_ptr = pty.starts_with("ptr<storage")
+                || pty.starts_with("ptr<workgroup")
+                || pty.starts_with("ptr<uniform");
+            params.push(WgslParam {
+                name: pname.to_string(),
+                storage_ptr,
+            });
+        }
+        let mut r = close + 1;
+        while r < bytes.len() && bytes[r].is_ascii_whitespace() {
+            r += 1;
+        }
+        let mut ret_text = String::new();
+        if code[r..].starts_with("->") {
+            let arrow = r;
+            r += 2;
+            while r < bytes.len() && bytes[r] != b'{' {
+                if comment[r] {
+                    return None;
+                }
+                r += 1;
+            }
+            if r >= bytes.len() {
+                return None;
+            }
+            let (ts, te) = trim_span(bytes, arrow, r);
+            if ts == te {
+                return None;
+            }
+            ret_text = code[ts..te].to_string();
+        }
+        while r < bytes.len() && bytes[r] != b'{' {
+            r += 1;
+        }
+        if r >= bytes.len() {
+            return None;
+        }
+        let body_open = r;
+        let mut depth = 0i32;
+        let mut body_close = None;
+        let mut k = body_open;
+        while k < bytes.len() {
+            if !comment[k] {
+                match bytes[k] {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            body_close = Some(k);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            k += 1;
+        }
+        let Some(body_close) = body_close else {
+            return None;
+        };
+        out.push(WgslFnDef {
+            del_start: attr_scan_start(code, bytes, comment, s),
+            span_end: body_close + 1,
+            name,
+            params,
+            params_span: (open, close),
+            ret_text,
+            body: (body_open + 1, body_close),
+        });
+    }
+    Some(out)
+}
+
+struct StoragePtrSpec<'a> {
+    code: &'a str,
+    bytes: &'a [u8],
+    fns: HashMap<&'a str, &'a WgslFnDef>,
+    ptr_names: Vec<&'a str>,
+    next: usize,
+    done: HashMap<(&'a str, Vec<String>), String>,
+    copies: Vec<(&'a str, String)>,
+}
+
+impl<'a> StoragePtrSpec<'a> {
+    fn replace_calls(&mut self, text: &str) -> Option<(String, Vec<(usize, usize, String)>)> {
+        let bytes = text.as_bytes();
+        let comment = wgsl_comment_mask(bytes);
+        let mut cuts: Vec<(usize, usize, String)> = Vec::new();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if comment[i] || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+                i += 1;
+                continue;
+            }
+            if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+                i += 1;
+                continue;
+            }
+            let s = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let name = &text[s..i];
+            if !self.ptr_names.contains(&name) {
+                continue;
+            }
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j >= bytes.len() || bytes[j] != b'(' {
+                continue;
+            }
+            let open = j;
+            let (close, segs) = top_level_call_span(bytes, open);
+            let Some(close) = close else {
+                return None;
+            };
+            let f = *self.fns.get(name)?;
+            if segs.len() != f.params.len() {
+                return None;
+            }
+            let mut keep: Vec<&str> = Vec::new();
+            let mut ptr_args: Vec<String> = Vec::new();
+            for (k, p) in f.params.iter().enumerate() {
+                let (a, b) = segs[k];
+                let (ts, te) = trim_span(bytes, a, b);
+                if (ts..te).any(|x| comment[x]) {
+                    return None;
+                }
+                let t = &text[ts..te];
+                if p.storage_ptr {
+                    ptr_args.push(simple_ptr_arg_text(text, bytes, a, b)?);
+                } else {
+                    if t.is_empty() {
+                        return None;
+                    }
+                    keep.push(t);
+                }
+            }
+            let a_name = self.ptr_names.iter().find(|n| **n == name).copied()?;
+            let copy = self.specialize(a_name, ptr_args)?;
+            cuts.push((s, close + 1, format!("{copy}({})", keep.join(", "))));
+        }
+        if cuts.is_empty() {
+            return Some((text.to_string(), cuts));
+        }
+        cuts.sort();
+        for w in cuts.windows(2) {
+            if w[0].1 > w[1].0 {
+                return None;
+            }
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0usize;
+        for (s0, e0, t) in &cuts {
+            out.push_str(&text[copied..*s0]);
+            out.push_str(t);
+            copied = *e0;
+        }
+        out.push_str(&text[copied..]);
+        Some((out, cuts))
+    }
+
+    fn specialize(&mut self, name: &'a str, ptr_args: Vec<String>) -> Option<String> {
+        if let Some(existing) = self.done.get(&(name, ptr_args.clone())) {
+            return Some(existing.clone());
+        }
+        let f = *self.fns.get(name)?;
+        let body_raw = &self.code[f.body.0..f.body.1];
+        let bbytes = body_raw.as_bytes();
+        let bcomment = wgsl_comment_mask(bbytes);
+        let mut cuts: Vec<(usize, usize, String)> = Vec::new();
+        let ptr_params: Vec<&WgslParam> = f.params.iter().filter(|p| p.storage_ptr).collect();
+        for (pi, p) in ptr_params.iter().enumerate() {
+            let arg = ptr_args.get(pi)?;
+            let pname = p.name.as_bytes();
+            let mut k = 0usize;
+            while k < bbytes.len() {
+                if bcomment[k] || bbytes[k] != pname[0] {
+                    k += 1;
+                    continue;
+                }
+                if k > 0 && (bbytes[k - 1].is_ascii_alphanumeric() || bbytes[k - 1] == b'_') {
+                    k += 1;
+                    continue;
+                }
+                let st = k;
+                let mut e = k;
+                while e < bbytes.len() && e - st < pname.len() && bbytes[e] == pname[e - st] {
+                    e += 1;
+                }
+                if e - st == pname.len()
+                    && (e >= bbytes.len()
+                        || !(bbytes[e].is_ascii_alphanumeric() || bbytes[e] == b'_'))
+                {
+                    let repl = if arg.starts_with('&') {
+                        format!("({arg})")
+                    } else {
+                        arg.clone()
+                    };
+                    cuts.push((st, e, repl));
+                    k = e;
+                    continue;
+                }
+                k += 1;
+            }
+        }
+        cuts.sort();
+        for w in cuts.windows(2) {
+            if w[0].1 > w[1].0 {
+                return None;
+            }
+        }
+        let mut body = String::with_capacity(body_raw.len());
+        let mut copied = 0usize;
+        for (s0, e0, t) in &cuts {
+            body.push_str(&body_raw[copied..*s0]);
+            body.push_str(t);
+            copied = *e0;
+        }
+        body.push_str(&body_raw[copied..]);
+        let (body, _) = self.replace_calls(&body)?;
+        let keep: Vec<String> = {
+            let bytes = self.bytes;
+            let comment = wgsl_comment_mask(bytes);
+            let (open, close) = f.params_span;
+            let segs = split_toplevel(bytes, &comment, open + 1, close)?;
+            let mut types: HashMap<String, String> = HashMap::new();
+            for (a, b) in segs {
+                let (ps, pe) = trim_span(bytes, a, b);
+                if ps == pe {
+                    return None;
+                }
+                let mut ci = ps;
+                while ci < pe && bytes[ci] != b':' {
+                    ci += 1;
+                }
+                if ci == pe {
+                    return None;
+                }
+                types.insert(
+                    trailing_ident(&self.code[ps..ci]).to_string(),
+                    self.code[ci + 1..pe].trim().to_string(),
+                );
+            }
+            f.params
+                .iter()
+                .filter(|p| !p.storage_ptr)
+                .map(|p| {
+                    let t = types.get(&p.name)?;
+                    Some(format!("{}: {}", p.name, t))
+                })
+                .collect::<Option<Vec<String>>>()?
+        };
+        let copy = format!("{}__oc{}", name, self.next);
+        self.next += 1;
+        let ret = f.ret_text.clone();
+        let text = format!("fn {copy}({}) {ret} {{{body}\n}}", keep.join(", "));
+        self.done.insert((name, ptr_args), copy.clone());
+        self.copies.push((name, text.clone()));
+        Some(copy)
+    }
+
+    fn run(&mut self) -> Option<String> {
+        let code = self.code;
+        let bytes = self.bytes;
+        let comment = wgsl_comment_mask(bytes);
+        let mut call_cuts: Vec<(usize, usize, String)> = Vec::new();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if comment[i] || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+                i += 1;
+                continue;
+            }
+            if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+                i += 1;
+                continue;
+            }
+            let s = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let name = &code[s..i];
+            let is_ptr = self.ptr_names.contains(&name);
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if !is_ptr || j >= bytes.len() || bytes[j] != b'(' {
+                continue;
+            }
+            let f = *self.fns.get(name)?;
+            if self
+                .ptr_names
+                .iter()
+                .any(|n| (self.fns[*n].del_start..self.fns[*n].span_end).contains(&s))
+            {
+                continue;
+            }
+            let open = j;
+            let (close, segs) = top_level_call_span(bytes, open);
+            let Some(close) = close else {
+                return None;
+            };
+            if segs.len() != f.params.len() {
+                return None;
+            }
+            let mut keep: Vec<&str> = Vec::new();
+            let mut ptr_args: Vec<String> = Vec::new();
+            for (k, p) in f.params.iter().enumerate() {
+                let (a, b) = segs[k];
+                let (ts, te) = trim_span(bytes, a, b);
+                if (ts..te).any(|x| comment[x]) {
+                    return None;
+                }
+                let t = &code[ts..te];
+                if p.storage_ptr {
+                    ptr_args.push(simple_ptr_arg_text(code, bytes, a, b)?);
+                } else {
+                    if t.is_empty() {
+                        return None;
+                    }
+                    keep.push(t);
+                }
+            }
+            let copy = self.specialize(name, ptr_args)?;
+            call_cuts.push((s, close + 1, format!("{copy}({})", keep.join(", "))));
+        }
+        let mut cuts: Vec<(usize, usize, String)> = call_cuts;
+        for f in self.fns.values() {
+            if !f.params.iter().any(|p| p.storage_ptr) {
+                continue;
+            }
+            let mut repl = String::new();
+            for (owner, text) in &self.copies {
+                if *owner == f.name {
+                    repl.push('\n');
+                    repl.push_str(text);
+                }
+            }
+            cuts.push((f.del_start, f.span_end, repl));
+        }
+        cuts.sort();
+        for w in cuts.windows(2) {
+            if w[0].1 > w[1].0 {
+                return None;
+            }
+        }
+        let mut out = String::with_capacity(code.len());
+        let mut copied = 0usize;
+        for (s0, e0, t) in &cuts {
+            out.push_str(&code[copied..*s0]);
+            out.push_str(t);
+            copied = *e0;
+        }
+        out.push_str(&code[copied..]);
+        Some(out)
+    }
+}
+
+fn normalize_storage_ptr_params(code: &str) -> String {
+    if code.contains("__oc") {
+        return code.to_string();
+    }
+    let bytes = code.as_bytes();
+    let comment = wgsl_comment_mask(bytes);
+    let Some(fns) = collect_wgsl_fn_defs(code, bytes, &comment) else {
+        return code.to_string();
+    };
+    let mut by_name: HashMap<&str, &WgslFnDef> = HashMap::new();
+    for f in &fns {
+        if by_name.insert(f.name.as_str(), f).is_some() {
+            return code.to_string();
+        }
+    }
+    let ptr_names: Vec<&str> = fns
+        .iter()
+        .filter(|f| f.params.iter().any(|p| p.storage_ptr))
+        .map(|f| f.name.as_str())
+        .collect();
+    if ptr_names.is_empty() {
+        return code.to_string();
+    }
+    let mut spec = StoragePtrSpec {
+        code,
+        bytes,
+        fns: by_name,
+        ptr_names,
+        next: 0,
+        done: HashMap::new(),
+        copies: Vec::new(),
+    };
+    spec.run().unwrap_or_else(|| code.to_string())
+}
+
 fn constants_of(stage: &Value) -> Result<Vec<(&str, f64)>> {
     let mut out = Vec::new();
     if let Some(map) = stage.get("constants").and_then(Value::as_object) {
@@ -2382,10 +3514,48 @@ fn constants_of(stage: &Value) -> Result<Vec<(&str, f64)>> {
 
 // ── readback ────────────────────────────────────────────────────────
 
-fn readback_rgba(rt: &WgpuRuntime, tex: &Texture, w: u32, h: u32) -> Result<Vec<u8>> {
-    let bpr = w * 4;
+fn half_f32(h: u16) -> f32 {
+    let sign = ((h >> 15) & 1) as u32;
+    let exp = ((h >> 10) & 0x1f) as u32;
+    let frac = (h & 0x3ff) as u32;
+    let bits = if exp == 0 {
+        if frac == 0 {
+            sign << 31
+        } else {
+            let mut e = 0u32;
+            let mut m = frac;
+            while m & 0x400 == 0 {
+                m <<= 1;
+                e += 1;
+            }
+            (sign << 31) | ((113 - e) << 23) | ((m & 0x3ff) << 13)
+        }
+    } else if exp == 31 {
+        (sign << 31) | (0xff << 23) | (frac << 13)
+    } else {
+        (sign << 31) | ((exp + 112) << 23) | (frac << 13)
+    };
+    f32::from_bits(bits)
+}
+
+/// 回读以纹理真实 size/format 为准：bytes/px 按格式计算，bgra8 做 BGRA→RGBA
+/// 通道重排，rgba16float 做确定性 half→u8（clamp 0..1）转换；其余格式直接
+/// 报错（回读契约是 RGBA8）。
+fn readback_rgba(rt: &WgpuRuntime, tex: &Texture) -> Result<Vec<u8>> {
+    let size = tex.size();
+    let (w, h) = (size.width, size.height);
+    let (bpp, swap_bgra, half) = match tex.format() {
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => (4usize, false, false),
+        TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => (4, true, false),
+        TextureFormat::Rgba16Float => (8, false, true),
+        f => bail!("opencat-wgpu-readback: 不支持的输出格式 {f:?}（支持 rgba8/bgra8/rgba16float）"),
+    };
+    let row = w as usize * 4;
+    let bpr = w as usize * bpp;
     let bpr_aligned = bpr.div_ceil(256) * 256;
-    let size = bpr_aligned as u64 * h as u64;
+    let size = (bpr_aligned as u64)
+        .checked_mul(h as u64)
+        .ok_or_else(|| anyhow!("opencat-wgpu-readback: buffer 大小溢出"))?;
     let read_buf = rt.device.create_buffer(&BufferDescriptor {
         label: Some("opencat-wgpu-readback"),
         size,
@@ -2401,7 +3571,7 @@ fn readback_rgba(rt: &WgpuRuntime, tex: &Texture, w: u32, h: u32) -> Result<Vec<
             buffer: &read_buf,
             layout: TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(bpr_aligned),
+                bytes_per_row: Some(bpr_aligned as u32),
                 rows_per_image: None,
             },
         },
@@ -2428,16 +3598,28 @@ fn readback_rgba(rt: &WgpuRuntime, tex: &Texture, w: u32, h: u32) -> Result<Vec<
         .map_err(|e| anyhow!("wgpu readback: get_mapped_range 失败: {e}"))?
         .to_vec();
     read_buf.unmap();
-    // 行重排（256 对齐）+ BGRA→RGBA。
-    let mut rgba = vec![0u8; (w * h * 4) as usize];
-    for row in 0..h as usize {
-        let src = &data[row * bpr_aligned as usize..row * bpr_aligned as usize + bpr as usize];
-        let dst = &mut rgba[row * bpr as usize..(row + 1) * bpr as usize];
-        for px in 0..(bpr as usize) / 4 {
-            dst[px * 4] = src[px * 4 + 2];
-            dst[px * 4 + 1] = src[px * 4 + 1];
-            dst[px * 4 + 2] = src[px * 4];
-            dst[px * 4 + 3] = src[px * 4 + 3];
+    // 行重排（256 对齐）+ 通道重排/格式转换。
+    let mut rgba = vec![0u8; row * h as usize];
+    for r in 0..h as usize {
+        let src = &data[r * bpr_aligned..r * bpr_aligned + bpr];
+        let dst = &mut rgba[r * row..(r + 1) * row];
+        if half {
+            for px in 0..w as usize {
+                for c in 0..4 {
+                    let bits = u16::from_le_bytes([src[px * 8 + c * 2], src[px * 8 + c * 2 + 1]]);
+                    let v = half_f32(bits).clamp(0.0, 1.0);
+                    dst[px * 4 + c] = (v * 255.0 + 0.5) as u8;
+                }
+            }
+        } else if swap_bgra {
+            for px in 0..w as usize {
+                dst[px * 4] = src[px * 4 + 2];
+                dst[px * 4 + 1] = src[px * 4 + 1];
+                dst[px * 4 + 2] = src[px * 4];
+                dst[px * 4 + 3] = src[px * 4 + 3];
+            }
+        } else {
+            dst.copy_from_slice(src);
         }
     }
     Ok(rgba)

@@ -389,6 +389,15 @@ fn raster_canvas_png(store: &Store, args: &[Value<'_>]) -> anyhow::Result<usize>
     Ok(bytes.len())
 }
 
+fn canvas_command_count(store: &Store, args: &[Value<'_>]) -> anyhow::Result<i32> {
+    let id = string_arg(args, 0)?;
+    let mut guard = store.lock().map_err(|e| anyhow!("store lock: {e}"))?;
+    Ok(guard
+        .canvas_commands(&id)
+        .map(|canvas| canvas.commands.len())
+        .unwrap_or(0) as i32)
+}
+
 pub struct RqJsContext {
     context: Context,
     store: Store,
@@ -525,6 +534,14 @@ impl JsContext for RqJsContext {
                 })
             })?;
             globals.set("__opencatRasterCanvasPNG", png)?;
+
+            let count_store = store.clone();
+            let count = Function::new(ctx.clone(), move |Rest(args): Rest<Value>| {
+                canvas_command_count(&count_store, &args).map_err(|e| {
+                    JsError::new_from_js_message("canvasCommandCount", "args", &e.to_string())
+                })
+            })?;
+            globals.set("__opencatCanvasCommandCount", count)?;
 
             let reset_store = store.clone();
             let reset = Function::new(ctx.clone(), move |Rest(args): Rest<Value>| {

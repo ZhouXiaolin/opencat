@@ -1015,8 +1015,11 @@ mod backend_dispatch_tests {
             W::CANVAS_CONFIGURE,
             &cat(&[&le32(fmt_r)[..], &[0][..], &le32(0)[..]]),
         );
-        // CANVAS_GET_CURRENT_TEXTURE {handle}
-        push(W::CANVAS_GET_CURRENT_TEXTURE, &le32(100));
+        // CANVAS_GET_CURRENT_TEXTURE {handle, width, height}（尺寸随行）
+        push(
+            W::CANVAS_GET_CURRENT_TEXTURE,
+            &cat(&[&le32(100)[..], &le32(8)[..], &le32(8)[..]]),
+        );
         // TEXTURE_VIEW_CREATE {handle, texture, desc_range}
         push(
             W::TEXTURE_VIEW_CREATE,

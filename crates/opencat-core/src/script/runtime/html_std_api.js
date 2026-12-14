@@ -3035,10 +3035,16 @@
         extractDone = true;
         globalThis.__ocHtmlExtractDone = true;
         // CSS-in-JS 收集：页面库运行时建 `<style>` 元素（style-loader 的
-        // CSS import、styled-components 等）append 到 document.head/根子树
-        // ——html 通道的级联在提取期只有静态 css_text，运行时注入若无
-        // 通道整类样式丢失（remotion 语料 .root 背景/字号全黑屏的根因）。
-        // 按级联顺序并进 css 尾层（head 内 append 顺序=源序）。
+        // CSS import、styled-components、lil-gui 的 injectStyle 等）挂进
+        // document.head/根子树——html 通道的级联在提取期只有静态 css_text，
+        // 运行时注入若无通道整类样式丢失（remotion 语料 .root 背景/字号全
+        // 黑屏的根因）。层序按浏览器 appendChild/insertBefore 语义：lil-gui
+        // 的 `head.insertBefore(style, 首个 link/style)` 把注入表放在静态
+        // 样式表**之前**（02 的 `.lil-gui.root{top:20px;right:28px}` 要压
+        // 过它自带的 `.lil-gui.autoPlace{top:0;right:15px}`），这里并入
+        // css 首层；append 到尾的注入面（style-loader 语义）同 specificity
+        // 时会被静态表压掉，属已知取舍——覆盖式注入库都用高 specificity
+        // 或 inline style，语料未见回归。
         var runtimeCss = '';
         function collectStyle(el, depth) {
             if (!el || depth > 24) return;
@@ -3057,7 +3063,7 @@
         return {
             html: true,
             meta: seed ? seed.meta : {},
-            css: runtimeCss ? (baseCss ? baseCss + '\n' + runtimeCss : runtimeCss) : baseCss,
+            css: runtimeCss ? (baseCss ? runtimeCss + baseCss : runtimeCss) : baseCss,
             // from_extract 的 tree 是 `Vec<DomElement>`（多根约定）：单根包数组。
             tree: [serializeNode(rootFace)],
         };

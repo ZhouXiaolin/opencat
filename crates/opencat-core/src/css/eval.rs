@@ -552,6 +552,10 @@ pub(crate) fn dimension_to_px(value: f32, unit: &str, ctx: &EvalContext) -> Opti
         "vh" => value * ctx.viewport.1 / 100.0,
         "vmin" => value * ctx.viewport.0.min(ctx.viewport.1) / 100.0,
         "vmax" => value * ctx.viewport.0.max(ctx.viewport.1) / 100.0,
+        "lvw" | "svw" | "dvw" => value * ctx.viewport.0 / 100.0,
+        "lvh" | "svh" | "dvh" => value * ctx.viewport.1 / 100.0,
+        "lvmin" | "svmin" | "dvmin" => value * ctx.viewport.0.min(ctx.viewport.1) / 100.0,
+        "lvmax" | "svmax" | "dvmax" => value * ctx.viewport.0.max(ctx.viewport.1) / 100.0,
         "cqw" => value * ctx.query_size().0 / 100.0,
         "cqh" => value * ctx.query_size().1 / 100.0,
         _ => return None,
@@ -569,6 +573,18 @@ pub(crate) fn length_to_px(len: LengthValue, ctx: &EvalContext) -> Option<f32> {
         LengthValue::Vh(v) => v * ctx.viewport.1 / 100.0,
         LengthValue::Vmin(v) => v * ctx.viewport.0.min(ctx.viewport.1) / 100.0,
         LengthValue::Vmax(v) => v * ctx.viewport.0.max(ctx.viewport.1) / 100.0,
+        LengthValue::Lvw(v) | LengthValue::Svw(v) | LengthValue::Dvw(v) => {
+            v * ctx.viewport.0 / 100.0
+        }
+        LengthValue::Lvh(v) | LengthValue::Svh(v) | LengthValue::Dvh(v) => {
+            v * ctx.viewport.1 / 100.0
+        }
+        LengthValue::Lvmin(v) | LengthValue::Svmin(v) | LengthValue::Dvmin(v) => {
+            v * ctx.viewport.0.min(ctx.viewport.1) / 100.0
+        }
+        LengthValue::Lvmax(v) | LengthValue::Svmax(v) | LengthValue::Dvmax(v) => {
+            v * ctx.viewport.0.max(ctx.viewport.1) / 100.0
+        }
         LengthValue::Cqw(v) => v * ctx.query_size().0 / 100.0,
         LengthValue::Cqh(v) => v * ctx.query_size().1 / 100.0,
         _ => return None,

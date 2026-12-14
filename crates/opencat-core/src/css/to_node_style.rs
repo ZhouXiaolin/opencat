@@ -95,6 +95,18 @@ fn lp_to_len_percent(lp: &LengthPercentage, ctx: &EvalContext) -> Option<LenPerc
             LengthValue::Ch(v) => LenPercent::Px(v * 0.6 * ctx.em_base),
             LengthValue::Vw(v) => LenPercent::Px(v * ctx.viewport.0 / 100.0),
             LengthValue::Vh(v) => LenPercent::Px(v * ctx.viewport.1 / 100.0),
+            LengthValue::Lvw(v) | LengthValue::Svw(v) | LengthValue::Dvw(v) => {
+                LenPercent::Px(v * ctx.viewport.0 / 100.0)
+            }
+            LengthValue::Lvh(v) | LengthValue::Svh(v) | LengthValue::Dvh(v) => {
+                LenPercent::Px(v * ctx.viewport.1 / 100.0)
+            }
+            LengthValue::Lvmin(v) | LengthValue::Svmin(v) | LengthValue::Dvmin(v) => {
+                LenPercent::Px(v * ctx.viewport.0.min(ctx.viewport.1) / 100.0)
+            }
+            LengthValue::Lvmax(v) | LengthValue::Svmax(v) | LengthValue::Dvmax(v) => {
+                LenPercent::Px(v * ctx.viewport.0.max(ctx.viewport.1) / 100.0)
+            }
             LengthValue::Cqw(v) => LenPercent::Px(v * ctx.query_size().0 / 100.0),
             LengthValue::Cqh(v) => LenPercent::Px(v * ctx.query_size().1 / 100.0),
             _ => return None,
@@ -724,8 +736,12 @@ pub fn apply_property(
             },
             CssLineHeight::Normal => {}
         },
-        Property::LetterSpacing(v) => {
-            if let Spacing::Length(len) = v {
+        Property::LetterSpacing(v) => match v {
+            Spacing::Normal => {
+                style.letter_spacing = Some(0.0);
+                style.letter_spacing_em = None;
+            }
+            Spacing::Length(len) => {
                 // em 相对本元素字号（tracking-[-0.02em] 在 108px 字号下是
                 // -2.16px）；走 letter_spacing_em 由 resolve_text_style 按
                 // text_px 折算，rem/其余单位按根基准换 px。
@@ -738,7 +754,7 @@ pub fn apply_property(
                     }
                 }
             }
-        }
+        },
         Property::TextAlign(v) => {
             style.text_align = Some(match v {
                 CssTextAlign::Left | CssTextAlign::Start => TextAlign::Left,
@@ -1929,6 +1945,18 @@ fn length_value_to_px(v: &LengthValue, ctx: &EvalContext) -> f32 {
         LengthValue::Vh(x) => x * ctx.viewport.1 / 100.0,
         LengthValue::Vmin(x) => x * ctx.viewport.0.min(ctx.viewport.1) / 100.0,
         LengthValue::Vmax(x) => x * ctx.viewport.0.max(ctx.viewport.1) / 100.0,
+        LengthValue::Lvw(x) | LengthValue::Svw(x) | LengthValue::Dvw(x) => {
+            x * ctx.viewport.0 / 100.0
+        }
+        LengthValue::Lvh(x) | LengthValue::Svh(x) | LengthValue::Dvh(x) => {
+            x * ctx.viewport.1 / 100.0
+        }
+        LengthValue::Lvmin(x) | LengthValue::Svmin(x) | LengthValue::Dvmin(x) => {
+            x * ctx.viewport.0.min(ctx.viewport.1) / 100.0
+        }
+        LengthValue::Lvmax(x) | LengthValue::Svmax(x) | LengthValue::Dvmax(x) => {
+            x * ctx.viewport.0.max(ctx.viewport.1) / 100.0
+        }
         LengthValue::Cqw(x) => x * ctx.query_size().0 / 100.0,
         LengthValue::Cqh(x) => x * ctx.query_size().1 / 100.0,
         LengthValue::Pt(x) => x * 96.0 / 72.0,

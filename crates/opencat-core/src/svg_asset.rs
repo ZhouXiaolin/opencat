@@ -94,10 +94,10 @@ fn svg_text(bytes: &[u8]) -> Option<&str> {
     text.trim_start().starts_with('<').then_some(text)
 }
 
-/// img 语义的字体作用域：显式置空文档字体作用域，parse_tree 落回系统
-/// 扫描。浏览器里 `<img>` svg 是隔离文档——@font-face web 字体不可见，
-/// 只认系统/内部资源；不隔离的话脚本桥（Image 解码发生在 frame 的
-/// scope_font_db 内）会把文档字体泄漏进 img svg。
+// img 语义的字体作用域：显式置空文档字体作用域，parse_tree 落回系统
+// 扫描。浏览器里 `<img>` svg 是隔离文档——@font-face web 字体不可见，
+// 只认系统/内部资源；不隔离的话脚本桥（Image 解码发生在 frame 的
+// scope_font_db 内）会把文档字体泄漏进 img svg。
 thread_local! {
     static IMG_SCOPE_DB: std::sync::Arc<fontdb::Database> =
         std::sync::Arc::new(fontdb::Database::new());

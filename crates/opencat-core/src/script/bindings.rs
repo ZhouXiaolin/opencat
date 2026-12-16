@@ -784,39 +784,39 @@ macro_rules! for_each_binding {
             Ok(())
         }}
 
-        /// JS 侧编码好的整条命令（[opcode][payload]）原样追加——core 不解释。
+        // JS 侧编码好的整条命令（[opcode][payload]）原样追加——core 不解释。
         $binding! { cmd $store gl_stream_emit (target_id: String, cmd: Vec<u8>) -> () {
             $store . gl_stream_emit(&target_id, cmd)
         }}
 
-        /// intern 大块数据（buffer/纹理/shader 源码），返回 range id。
+        // intern 大块数据（buffer/纹理/shader 源码），返回 range id。
         $binding! { cmd $store gl_stream_intern (target_id: String, data: Vec<u8>) -> u32 {
             $store . gl_stream_intern(&target_id, data)
         }}
 
-        /// 分配 GL 资源句柄（realm 级单调）。
+        // 分配 GL 资源句柄（realm 级单调）。
         $binding! { cmd $store gl_alloc_handle () -> u32 {
             Ok($store.gl_alloc_handle())
         }}
 
-        /// 句柄序归零（html 通道帧首：页脚本每帧重放、按同序重建资源——
-        /// 句柄逐帧稳定，执行器按句柄复用 GL 对象而不是逐帧新建泄漏）。
+        // 句柄序归零（html 通道帧首：页脚本每帧重放、按同序重建资源——
+        // 句柄逐帧稳定，执行器按句柄复用 GL 对象而不是逐帧新建泄漏）。
         $binding! { cmd $store gl_reset_handles () -> () {
             $store.gl_reset_handles();
             Ok(())
         }}
 
-        /// html 持久文档（init-once）声明：DOM 状态跨帧留在 store（见
-        /// `MutationStore::persist_frame_state`）。html_std_api.js 初始化时调一次。
+        // html 持久文档（init-once）声明：DOM 状态跨帧留在 store（见
+        // `MutationStore::persist_frame_state`）。html_std_api.js 初始化时调一次。
         $binding! { cmd $store persist_frame_state () -> () {
             $store.persist_frame_state();
             Ok(())
         }}
 
-        /// 运行期 `appendChild` 的宿主子树上报（html 通道）：JS 侧把宿主
-        /// 当前的 element 子树整体序列化（DomElement JSON，与 extract 的
-        /// tree 同形）连同宿主祖先链一起交给 store，resolve 期按它重建
-        /// 宿主的 children（走完整 build_node 链路，CSS/继承不缺位）。
+        // 运行期 `appendChild` 的宿主子树上报（html 通道）：JS 侧把宿主
+        // 当前的 element 子树整体序列化（DomElement JSON，与 extract 的
+        // tree 同形）连同宿主祖先链一起交给 store，resolve 期按它重建
+        // 宿主的 children（走完整 build_node 链路，CSS/继承不缺位）。
         $binding! { cmd $store html_set_children (host_id: String, chain: Vec<crate::script::mutations::ChainNode>, children: Vec<serde_json::Value>) -> () {
             $store.record_child_override(
                 &host_id,
@@ -825,8 +825,8 @@ macro_rules! for_each_binding {
             Ok(())
         }}
 
-        /// 真 GL 反射：link 后 three 立刻同步枚举 active uniform/attribute。
-        /// 反射器由宿主注入（engine 拿 GL 上下文向驱动问询），core 只转发。
+        // 真 GL 反射：link 后 three 立刻同步枚举 active uniform/attribute。
+        // 反射器由宿主注入（engine 拿 GL 上下文向驱动问询），core 只转发。
         $binding! { qry $store glsl_reflect (vs: String, fs: String) -> serde_json::Value {
             $store.glsl_reflect(&vs, &fs)
         }}

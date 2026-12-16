@@ -60,7 +60,6 @@ impl WebAppServer {
                 match stream {
                     Ok(stream) => {
                         let routes = routes.clone();
-                        let shutdown = Arc::clone(&server_shutdown);
                         let _ = thread::spawn(move || {
                             let _ = handle_static_request(stream, &routes);
                         });

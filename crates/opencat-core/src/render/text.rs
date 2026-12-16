@@ -403,7 +403,7 @@ fn render_clipped_background_text(
     );
     let bg_box = clipped_text_ink_box(item, &raster);
     ctx.builder.push(DrawOp::Save);
-    emit_glyph_clip(ctx, item, &raster);
+    let _ = emit_glyph_clip(ctx, item, &raster);
     super::paint_background_box(
         &mut ctx.builder,
         ctx.catalog,

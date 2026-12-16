@@ -8,10 +8,9 @@ use anyhow::{Context, Result, anyhow};
 use std::sync::Arc;
 
 use opencat::{
-    EngineDrawExecutor, EngineJsContext, EngineLoader, GeneratedImageCache, MediaContext,
-    build_audio_track_from_pipeline, duration_secs_to_frames, generated_image_cache_from_env, open,
+    EngineDrawExecutor, GeneratedImageCache, MediaContext,
+    build_audio_track_from_pipeline, duration_secs_to_frames, generated_image_cache_from_env,
 };
-use opencat_core::script::js_context::JsContext;
 use opencat_engine::present::{PreviewFrame, PreviewPresenter, WindowHandle};
 #[cfg(target_os = "linux")]
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};

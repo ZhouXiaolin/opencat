@@ -46,7 +46,6 @@ struct BundleInst {
     header: v8::Global<v8::Function>,
     row: v8::Global<v8::Function>,
     set_caps: v8::Global<v8::Function>,
-    next: v8::Global<v8::Function>,
     set_prng: v8::Global<v8::Function>,
     /// 已装载的 capture 帧（args_json 的 Arc 指针指纹）：同帧所有行共享
     /// 同一 Arc，指针相等 = capture 已装载，跳过 set_caps + JSON 重解析。
@@ -126,13 +125,12 @@ impl JsWorker for V8Worker {
         let header = member("__ocHeader")?;
         let row = member("__ocRow")?;
         let set_caps = member("__ocSetCaps")?;
-        let next = member("__ocNext")?;
+        let _ = member("__ocNext")?;
         let set_prng = member("__ocSetPrng")?;
         let inst = BundleInst {
             header,
             row,
             set_caps,
-            next,
             set_prng,
             caps_key: None,
         };

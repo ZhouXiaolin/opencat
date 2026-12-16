@@ -26,7 +26,6 @@ use opencat_core::parse::html::{HtmlScript, parse_html, scope_composition_css};
 use opencat_core::parse::hyperframes;
 use opencat_core::script::dispatch::{binding_shim_js, dispatch_binding};
 use opencat_core::script::js_context::JsContext;
-use opencat_core::script::runtime::install_runtime;
 
 /// Parse an HTML composition source into a [`ParsedComposition`].
 pub fn parse_with_base_dir(input: &str, base_dir: Option<&Path>) -> Result<ParsedComposition> {
@@ -344,7 +343,7 @@ pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Resul
     // → 文档字体清单：提取期 measureText 与渲染期排版用同一批字体。
     let imported = expand_css_imports(base, &css_text)?;
     css_text.push_str(&imported);
-    let (mut css_fonts, declared_families) = css_font_faces(base, &css_text)?;
+    let (css_fonts, declared_families) = css_font_faces(base, &css_text)?;
     let css_fonts = append_default_html_fonts(base, &css_text, css_fonts, &declared_families);
 
     let seed = json!({
@@ -392,7 +391,7 @@ pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Resul
     let (mut extract, driver) = opencat_core::text::scope_font_db(
         &db,
         || -> Result<(Value, String)> {
-            let mut ctx = EngineJsContext::new()?;
+            let ctx = EngineJsContext::new()?;
             ctx.eval(
             "globalThis.ctx = globalThis.ctx || {\
              global:{time:0, duration:0, frame:0}, current:{time:0, duration:0, frame:0}, \

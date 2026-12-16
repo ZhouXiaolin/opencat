@@ -266,7 +266,7 @@ impl MediaContext {
         let pool_key = self
             .prefetch
             .as_ref()
-            .map(|pool| {
+            .map(|_pool| {
                 crate::media::prefetch::PrefetchKey::new(path, target_time_micros, scale_target)
             });
         if let (Some(pool), Some(key)) = (&self.prefetch, &pool_key) {

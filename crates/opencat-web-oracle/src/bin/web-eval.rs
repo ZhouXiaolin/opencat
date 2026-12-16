@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Parser;
 use opencat_web_oracle::{
     BrowserHarness, BrowserTestEnv, WebAppServer, repo_root, web_envelope_for_oracle,
@@ -53,7 +53,7 @@ fn main() -> Result<()> {
         .or_else(|| input.parent().map(PathBuf::from));
     let envelope = web_envelope_for_oracle(&source, base_dir.as_deref())?;
 
-    let Some(env) = BrowserTestEnv::detect()? else {
+    let Some(_env) = BrowserTestEnv::detect()? else {
         anyhow::bail!("no browser env");
     };
     let runtime = tokio::runtime::Runtime::new()?;

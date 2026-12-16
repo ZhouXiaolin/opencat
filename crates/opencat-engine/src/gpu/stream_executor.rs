@@ -101,8 +101,6 @@ impl StreamBuckets {
     }
 }
 
-/// 一条流的命令帧字段（`GpuStream.ops` 的内层结构）。
-use opencat_core::ir::GpuOpFrame;
 
 /// 一次流执行的输出：颜色纹理 + 挂着它的 FBO（含深度附件）+ 尺寸。
 /// 携带尺寸是为了归还 [`GpuStreamExecutor::recycle`] 复用池时按 canvas
@@ -1931,7 +1929,7 @@ impl<'a> Replay<'a> {
                         let internal = rd_i32(self.ops, &mut p);
                         let w = rd_u32(self.ops, &mut p);
                         let h = rd_u32(self.ops, &mut p);
-                        let rb = ex
+                        let _rb = ex
                             .bound_renderbuffer(glow::RENDERBUFFER)
                             .and_then(|rh| ex.obj_renderbuffers.get(&rh).copied())
                             .ok_or_else(|| anyhow!("RENDERBUFFER_STORAGE 无客户端绑定渲染缓冲"))?;

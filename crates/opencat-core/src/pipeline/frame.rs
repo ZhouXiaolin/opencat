@@ -354,7 +354,7 @@ pub fn render_frame_with_state(
             "3" => {
                 let mut stack: Vec<(f32, f32)> = Vec::new();
                 let (mut tx, mut ty) = (0.0f32, 0.0f32);
-                for (i, op) in frame.ops.iter().enumerate() {
+                for op in frame.ops.iter() {
                     match op {
                         crate::ir::draw_op::DrawOp::Save
                         | crate::ir::draw_op::DrawOp::SaveLayer { .. }

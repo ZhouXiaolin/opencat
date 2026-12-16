@@ -145,7 +145,7 @@ fn parse_clauses(text: &str) -> Option<Clauses> {
     // name → 数据共享类别（1=shared 2=firstprivate 3=private），防同名字
     // 跨类别重复（OpenMP：一个名单项不得出现在两个子句里）。
     let mut kinds: Vec<(String, u8)> = Vec::new();
-    let mut push_names = |kinds: &mut Vec<(String, u8)>,
+    let push_names = |kinds: &mut Vec<(String, u8)>,
                           kind: u8,
                           slot: &mut Vec<String>,
                           names: Vec<String>|
@@ -599,7 +599,7 @@ fn find_next_for<'a>(
 /// 内层可重放的 canonical for 巢：各层 (header, body) 文本。
 /// init/test/update 缺失或 body 非 block 或 for..in/of → 拒（非 canonical）。
 fn collect_levels(source: &str, fs: &ForStatement<'_>, out: &mut Vec<(String, String)>) -> bool {
-    let (Some(init), Some(test), Some(update)) = (&fs.init, &fs.test, &fs.update) else {
+    let (Some(init), Some(_test), Some(update)) = (&fs.init, &fs.test, &fs.update) else {
         return false;
     };
     let Statement::BlockStatement(block) = &fs.body else {
@@ -709,7 +709,7 @@ fn zero_arg_calls(semantic: &Semantic<'_>, span: Span) -> Vec<String> {
 /// span 内声明的局部量（`alpha.toFixed(3)` 的 alpha 是行内数字）。
 fn ctx_user_names(semantic: &Semantic<'_>, scoping: &Scoping, span: Span) -> Vec<String> {
     let mut out = Vec::new();
-    let mut is_ctx_receiver = |id: &oxc_ast::ast::IdentifierReference<'_>| -> bool {
+    let is_ctx_receiver = |id: &oxc_ast::ast::IdentifierReference<'_>| -> bool {
         if id.is_global_reference(scoping) {
             return !JS_GLOBAL_BUILTINS.contains(&id.name.as_str());
         }
@@ -787,7 +787,7 @@ fn resolved_decl_spans(
 /// 组装一处标注的分析产物。失败 = None（该处不变换）。
 fn build_site(
     source: &str,
-    program: &Program<'_>,
+    _program: &Program<'_>,
     semantic: &Semantic<'_>,
     fs: &ForStatement<'_>,
     clauses: Clauses,
@@ -1182,7 +1182,7 @@ pub fn transform(source: &str) -> Cow<'_, str> {
 fn build_ir(site: &LoopSite) -> Option<(JsonValue, String)> {
     let clauses = &site.clauses;
     let mut arg_names: Vec<String> = Vec::new();
-    let mut push_cap = |out: &mut Vec<String>, n: &str| {
+    let push_cap = |out: &mut Vec<String>, n: &str| {
         if !out.iter().any(|x| x == n) {
             out.push(n.to_string());
         }

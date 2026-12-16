@@ -20,7 +20,7 @@ use ffmpeg_next::{
     ChannelLayout, codec, format, frame,
     software::{
         resampling::context::Context as ResamplingContext,
-        scaling::{context::Context as ScalingContext, flag::Flags as ScalingFlags},
+        scaling::flag::Flags as ScalingFlags,
     },
     util::format::{
         pixel::Pixel,
@@ -647,9 +647,9 @@ impl YuvRgbScaler {
             set_opt(
                 ptr,
                 "src_format",
-                i64::from(unsafe {
-                    std::mem::transmute::<sys::AVPixelFormat, std::os::raw::c_int>(src_fmt)
-                }),
+                i64::from(std::mem::transmute::<sys::AVPixelFormat, std::os::raw::c_int>(
+                    src_fmt,
+                )),
             );
             set_opt(ptr, "dstw", i64::from(dst_w));
             set_opt(ptr, "dsth", i64::from(dst_h));
@@ -657,9 +657,9 @@ impl YuvRgbScaler {
             set_opt(
                 ptr,
                 "dst_format",
-                i64::from(unsafe {
-                    std::mem::transmute::<sys::AVPixelFormat, std::os::raw::c_int>(dst_fmt)
-                }),
+                i64::from(std::mem::transmute::<sys::AVPixelFormat, std::os::raw::c_int>(
+                    dst_fmt,
+                )),
             );
             set_opt(ptr, "flags", i64::from(flags.bits()));
             // srcRange semantics (libswscale/swscale.h): 1 = jpeg/full, 0 =

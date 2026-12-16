@@ -327,16 +327,18 @@ fn load_egl() -> std::result::Result<Egl, String> {
     unsafe fn resolve_opt_query_display_attrib(
         get_proc: unsafe extern "system" fn(*const c_char) -> *const c_void,
     ) -> Option<unsafe extern "system" fn(Display, i32, *mut c_void) -> u32> {
-        let core = get_proc(c"eglQueryDisplayAttrib".as_ptr().cast());
-        let khr = get_proc(c"eglQueryDisplayAttribKHR".as_ptr().cast());
+        let core = unsafe { get_proc(c"eglQueryDisplayAttrib".as_ptr().cast()) };
+        let khr = unsafe { get_proc(c"eglQueryDisplayAttribKHR".as_ptr().cast()) };
         let sym = if core.is_null() { khr } else { core };
         if sym.is_null() {
             return None;
         }
-        Some(std::mem::transmute::<
-            *const c_void,
-            unsafe extern "system" fn(Display, i32, *mut c_void) -> u32,
-        >(sym))
+        Some(unsafe {
+            std::mem::transmute::<
+                *const c_void,
+                unsafe extern "system" fn(Display, i32, *mut c_void) -> u32,
+            >(sym)
+        })
     }
     /// 从动态加载的 libEGL 模块导出表取符号（Windows：无 libc dlsym）。
     /// `module == 0`（无模块句柄）返回 `None`。
@@ -424,16 +426,6 @@ fn load_egl() -> std::result::Result<Egl, String> {
                 return Err(format!("angle: {} unresolved", $name));
             }
             unsafe { std::mem::transmute::<*const c_void, _>(p) }
-        }};
-    }
-    macro_rules! resolve_opt {
-        ($name:literal, $ty:ty) => {{
-            let p = unsafe { get_proc(concat!($name, "\0").as_ptr().cast()) };
-            if p.is_null() {
-                None
-            } else {
-                Some(unsafe { std::mem::transmute::<*const c_void, $ty>(p) })
-            }
         }};
     }
     // 设备查询入口：Electron 的 ANGLE 把 `eglQueryDisplayAttribEXT` 等
@@ -536,7 +528,7 @@ impl AngleContext {
     /// 建 ANGLE 离屏上下文并 make current（glow 的入口解析要求 current）。
     pub fn offscreen() -> Result<Self> {
         // 创建段全程串行（见 SESSION_INIT_LOCK 文档）。
-        let init_guard = SESSION_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _init_guard = SESSION_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let egl = egl()?;
         #[cfg(target_os = "macos")]
         let device = egl.device;

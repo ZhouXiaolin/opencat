@@ -34,15 +34,15 @@ use opencat_core::ir::draw_types::TableRange;
 use opencat_core::ir::gpu_stream::{GpuStream, wgpu_opcode as W};
 use serde_json::Value;
 use wgpu::{
-    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroup, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBinding,
     BufferBindingType, BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites,
     CommandEncoder, CommandEncoderDescriptor, CompareFunction, ComputePass, ComputePassDescriptor,
     ComputePipeline, DepthBiasState, DepthStencilState, DeviceDescriptor, Extent3d, FragmentState,
     Instance, InstanceDescriptor, LoadOp, MapMode, MultisampleState, Operations, Origin3d,
-    PipelineCompilationOptions, PipelineLayout, PipelineLayoutDescriptor, PollError, PollType,
+    PipelineCompilationOptions, PipelineLayout, PipelineLayoutDescriptor, PollType,
     PowerPreference, PrimitiveState, PrimitiveTopology, QuerySet, QuerySetDescriptor, Queue,
-    RenderPass, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
+    RenderPass, RenderPassColorAttachment, RenderPassDepthStencilAttachment,
     RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
     ShaderModule, ShaderSource, StencilFaceState, StencilOperation, StencilState, StoreOp,
     TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
@@ -716,8 +716,8 @@ fn execute_stream(
     // 可变借用直通：CANVAS_CONFIGURE 的格式/usage 写回执行器字段——流头
     // 不携带格式，后续流（每帧一条、无 configure）沿用上次 configure，
     // 否则重落默认 Bgra8Unorm，与按画布格式编译的管线失配（16 HDR 画布）。
-    mut out_format: &mut TextureFormat,
-    mut out_usage: &mut TextureUsages,
+    out_format: &mut TextureFormat,
+    out_usage: &mut TextureUsages,
     out_alpha: &mut u8,
     stream: &GpuStream,
     plan: &mut opencat_core::ir::FrameMediaPlan,
@@ -2262,10 +2262,10 @@ impl WgpuResources {
             .collect::<Result<Vec<_>>>()?;
 
         // fs 常量与颜色目标表同因活到 create：提升到函数作用域。
-        let mut fs_constants: Vec<(&str, f64)> = Vec::new();
+        let fs_constants: Vec<(&str, f64)>;
         let mut targets: Vec<Option<ColorTargetState>> = Vec::new();
         // 补丁版 module 的所有权活到 create 调用之后（fs_module 借它）。
-        let mut coverage_patched: Option<wgpu::ShaderModule> = None;
+        let coverage_patched: Option<wgpu::ShaderModule>;
         let fragment = match v.get("fragment") {
             Some(f) if !f.is_null() => {
                 let fs_handle = h_of(
@@ -2387,7 +2387,6 @@ impl WgpuResources {
 
         let depth_stencil = match v.get("depthStencil") {
             Some(d) if !d.is_null() => {
-                let stencil_v = d.get("stencil").cloned().unwrap_or(Value::Null);
                 let face = |fv: &Value| -> Result<StencilFaceState> {
                     Ok(StencilFaceState {
                         compare: match fv.get("compare").and_then(Value::as_str) {
@@ -2831,7 +2830,7 @@ fn normalize_abstract_literal_calls(code: &str) -> String {
             continue;
         }
         let (close, segs) = top_level_call_span(bytes, j);
-        let Some(close) = close else {
+        let Some(_) = close else {
             continue;
         };
         if segs.is_empty() {
@@ -3091,7 +3090,7 @@ fn simple_ptr_arg_text(code: &str, bytes: &[u8], a: usize, b: usize) -> Option<S
     None
 }
 
-fn attr_scan_start(code: &str, bytes: &[u8], comment: &[bool], fn_pos: usize) -> usize {
+fn attr_scan_start(_code: &str, bytes: &[u8], comment: &[bool], fn_pos: usize) -> usize {
     let mut a = fn_pos;
     loop {
         let mut p = a;
@@ -3101,7 +3100,7 @@ fn attr_scan_start(code: &str, bytes: &[u8], comment: &[bool], fn_pos: usize) ->
         if p == 0 || comment[p - 1] {
             return a;
         }
-        let mut at;
+        let at;
         if bytes[p - 1] == b')' {
             let mut depth = 0i32;
             let mut k = p;

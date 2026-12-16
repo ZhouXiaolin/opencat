@@ -2,7 +2,7 @@ use super::paint::{build_skia_image_filter, paint_from_spec};
 use super::path::path_from_encoded;
 use super::{DrawError, DrawStats};
 use super::{EngineDrawExecutor, EnginePreparedFrameMedia, TileOvalClip};
-use opencat_core::canvas::paint::{BlendMode, StrokeCap, StrokeJoin, StrokeSpec};
+use opencat_core::canvas::paint::{StrokeCap, StrokeJoin, StrokeSpec};
 use opencat_core::ir::draw_frame::DrawOpFrame;
 use opencat_core::ir::draw_op::{DRRectSpec, Radii4};
 use opencat_core::ir::draw_op::{DrawOp, LineCap as OpLineCap, LineJoin as OpLineJoin, PointMode};
@@ -166,7 +166,6 @@ const LP_IMF_CF: usize = 3;
 const LP_IMF_SP: usize = 4;
 const LP_BOTH: usize = 5;
 const LP_BD: usize = 6;
-const LP_RTC: usize = 7;
 const LP_NONE: usize = 8;
 const LR_U: usize = 0;
 const LR_E: usize = 1;
@@ -1086,7 +1085,6 @@ fn build_backdrop_pictures(
                 op_len: i as u32,
             },
         )?;
-        drop(rec_canvas);
         pictures.push(recorder.finish_recording_as_picture(None).ok_or_else(|| {
             DrawError("backdrop 前缀录制失败（recorder 处于无效状态）".to_string())
         })?);
@@ -1279,7 +1277,7 @@ fn is_identity_blit(canvas: &Canvas, src_size: (f32, f32), src: Option<&Rect>, d
         Some(r) => (r.left, r.top, r.right, r.bottom),
         None => (0.0, 0.0, src_size.0, src_size.1),
     };
-    let m = canvas.total_matrix();
+    let m = canvas.local_to_device_as_3x3();
     let p0 = m.map_point(Point::new(dst.left, dst.top));
     let p1 = m.map_point(Point::new(dst.right, dst.top));
     let p2 = m.map_point(Point::new(dst.left, dst.bottom));
@@ -1304,7 +1302,7 @@ fn device_scale(canvas: &Canvas, src_size: (f32, f32), src: Option<&Rect>, dst: 
         Some(r) => (r.left, r.top, r.right, r.bottom),
         None => (0.0, 0.0, src_size.0, src_size.1),
     };
-    let m = canvas.total_matrix();
+    let m = canvas.local_to_device_as_3x3();
     let p0 = m.map_point(Point::new(dst.left, dst.top));
     let p1 = m.map_point(Point::new(dst.right, dst.top));
     let p2 = m.map_point(Point::new(dst.left, dst.bottom));
@@ -1404,7 +1402,7 @@ fn replay_op(
                     }
                 };
                 let probe_rel =
-                    layer_rel(exec.probe_window, &canvas.total_matrix(), sk_rect.as_ref());
+                    layer_rel(exec.probe_window, &canvas.local_to_device_as_3x3(), sk_rect.as_ref());
                 exec.probe_stack.push((probe_kind, probe_rel, seq, probe_class));
             }
             match paint {
@@ -1479,7 +1477,7 @@ fn replay_op(
                 let seq = exec.probe_op_seq;
                 let bd_rect = bounds.map(|r| Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
                 let probe_rel =
-                    layer_rel(exec.probe_window, &canvas.total_matrix(), bd_rect.as_ref());
+                    layer_rel(exec.probe_window, &canvas.local_to_device_as_3x3(), bd_rect.as_ref());
                 exec.probe_stack.push((LP_BD, probe_rel, seq, 0));
             }
             if std::env::var_os("OC_NO_BACKDROP").is_some() {
@@ -1647,12 +1645,25 @@ fn replay_op(
             }
             // Canvas gradients interpolate in premultiplied space (CSS /
             // canvas spec semantics — see paint.rs ShaderSpec::LinearGradient).
-            let shader = skia_safe::gradient_shader::linear(
-                ((start[0], start[1]), (end[0], end[1])),
-                colors.as_slice(),
+            let colors4f: Vec<skia_safe::Color4f> =
+                colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect();
+            let grad_colors = skia_safe::gradient::Colors::new(
+                &colors4f,
                 Some(positions.as_slice()),
                 skia_safe::TileMode::Clamp,
-                Some(skia_safe::gradient_shader::Flags::INTERPOLATE_COLORS_IN_PREMUL),
+                None,
+            );
+            let grad = skia_safe::gradient::Gradient::new(
+                grad_colors,
+                skia_safe::gradient::Interpolation {
+                    in_premul: skia_safe::gradient::interpolation::InPremul::Yes,
+                    color_space: skia_safe::gradient::interpolation::ColorSpace::Destination,
+                    hue_method: skia_safe::gradient::interpolation::HueMethod::Shorter,
+                },
+            );
+            let shader = skia_safe::gradient::shaders::linear_gradient(
+                ((start[0], start[1]), (end[0], end[1])),
+                &grad,
                 None,
             );
             if *stroke {
@@ -1687,15 +1698,26 @@ fn replay_op(
                     draw.f32_pool[o + 3].round() as u8,
                 ));
             }
-            let shader = skia_safe::gradient_shader::two_point_conical(
-                (start[0], start[1]),
-                start[2],
-                (end[0], end[1]),
-                end[2],
-                colors.as_slice(),
+            let colors4f: Vec<skia_safe::Color4f> =
+                colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect();
+            let grad_colors = skia_safe::gradient::Colors::new(
+                &colors4f,
                 Some(positions.as_slice()),
                 skia_safe::TileMode::Clamp,
-                Some(skia_safe::gradient_shader::Flags::INTERPOLATE_COLORS_IN_PREMUL),
+                None,
+            );
+            let grad = skia_safe::gradient::Gradient::new(
+                grad_colors,
+                skia_safe::gradient::Interpolation {
+                    in_premul: skia_safe::gradient::interpolation::InPremul::Yes,
+                    color_space: skia_safe::gradient::interpolation::ColorSpace::Destination,
+                    hue_method: skia_safe::gradient::interpolation::HueMethod::Shorter,
+                },
+            );
+            let shader = skia_safe::gradient::shaders::two_point_conical_gradient(
+                ((start[0], start[1]), start[2]),
+                ((end[0], end[1]), end[2]),
+                &grad,
                 None,
             );
             if *stroke {

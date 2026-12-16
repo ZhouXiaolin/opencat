@@ -1048,7 +1048,7 @@ fn build_has_table(
 fn append_subtree(table: &mut Vec<crate::css::HasOwnedNode>, el: &DomElement, depth: usize) -> usize {
     let idx = table.len();
     let kids = el.children();
-    let mut child_start = idx + 1;
+    let child_start = idx + 1;
     table.push(crate::css::HasOwnedNode {
         tag: el.css_tag().to_string(),
         id: el.id().to_string(),

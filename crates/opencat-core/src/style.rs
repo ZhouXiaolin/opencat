@@ -2281,6 +2281,7 @@ pub struct NodeStyle {
     pub background_clip: BackgroundClip,
     pub truncate: bool,
     pub transforms: Vec<Transform>,
+    pub transforms_indep: Vec<Transform>,
     /// Static CSS `transform-origin` (the anchor for `transforms`). `None` = box centre.
     pub transform_origin: Option<TransformOrigin>,
     /// CSS `perspective` on this node: the distance a child's `translateZ` is

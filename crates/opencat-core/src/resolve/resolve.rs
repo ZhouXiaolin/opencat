@@ -2512,7 +2512,11 @@ fn compute_style_inner(
             clip_x_only: style.overflow_hidden && style.overflow_y_visible,
             overflow_visible: style.overflow_visible,
             clip_path: style.clip_path,
-            transforms: style.transforms.clone(),
+            transforms: {
+                let mut v = style.transforms_indep.clone();
+                v.extend(style.transforms.iter().cloned());
+                v
+            },
             transform_origin: style.transform_origin.unwrap_or_default(),
             perspective: style.perspective,
             transform_style_preserve_3d: style.transform_style_preserve_3d.unwrap_or(false),

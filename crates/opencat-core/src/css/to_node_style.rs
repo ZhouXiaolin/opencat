@@ -578,7 +578,8 @@ pub fn apply_property(
         // 独立 `translate` 属性（CSS Transforms 2）：hyperframes 语料的
         // studio 偏移走 `translate: var(--hf-studio-offset-x, 0px) ...`，
         // 不消费即整条丢弃、元素少一个 px 级位移。规范合成序 = translate
-        // 最外层（先于 `transform` 列表），与声明先后无关——追加后挪到队首。
+        // 最外层（先于 `transform` 列表），与声明先后无关——入独立向量，
+        // 合成时置于 `transform` 列表之前，脚本写 transform 不波及。
         Property::Translate(translate) => {
             use lightningcss::properties::transform::Translate;
             if let Translate::XYZ { x, y, z } = translate {
@@ -588,8 +589,8 @@ pub fn apply_property(
                 }
                 let before = style.transforms.len();
                 apply_transform(style, &TransformList(fns), ctx);
-                let added = style.transforms.len() - before;
-                style.transforms.rotate_right(added);
+                let mut added = style.transforms.split_off(before);
+                style.transforms_indep.append(&mut added);
             }
         }
         // 独立变换属性（CSS Transforms 2）。tailwind v4 的 `rotate-[x]` /
@@ -600,7 +601,7 @@ pub fn apply_property(
                 && (*x, *y) == (0.0, 0.0)
                 && *z == 1.0
             {
-                style.transforms.push(CatTransform::RotateDeg {
+                style.transforms_indep.push(CatTransform::RotateDeg {
                     value: angle.to_degrees(),
                 });
             }
@@ -612,10 +613,10 @@ pub fn apply_property(
                 // 内部 `Scale` 只有一个值：等比例时直接用它，非等比拆成
                 // 两个单轴缩放（渲染顺序 x→y 与 CSS 的 `scale(sx, sy)` 等价）。
                 if (sx - sy).abs() < 1e-6 {
-                    style.transforms.push(CatTransform::Scale { value: sx });
+                    style.transforms_indep.push(CatTransform::Scale { value: sx });
                 } else {
-                    style.transforms.push(CatTransform::ScaleX { value: sx });
-                    style.transforms.push(CatTransform::ScaleY { value: sy });
+                    style.transforms_indep.push(CatTransform::ScaleX { value: sx });
+                    style.transforms_indep.push(CatTransform::ScaleY { value: sy });
                 }
             }
         }

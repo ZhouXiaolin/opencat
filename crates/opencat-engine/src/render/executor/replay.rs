@@ -1315,6 +1315,31 @@ fn device_scale(canvas: &Canvas, src_size: (f32, f32), src: Option<&Rect>, dst: 
     sx.max(sy)
 }
 
+fn gradient_stops(
+    draw: &DrawOpFrame,
+    base: usize,
+    n: usize,
+) -> (Vec<skia_safe::Color4f>, Vec<scalar>) {
+    let mut colors: Vec<skia_safe::Color> = Vec::with_capacity(n);
+    let mut positions: Vec<scalar> = Vec::with_capacity(n);
+    for i in 0..n {
+        let o = base + i * 5;
+        positions.push(draw.f32_pool[o]);
+        colors.push(skia_safe::Color::from_argb(
+            draw.f32_pool[o + 4].round() as u8,
+            draw.f32_pool[o + 1].round() as u8,
+            draw.f32_pool[o + 2].round() as u8,
+            draw.f32_pool[o + 3].round() as u8,
+        ));
+    }
+    // Canvas gradients interpolate in premultiplied space (CSS /
+    // canvas spec semantics — see paint.rs ShaderSpec::LinearGradient).
+    (
+        colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect(),
+        positions,
+    )
+}
+
 fn replay_op(
     exec: &mut EngineDrawExecutor,
     canvas: &Canvas,
@@ -1631,22 +1656,7 @@ fn replay_op(
                     "SetStyleLinearGradient f32_pool out of bounds"
                 )));
             }
-            let mut colors: Vec<skia_safe::Color> = Vec::with_capacity(n);
-            let mut positions: Vec<scalar> = Vec::with_capacity(n);
-            for i in 0..n {
-                let o = base + i * 5;
-                positions.push(draw.f32_pool[o]);
-                colors.push(skia_safe::Color::from_argb(
-                    draw.f32_pool[o + 4].round() as u8,
-                    draw.f32_pool[o + 1].round() as u8,
-                    draw.f32_pool[o + 2].round() as u8,
-                    draw.f32_pool[o + 3].round() as u8,
-                ));
-            }
-            // Canvas gradients interpolate in premultiplied space (CSS /
-            // canvas spec semantics — see paint.rs ShaderSpec::LinearGradient).
-            let colors4f: Vec<skia_safe::Color4f> =
-                colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect();
+            let (colors4f, positions) = gradient_stops(draw, base, n);
             let grad = build_gradient(&colors4f, &positions, skia_safe::TileMode::Clamp, true);
             let shader = skia_safe::gradient::shaders::linear_gradient(
                 ((start[0], start[1]), (end[0], end[1])),
@@ -1673,20 +1683,7 @@ fn replay_op(
                     "SetStyleRadialGradient f32_pool out of bounds"
                 )));
             }
-            let mut colors: Vec<skia_safe::Color> = Vec::with_capacity(n);
-            let mut positions: Vec<scalar> = Vec::with_capacity(n);
-            for i in 0..n {
-                let o = base + i * 5;
-                positions.push(draw.f32_pool[o]);
-                colors.push(skia_safe::Color::from_argb(
-                    draw.f32_pool[o + 4].round() as u8,
-                    draw.f32_pool[o + 1].round() as u8,
-                    draw.f32_pool[o + 2].round() as u8,
-                    draw.f32_pool[o + 3].round() as u8,
-                ));
-            }
-            let colors4f: Vec<skia_safe::Color4f> =
-                colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect();
+            let (colors4f, positions) = gradient_stops(draw, base, n);
             let grad = build_gradient(&colors4f, &positions, skia_safe::TileMode::Clamp, true);
             let shader = skia_safe::gradient::shaders::two_point_conical_gradient(
                 ((start[0], start[1]), start[2]),

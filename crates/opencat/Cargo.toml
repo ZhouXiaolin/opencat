@@ -20,7 +20,6 @@ anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 dirs = "7.0.0"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["registry"] }
 winit = "0.30.13"
 raw-window-handle = "0.6.2"
 libm = "0.2"

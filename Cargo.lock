@@ -3492,7 +3492,6 @@ dependencies = [
  "raw-window-handle",
  "rodio",
  "tracing",
- "tracing-subscriber",
  "winit",
 ]
 

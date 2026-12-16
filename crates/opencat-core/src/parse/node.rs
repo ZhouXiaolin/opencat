@@ -48,11 +48,6 @@ impl Node {
         kind.style_mut().script_driver = Some(std::sync::Arc::new(driver));
         Self(Arc::new(kind))
     }
-
-    pub fn script_source(self, source: &str) -> anyhow::Result<Self> {
-        let driver = ScriptDriver::from_source(source)?;
-        Ok(self.script_driver(driver))
-    }
 }
 
 #[derive(Clone)]

@@ -44,6 +44,16 @@ static USVG_DB_CACHE: OnceLock<
     Mutex<HashMap<usize, (Arc<fontdb::Database>, Arc<usvg::fontdb::Database>)>>,
 > = OnceLock::new();
 
+static SYSTEM_FONT_DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+
+fn system_font_db() -> Arc<usvg::fontdb::Database> {
+    std::sync::Arc::clone(SYSTEM_FONT_DB.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        Arc::new(db)
+    }))
+}
+
 /// 把 scoped 库的全部 face 字节复刻进 usvg 侧 0.24 库。fontdb 双版本并存
 /// （0.23=cosmic-text 0.19，0.24=usvg 0.48），Arc 无法共享；换轨只取字节
 /// （File 读盘、Binary 克隆，按来源去重），五个 generic 族注册名从 0.23
@@ -127,11 +137,7 @@ fn parse_tree(text: &str, hrefs: &HashMap<String, Arc<[u8]>>) -> Option<usvg::Tr
     // 本就隔离文档字体，系统字体是那边的正确口径。
     let scoped = crate::text::script_font_db();
     opt.fontdb = if scoped.is_empty() {
-        Arc::new({
-            let mut db = usvg::fontdb::Database::new();
-            db.load_system_fonts();
-            db
-        })
+        system_font_db()
     } else {
         usvg_db_of(&scoped)
     };

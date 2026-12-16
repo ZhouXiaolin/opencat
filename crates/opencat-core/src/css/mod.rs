@@ -317,6 +317,7 @@ pub fn replay_var_deps<V: VarSource + ?Sized>(style: &mut NodeStyle, deps: &VarD
         .unwrap_or_else(|| (to_taffy::initial_style(), crate::style::CssLayoutFp::default()));
     if deps.resets_transforms {
         style.transforms.clear();
+        style.transforms_indep.clear();
     }
     if deps.resets_backgrounds {
         style.background_layers.clear();

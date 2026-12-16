@@ -92,6 +92,14 @@ fn apply_declaration(
     }
 }
 
+fn border_used_px(px: f32) -> f32 {
+    if px <= 0.0 {
+        0.0
+    } else {
+        px.floor().max(1.0)
+    }
+}
+
 /// 非自定义属性的声明：求值后同时落两条腿。
 fn apply_value<V: VarSource + ?Sized>(
     style: &mut NodeStyle,

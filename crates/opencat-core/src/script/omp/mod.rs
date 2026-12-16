@@ -360,8 +360,9 @@ fn take_isolate(
     let mut folds: Vec<Option<f64>> = vec![None; red_ops.len()];
     // ctx 垫片 ovals：行序组包。rect 变换 = JS 腿垫片满圈快路同形
     // （cx-r, cy-r, 2r, 2r → f32）；色已是 worker JS 侧的 0-255 终值。
-    let mut oval_rects: Vec<f32> = Vec::new();
-    let mut oval_colors: Vec<u8> = Vec::new();
+    let total_ovals: usize = slots.iter().map(|r| r.ovals.len() / 7).sum();
+    let mut oval_rects: Vec<f32> = Vec::with_capacity(total_ovals * 4);
+    let mut oval_colors: Vec<u8> = Vec::with_capacity(total_ovals * 4);
     let mut oval_count = 0usize;
     for row in slots {
         for w in row.writes {

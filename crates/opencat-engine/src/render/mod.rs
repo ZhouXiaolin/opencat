@@ -88,6 +88,7 @@ pub fn release_gl_sessions() {
 
 /// CPU 合成路径的 GPU 流执行：readback 喂占位条目（无零拷贝）。按 backend
 /// 分派（[`execute_streams_by_backend`]）——WebGPU 流走 wgpu 执行器，不进 GL。
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn cpu_execute_gpu_streams(
     media_plan: &mut opencat_core::ir::media_plan::FrameMediaPlan,
     section: &opencat_core::ir::GpuSection,
@@ -121,6 +122,70 @@ pub(crate) fn cpu_execute_gpu_streams(
             media_plan,
             None,
         )?;
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn cpu_execute_gpu_streams(
+    media_plan: &mut opencat_core::ir::media_plan::FrameMediaPlan,
+    section: &opencat_core::ir::GpuSection,
+) -> Result<()> {
+    cpu_execute_gpu_streams_inner(media_plan, section, None)
+}
+
+#[cfg(target_os = "macos")]
+fn cpu_execute_gpu_streams_inner(
+    media_plan: &mut opencat_core::ir::media_plan::FrameMediaPlan,
+    section: &opencat_core::ir::GpuSection,
+    metal: Option<&mut crate::gpu::metal::MetalStreamSink>,
+) -> Result<()> {
+    CPU_GL.with(|cell| -> Result<()> {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some((
+                None,
+                None,
+                crate::gpu::wgpu_executor::WgpuStreamExecutor::new(),
+            ));
+        }
+        let (session, executor, wgpu_executor) = slot.as_mut().unwrap();
+        let needs_gl = section
+            .streams
+            .iter()
+            .any(|s| s.backend == opencat_core::ir::GpuBackend::WebGL2);
+        if needs_gl && session.is_none() {
+            *session = Some(crate::gpu::session::GlSession::offscreen()?);
+            *executor = Some(crate::gpu::stream_executor::GpuStreamExecutor::new());
+        }
+        if let Some(session) = session.as_ref() {
+            session.make_current()?;
+        }
+        let metal_armed = metal.is_some();
+        let metal_ptr = metal.map(|s| s as *mut _);
+        wgpu_executor.set_metal_sink(metal_ptr);
+        if let Some(executor) = executor.as_mut() {
+            executor.set_metal_sink(metal_ptr);
+        }
+        let outcome = execute_streams_by_backend(
+            session.as_ref().map(|session| session.gl()),
+            executor.as_mut(),
+            wgpu_executor,
+            section,
+            media_plan,
+            None,
+        );
+        wgpu_executor.set_metal_sink(None);
+        if let Some(executor) = executor.as_mut() {
+            executor.set_metal_sink(None);
+        }
+        outcome?;
+        if metal_armed {
+            if let Some(session) = session.as_ref() {
+                use glow::HasContext as _;
+                unsafe { session.gl().finish(); }
+            }
+        }
         Ok(())
     })
 }
@@ -384,7 +449,7 @@ impl VkRenderSession {
                 textures: &self.textures,
                 queue_family: self.queue_family,
             };
-            crate::render::frame::execute_render_frame_with_gpu(
+            let draw_result = crate::render::frame::execute_render_frame_with_gpu(
                 &mut frame,
                 &media_plan,
                 loader,
@@ -396,12 +461,12 @@ impl VkRenderSession {
                 Some(&mut resolver),
                 canvas,
             )
-            .map_err(|e| anyhow!("{e}"))?;
+            .map_err(|e| anyhow!("{e}"));
             executor.gpu_ctx = None;
-            let _ = skia;
+            draw_result?;
         }
         let t_draw = t0.map(|t| t.elapsed());
-        self.compositor.submit_frame();
+        self.compositor.submit_frame()?;
 
         // 合成已提交（像素下一帧读回）：输出归还复用池，归还凭据。
         let outputs = std::mem::take(&mut self.stream_outputs);
@@ -483,6 +548,77 @@ impl VkRenderSession {
             }
         }
         self.compositor.drain()
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub struct MetalRenderSession {
+    metal_out: crate::gpu::metal::MetalStreamSink,
+    compositor: crate::gpu::compositor::GpuCompositor,
+}
+
+#[cfg(target_os = "macos")]
+impl MetalRenderSession {
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        let session = crate::gpu::metal::MetalSession::new()?;
+        let device_ptr = session.device_ptr();
+        let compositor = crate::gpu::compositor::GpuCompositor::new(session, width, height)?;
+        let metal_out = crate::gpu::metal::MetalStreamSink::new(device_ptr);
+        Ok(Self {
+            metal_out,
+            compositor,
+        })
+    }
+
+    pub fn execute_render(
+        &mut self,
+        render: opencat_core::ir::RenderFrame,
+        executor: &mut crate::render::executor::EngineDrawExecutor,
+        generated_cache: &mut BoundedLruCache<GeneratedImageId, Image>,
+        media_ctx: &mut MediaContext,
+        loader: &crate::resource::loader::EngineLoader,
+        label: u32,
+        px_recycle: Option<&std::sync::mpsc::Receiver<Vec<u8>>>,
+    ) -> Result<Option<Vec<u8>>> {
+        let prev_px = self.compositor.take_prev_pixels(px_recycle)?;
+        self.metal_out.release();
+        let mut frame = render.draw;
+        let mut media_plan = render.media;
+        let (canvas, skia) = self.compositor.split();
+        self.metal_out.arm(skia as *mut _);
+        if let Some(gpu) = render.gpu.as_ref() {
+            if let Some(dir) = std::env::var_os("OC_DUMP_GPU_STREAM") {
+                dump_gpu_streams(std::path::Path::new(&dir), gpu, label);
+            }
+            cpu_execute_gpu_streams_inner(&mut media_plan, gpu, Some(&mut self.metal_out))?;
+        }
+        {
+            executor.gpu_ctx = Some(skia as *mut _);
+            canvas.clear(skia_safe::Color::TRANSPARENT);
+            let draw_result = crate::render::frame::execute_render_frame_with_gpu(
+                &mut frame,
+                &media_plan,
+                loader,
+                crate::render::frame::FrameExec {
+                    executor,
+                    media_ctx,
+                    generated_cache,
+                },
+                Some(&mut self.metal_out),
+                canvas,
+            )
+            .map_err(|e| anyhow!("{e}"));
+            executor.gpu_ctx = None;
+            draw_result?;
+        }
+        self.compositor.submit_frame()?;
+        Ok(if prev_px.is_empty() { None } else { Some(prev_px) })
+    }
+
+    pub fn drain_render(&mut self) -> Result<Vec<u8>> {
+        let px = self.compositor.drain()?;
+        self.metal_out.release();
+        Ok(px)
     }
 }
 
@@ -654,16 +790,8 @@ pub fn render_from_source_with_base(
             // 光栅按自动推导（`OC_RASTER_WORKERS` 可覆盖）帧级并行 2D 段；
             // Vulkan 腿固定 workers=1。
             let (rb_tx, rb_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
-            let vulkan_leg = crate::gpu::requested() && !crate::gpu::angle::swiftshader_requested();
-            let charter = charter::init(
-                if vulkan_leg {
-                    charter::Leg::Vulkan
-                } else {
-                    charter::Leg::CpuRaster
-                },
-                aligned_info.0,
-                aligned_info.1,
-            );
+            let leg = charter::Leg::detect();
+            let charter = charter::init(leg, aligned_info.0, aligned_info.1);
             charter::log(charter);
             let workers = charter.workers;
             let runner = StreamRunner::spawn(
@@ -675,7 +803,7 @@ pub fn render_from_source_with_base(
                 Some(rb_rx),
                 prefetch_pool.clone(),
                 workers,
-                !vulkan_leg,
+                leg == charter::Leg::CpuRaster,
                 range.start,
                 range.end,
             )?;

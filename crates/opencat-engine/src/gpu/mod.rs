@@ -11,26 +11,28 @@
 //! - **纹理登记**（[`TextureRegistry`]）：生产方交出「原生句柄 + 保活
 //!   凭据」，消费方凭 [`TextureId`] 取用、归还。谁保活、谁归还在这一处定。
 //! - **Vulkan 会话**（[`vk`]）：供 Skia 创建离屏合成目标。CPU raster 是显式
-//!   fallback。macOS 离线 GPU 路径留待后续 Metal 平台批次。
+//!   fallback。
 
 #[cfg(target_os = "linux")]
 pub mod egl;
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub mod gl;
 // 当前 Linux/Windows 离线渲染的 Skia Vulkan 会话。
 mod registry;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub mod vk;
 // WebGL2 调用面：动态加载 ANGLE（OC_ANGLE_DIR），ANGLE 自身选择 Vulkan
-// device。当前仅 Linux/Windows 离线路径接入。
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+// device。
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub mod angle;
 #[cfg(target_os = "windows")]
 pub mod win32;
 
 pub mod compositor;
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub mod session;
+#[cfg(target_os = "macos")]
+pub mod metal;
 pub mod stream_executor;
 /// WebGPU 命令流执行器（`wgpu_opcode` → wgpu crate 一对一映射）。
 pub mod wgpu_executor;

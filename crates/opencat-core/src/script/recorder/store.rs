@@ -2133,7 +2133,7 @@ impl MutationRecorder for MutationStore {
                 style.letter_spacing = px;
             }
             if let Some(scale) = read_f32("lineHeight") {
-                style.line_height = scale;
+                style.line_height = Some(scale);
             }
             if let Some(serde_json::Value::String(family)) =
                 self.read_style_value(source, "fontFamily")

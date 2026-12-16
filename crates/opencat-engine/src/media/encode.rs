@@ -91,6 +91,24 @@ fn encode_worker(
         height,
         ScalingFlags::BILINEAR,
     )?;
+    {
+        let coeffs = unsafe { ffmpeg::ffi::sws_getCoefficients(ffmpeg::ffi::SWS_CS_ITU709) };
+        let ret = unsafe {
+            ffmpeg::ffi::sws_setColorspaceDetails(
+                scaler.as_mut_ptr(),
+                coeffs,
+                1,
+                coeffs,
+                0,
+                0,
+                1 << 16,
+                1 << 16,
+            )
+        };
+        if ret != 0 {
+            return Err(anyhow!("sws_setColorspaceDetails failed: {ret}"));
+        }
+    }
 
     let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
     let mut enc_wait = 0.0f64;
@@ -204,6 +222,12 @@ pub fn encode_rgba_frames(
     video_encoder_ctx.set_format(Pixel::YUV420P);
     video_encoder_ctx.set_time_base(nominal_time_base);
     video_encoder_ctx.set_frame_rate(Some(Rational(fps as i32, 1)));
+    video_encoder_ctx.set_colorspace(ffmpeg::color::Space::BT709);
+    video_encoder_ctx.set_color_range(ffmpeg::color::Range::MPEG);
+    video_encoder_ctx.set_color_primaries(ffmpeg::color::Primaries::BT709);
+    video_encoder_ctx.set_color_transfer_characteristic(
+        ffmpeg::color::TransferCharacteristic::BT709,
+    );
 
     if output
         .format()
@@ -448,7 +472,7 @@ struct AudioOutputContext<'a> {
     packet_time_base: Rational,
     stream_time_base: Rational,
     frame_size: usize,
-    variable_frame_size: bool,
+    can_short_tail: bool,
 }
 
 fn create_audio_output_context<'a>(
@@ -497,10 +521,11 @@ fn create_audio_output_context<'a>(
     stream.set_time_base((1, track.sample_rate as i32));
     stream.set_parameters(&encoder);
 
-    let variable_frame_size = encoder.codec().is_some_and(|codec| {
-        codec
-            .capabilities()
-            .contains(ffmpeg::codec::capabilities::Capabilities::VARIABLE_FRAME_SIZE)
+    let can_short_tail = encoder.codec().is_some_and(|codec| {
+        codec.capabilities().intersects(
+            ffmpeg::codec::capabilities::Capabilities::VARIABLE_FRAME_SIZE
+                | ffmpeg::codec::capabilities::Capabilities::SMALL_LAST_FRAME,
+        )
     });
     let frame_size = encoder.frame_size().max(1024) as usize;
     let resampler = ResamplingContext::get(
@@ -520,7 +545,7 @@ fn create_audio_output_context<'a>(
         packet_time_base: Rational(1, track.sample_rate as i32),
         stream_time_base: stream.time_base(),
         frame_size,
-        variable_frame_size,
+        can_short_tail,
     })
 }
 
@@ -529,18 +554,14 @@ fn write_audio_track(
     output: &mut format::context::Output,
 ) -> Result<()> {
     let total_frames = audio.track.sample_frames();
-    let chunk_size = if audio.variable_frame_size {
-        audio.frame_size.max(1024)
-    } else {
-        audio.frame_size.max(1)
-    };
+    let chunk_size = audio.frame_size;
     let mut next_pts = 0_i64;
     let mut sample_cursor = 0_usize;
 
     while sample_cursor < total_frames {
         let remaining = total_frames - sample_cursor;
         let chunk_frames = remaining.min(chunk_size);
-        let padded_frames = if audio.variable_frame_size {
+        let padded_frames = if audio.can_short_tail {
             chunk_frames
         } else {
             chunk_size
@@ -556,7 +577,7 @@ fn write_audio_track(
 
         {
             let plane = input.plane_mut::<(f32, f32)>(0);
-            for sample in plane.iter_mut() {
+            for sample in plane.iter_mut().skip(chunk_frames) {
                 *sample = (0.0, 0.0);
             }
             for (idx, sample) in plane.iter_mut().take(chunk_frames).enumerate() {

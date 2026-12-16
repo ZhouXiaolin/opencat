@@ -1106,7 +1106,7 @@ fn size_to_cat(v: &Size, ctx: &EvalContext) -> Option<LengthPercentageAuto> {
 
 fn border_side(slot: &mut Option<f32>, v: &BorderSideWidth, ctx: &EvalContext) {
     if let BorderSideWidth::Length(l) = v {
-        *slot = Some(len_to_px(l, ctx));
+        *slot = Some(super::border_used_px(len_to_px(l, ctx)));
     }
 }
 

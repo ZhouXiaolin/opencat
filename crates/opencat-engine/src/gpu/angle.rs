@@ -5,7 +5,8 @@
 //! 部崩），ANGLE 严格按 WebGL/GLES 语义校验参数（无效参数返回错误而不崩
 //! 驱动）。
 //!
-//! ANGLE 来源唯一：动态（`OC_ANGLE_DIR` 指向 ANGLE 构建目录），Vulkan
+//! ANGLE 来源唯一：动态（`OC_ANGLE_DIR` 指向 ANGLE 构建目录；macOS 未设
+//! 时自动发现），Vulkan
 //! backend（硬件 GPU 或 SwiftShader）。静态 mozangle（D3D11）已退出当前
 //! 离线渲染路径；保留两套设备 backend 会让 Windows 渲染语义分叉。
 //!
@@ -58,6 +59,10 @@ const EGL_PLATFORM_ANGLE_MAX_VERSION_MINOR_ANGLE: i32 = 0x3205;
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE: i32 = 0x3209;
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_HARDWARE_ANGLE: i32 = 0x320A;
 const EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE: i32 = 0x3450;
+const EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE: i32 = 0x3489;
+// `EGL_ANGLE_metal_texture_client_buffer`：eglCreateImageKHR 的 target，
+// 把 id<MTLTexture> 包成 EGLImage（ANGLE Metal backend）。
+const EGL_METAL_TEXTURE_ANGLE: u32 = 0x34A7;
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE: i32 = 0x3487;
 const EGL_SURFACE_TYPE: i32 = 0x3033;
 const EGL_PBUFFER_BIT: i32 = 0x0001;
@@ -116,6 +121,8 @@ enum AngleDevice {
     /// Vulkan 后端 + SwiftShader 设备（CPU 软件光栅）：与 swgl 参考
     /// （Chrome `--use-angle=swiftshader`）同一渲染器，像素级对齐用。
     VulkanSwiftShader,
+    #[cfg(target_os = "macos")]
+    Metal,
 }
 
 static EGL: OnceLock<std::result::Result<Egl, String>> = OnceLock::new();
@@ -187,19 +194,27 @@ fn load_dynamic_angle(
         };
         Ok((get_proc, module as usize))
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        let path = dir.join("libEGL.so");
-        let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        let lib = if cfg!(target_os = "macos") {
+            "libEGL.dylib"
+        } else {
+            "libEGL.so"
+        };
+        let path = dir.join(lib);
+        let cpath = CString::new(path.as_os_str().as_encoded_bytes())
             .map_err(|_| format!("angle: bad path {}", path.display()))?;
         // RTLD_LOCAL：ANGLE 自带的 libGLESv2 不污染进程全局符号表，
         // 系统的 Mesa libEGL/libGL 与它互不干扰。
         let module = unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if module.is_null() {
             let err = unsafe {
-                std::ffi::CStr::from_ptr(libc::dlerror())
-                    .to_string_lossy()
-                    .into_owned()
+                let p = libc::dlerror();
+                if p.is_null() {
+                    "unknown".to_string()
+                } else {
+                    std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
             };
             return Err(format!("angle: failed to load {}: {err}", path.display()));
         }
@@ -218,6 +233,100 @@ fn load_dynamic_angle(
         };
         Ok((get_proc, module as usize))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn angle_dir_has_libs(dir: &std::path::Path) -> bool {
+    dir.join("libEGL.dylib").is_file() && dir.join("libGLESv2.dylib").is_file()
+}
+
+#[cfg(target_os = "macos")]
+fn angle_libs_in_chrome_app(app: &std::path::Path) -> Option<std::path::PathBuf> {
+    let Ok(frameworks) = std::fs::read_dir(app.join("Contents/Frameworks")) else {
+        return None;
+    };
+    for fw in frameworks.filter_map(|e| e.ok()).map(|e| e.path()) {
+        if !fw.is_dir() {
+            continue;
+        }
+        let direct = fw.join("Libraries");
+        if angle_dir_has_libs(&direct) {
+            return Some(direct);
+        }
+        let Ok(versions) = std::fs::read_dir(fw.join("Versions")) else {
+            continue;
+        };
+        for v in versions.filter_map(|e| e.ok()).map(|e| e.path()) {
+            let libs = v.join("Libraries");
+            if angle_dir_has_libs(&libs) {
+                return Some(libs);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn discover_angle_dir() -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.to_path_buf());
+            candidates.push(dir.join("angle"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("angle"));
+        candidates.push(cwd.join("tools/angle-mac"));
+    }
+    if let Some(found) = candidates.into_iter().find(|c| angle_dir_has_libs(c)) {
+        return Some(found);
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let cache = std::path::Path::new(&home).join("Library/Caches/ms-playwright");
+        if let Ok(entries) = std::fs::read_dir(&cache) {
+            let mut builds: Vec<std::path::PathBuf> = entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .map(|n| n.to_string_lossy().starts_with("chromium"))
+                            .unwrap_or(false)
+                })
+                .collect();
+            builds.sort();
+            builds.reverse();
+            for build in builds {
+                let Ok(platforms) = std::fs::read_dir(&build) else {
+                    continue;
+                };
+                let mut subs: Vec<std::path::PathBuf> = platforms
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                subs.sort();
+                subs.reverse();
+                for sub in subs {
+                    if angle_dir_has_libs(&sub) {
+                        return Some(sub);
+                    }
+                    let Ok(inner) = std::fs::read_dir(&sub) else {
+                        continue;
+                    };
+                    for e in inner.filter_map(|e| e.ok()).map(|e| e.path()) {
+                        if e.is_dir() {
+                            if let Some(libs) = angle_libs_in_chrome_app(&e) {
+                                return Some(libs);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    angle_libs_in_chrome_app(std::path::Path::new("/Applications/Google Chrome.app"))
 }
 
 fn load_egl() -> std::result::Result<Egl, String> {
@@ -261,27 +370,56 @@ fn load_egl() -> std::result::Result<Egl, String> {
             >(p.unwrap()))
         }
     }
-    #[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
-    unsafe fn resolve_module_sym(_module: usize, _name: &str) -> Option<*const c_void> {
-        None
+    #[cfg(unix)]
+    unsafe fn module_dlsym(module: usize, name: &str) -> Option<*const c_void> {
+        if module == 0 {
+            return None;
+        }
+        let cname = std::ffi::CString::new(name).ok()?;
+        let p = unsafe { libc::dlsym(module as *mut c_void, cname.as_ptr()) };
+        if p.is_null() {
+            None
+        } else {
+            Some(p)
+        }
     }
     let get_proc: unsafe extern "system" fn(*const c_char) -> *const c_void;
     let module: usize;
     let device;
-    match std::env::var_os("OC_ANGLE_DIR") {
+    let dir: Option<std::path::PathBuf> = match std::env::var_os("OC_ANGLE_DIR") {
+        Some(dir) => Some(std::path::PathBuf::from(dir)),
+        None => {
+            #[cfg(target_os = "macos")]
+            {
+                discover_angle_dir()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                None
+            }
+        }
+    };
+    match dir {
         Some(dir) => {
-            let (gp, m) = load_dynamic_angle(std::path::Path::new(&dir))?;
+            let (gp, m) = load_dynamic_angle(&dir)?;
             get_proc = gp;
             module = m;
-            // 动态 ANGLE 走 Vulkan 后端。设备由 OC_ANGLE_SWIFTSHADER 选
-            // （布尔语义，=1/true 才算开，=0/false 等同未设）：开走
-            // SwiftShader（CPU 软件光栅，与 swgl 参考同渲染器），否则
-            // 硬件 GPU（快，日常渲染用）。
-            device = if swiftshader_requested() {
-                AngleDevice::VulkanSwiftShader
-            } else {
-                AngleDevice::VulkanHardware
-            };
+            #[cfg(target_os = "macos")]
+            {
+                device = AngleDevice::Metal;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                // 动态 ANGLE 走 Vulkan 后端。设备由 OC_ANGLE_SWIFTSHADER 选
+                // （布尔语义，=1/true 才算开，=0/false 等同未设）：开走
+                // SwiftShader（CPU 软件光栅，与 swgl 参考同渲染器），否则
+                // 硬件 GPU（快，日常渲染用）。
+                device = if swiftshader_requested() {
+                    AngleDevice::VulkanSwiftShader
+                } else {
+                    AngleDevice::VulkanHardware
+                };
+            }
         }
         None => {
             return Err(
@@ -311,45 +449,26 @@ fn load_egl() -> std::result::Result<Egl, String> {
     }
     // 设备查询入口：Electron 的 ANGLE 把 `eglQueryDisplayAttribEXT` 等
     // 直接导出在 libEGL.so 里，但 `eglGetProcAddress` 不返回它们——只能
-    #[cfg(target_os = "linux")]
-    unsafe fn dlsym_sym(module: usize, name: &std::ffi::CStr) -> *const c_void {
-        if module == 0 {
-            return std::ptr::null();
-        }
-        libc::dlsym(module as *mut c_void, name.as_ptr())
-    }
-    #[cfg(target_os = "linux")]
-    macro_rules! dlsym_opt {
-        ($name:literal, $ty:ty) => {{
-            let name = concat!($name, "\0");
-            let p = unsafe {
-                dlsym_sym(
-                    module,
-                    std::ffi::CStr::from_bytes_with_nul_unchecked(name.as_bytes()),
-                )
-            };
-            if p.is_null() {
-                None
-            } else {
-                Some(unsafe { std::mem::transmute::<*const c_void, $ty>(p) })
-            }
-        }};
-    }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let query_display_attrib =
         unsafe { resolve_opt_query_display_attrib(get_proc) }.or_else(|| {
-            dlsym_opt!(
-                "eglQueryDisplayAttribEXT",
-                unsafe extern "system" fn(Display, i32, *mut c_void) -> u32
-            )
+            unsafe { module_dlsym(module, "eglQueryDisplayAttribEXT") }.map(|p| unsafe {
+                std::mem::transmute::<
+                    *const c_void,
+                    unsafe extern "system" fn(Display, i32, *mut c_void) -> u32,
+                >(p)
+            })
         });
-    #[cfg(target_os = "linux")]
-    let query_device_attrib = dlsym_opt!(
-        "eglQueryDeviceAttribEXT",
-        unsafe extern "system" fn(*mut c_void, i32, *mut c_void) -> u32
-    );
-    #[cfg(not(target_os = "linux"))]
-    let query_display_attrib_raw = unsafe {
+    #[cfg(unix)]
+    let query_device_attrib =
+        unsafe { module_dlsym(module, "eglQueryDeviceAttribEXT") }.map(|p| unsafe {
+            std::mem::transmute::<
+                *const c_void,
+                unsafe extern "system" fn(*mut c_void, i32, *mut c_void) -> u32,
+            >(p)
+        });
+    #[cfg(target_os = "windows")]
+    let query_display_attrib = unsafe {
         let core = get_proc(c"eglQueryDisplayAttrib".as_ptr().cast());
         let khr = get_proc(c"eglQueryDisplayAttribKHR".as_ptr().cast());
         let sym = if core.is_null() { khr } else { core };
@@ -360,15 +479,14 @@ fn load_egl() -> std::result::Result<Egl, String> {
         } else {
             Some(sym)
         }
-    };
-    #[cfg(not(target_os = "linux"))]
-    let query_display_attrib = query_display_attrib_raw.map(|p| unsafe {
+    }
+    .map(|p| unsafe {
         std::mem::transmute::<
             *const c_void,
             unsafe extern "system" fn(Display, i32, *mut c_void) -> u32,
         >(p)
     });
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     let query_device_attrib =
         unsafe { resolve_module_sym(module, "eglQueryDeviceAttribEXT") }.map(|p| unsafe {
             std::mem::transmute::<
@@ -432,8 +550,11 @@ impl AngleContext {
         // 创建段全程串行（见 SESSION_INIT_LOCK 文档）。
         let init_guard = SESSION_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let egl = egl()?;
+        #[cfg(target_os = "macos")]
+        let device = egl.device;
         // 动态 ANGLE 走 Vulkan。`OC_ANGLE_GPU=1` 是旧开关的兼容别名：
         // 与 `OC_ANGLE_SWIFTSHADER` 互斥地选硬件设备。
+        #[cfg(not(target_os = "macos"))]
         let device = if hardware_requested() {
             AngleDevice::VulkanHardware
         } else {
@@ -452,6 +573,12 @@ impl AngleContext {
                 EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
                 EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE,
                 EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE,
+                EGL_NONE,
+            ],
+            #[cfg(target_os = "macos")]
+            AngleDevice::Metal => vec![
+                EGL_PLATFORM_ANGLE_TYPE_ANGLE,
+                EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE,
                 EGL_NONE,
             ],
         };
@@ -784,6 +911,56 @@ pub fn export_vulkan_image(texture: u32) -> Option<AngleVulkanImage> {
             image: out_image as *mut c_void,
             create_info,
         })
+    }
+}
+
+/// 把一张 ANGLE Metal backend 的 `id<MTLTexture>` 包成 EGLImage
+/// （`EGL_ANGLE_metal_texture_client_buffer` + `EGL_KHR_image_base`）。
+///
+/// `texture_ptr` 是 MTLTexture 对象指针。调用方须已 make current（display
+/// 经 `eglGetCurrentDisplay` 取）。返回 `None` 表示扩展缺失、设备不匹配
+/// （MTLTexture 非 ANGLE display 同一 MTLDevice）或导入失败——调用方据此
+/// 回退 CPU 回读。EGLImage 由调用方用 [`destroy_metal_image`] 销毁。
+#[cfg(target_os = "macos")]
+pub fn create_metal_image(texture_ptr: *const c_void) -> Option<*mut c_void> {
+    let egl = egl().ok()?;
+    unsafe {
+        let p = (egl.get_proc)(c"eglCreateImageKHR".as_ptr().cast());
+        if p.is_null() {
+            return None;
+        }
+        let create_image: unsafe extern "system" fn(
+            Display,
+            Context,
+            u32,
+            *const c_void,
+            *const i32,
+        ) -> *mut c_void = std::mem::transmute(p);
+        let display = (egl.get_current_display)();
+        if display.is_null() {
+            return None;
+        }
+        let image = create_image(
+            display,
+            std::ptr::null(),
+            EGL_METAL_TEXTURE_ANGLE,
+            texture_ptr.cast(),
+            [EGL_NONE].as_ptr(),
+        );
+        if image.is_null() {
+            return None;
+        }
+        Some(image)
+    }
+}
+
+/// 销毁 [`create_metal_image`] 产出的 EGLImage。
+#[cfg(target_os = "macos")]
+pub fn destroy_metal_image(image: *mut c_void) {
+    if let Ok(egl) = egl() {
+        unsafe {
+            (egl.destroy_image)((egl.get_current_display)(), image);
+        }
     }
 }
 

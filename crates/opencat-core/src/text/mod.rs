@@ -65,6 +65,7 @@ pub struct TextLine {
     pub y: f32,
     pub width: f32,
     pub positions: Vec<GlyphPosition>,
+    pub line_height: f32,
 }
 
 /// Complete text rasterization result with deduplicated glyph data.
@@ -83,6 +84,7 @@ pub struct TextRasterization {
     /// family separately can pick a different face than shaping's
     /// fallback did.
     pub metrics: Option<FontTextMetrics>,
+    pub line_height: f32,
 }
 
 /// Vertical font metrics for text decorations and baseline alignment.
@@ -556,20 +558,23 @@ pub fn measure_text(
     } else {
         None
     };
-    let line_height = style.resolved_line_height_px();
-    let metrics = Metrics::new(style.text_px, line_height);
-
     let transformed = apply_text_transform(text, style.text_transform);
     let attrs = text_attrs(style, font_db);
-    let (measured_width, mut measured_height) = with_shape_font_system(
+    let (measured_width, mut measured_height, line_height) = with_shape_font_system(
         &font_db,
         style.font_generic,
         text_prefers_emoji(text),
         |font_system| {
-            let mut buffer = Buffer::new(font_system, metrics);
+            let explicit = style.resolved_line_height_px();
+            let mut buffer = Buffer::new(
+                font_system,
+                Metrics::new(style.text_px, explicit.unwrap_or((style.text_px * 1.2).max(1.0))),
+            );
             buffer.set_size(layout_width, None);
             buffer.set_text(&transformed, &attrs, Shaping::Advanced, None);
             buffer.shape_until_scroll(font_system, false);
+            let line_height =
+                shaped_line_height_px(font_system, &mut buffer, explicit, style.text_px);
 
             let mut measured_width: f32 = 0.0;
             let mut measured_height: f32 = 0.0;
@@ -577,7 +582,7 @@ pub fn measure_text(
                 measured_width = measured_width.max(run.line_w);
                 measured_height = measured_height.max(run.line_top + run.line_height);
             }
-            (measured_width, measured_height)
+            (measured_width, measured_height, line_height)
         },
     );
     if measured_height < line_height {
@@ -607,8 +612,6 @@ pub fn measure_line(
     style: &ComputedTextStyle,
     font_db: &fontdb::Database,
 ) -> LineMeasure {
-    let line_height = style.resolved_line_height_px();
-    let metrics = Metrics::new(style.text_px, line_height);
     let transformed = apply_text_transform(text, style.text_transform);
     let attrs = text_attrs(style, font_db);
     with_shape_font_system(
@@ -616,10 +619,16 @@ pub fn measure_line(
         style.font_generic,
         text_prefers_emoji(text),
         |font_system| {
-            let mut buffer = Buffer::new(font_system, metrics);
+            let explicit = style.resolved_line_height_px();
+            let mut buffer = Buffer::new(
+                font_system,
+                Metrics::new(style.text_px, explicit.unwrap_or((style.text_px * 1.2).max(1.0))),
+            );
             buffer.set_size(None, None);
             buffer.set_text(&transformed, &attrs, Shaping::Advanced, None);
             buffer.shape_until_scroll(font_system, false);
+            let line_height =
+                shaped_line_height_px(font_system, &mut buffer, explicit, style.text_px);
             // 无字形的空行没有 ascent，基线退到行盒中线附近（只影响空 run）。
             let mut out = LineMeasure {
                 width: 0.0,
@@ -628,8 +637,18 @@ pub fn measure_line(
             };
             if let Some(run) = buffer.layout_runs().next() {
                 out.width = run.line_w;
-                if !run.glyphs.is_empty() {
-                    out.baseline = run.line_y - run.line_top;
+                if let Some(glyph) = run.glyphs.first() {
+                    let baseline_shift = {
+                        let physical = glyph.physical((0.0, 0.0), 1.0);
+                        font_system
+                            .get_font(
+                                physical.cache_key.font_id,
+                                physical.cache_key.font_weight,
+                            )
+                            .map(|f| baseline_rounding_px(f.as_swash(), style.text_px))
+                            .unwrap_or(0.0)
+                    };
+                    out.baseline = run.line_y - run.line_top - baseline_shift;
                 }
                 out.line_height = run.line_height;
             }
@@ -673,6 +692,65 @@ fn os2_subsuper(font: swash::FontRef, upem: f32) -> (i16, i16) {
     )
 }
 
+/// CSS `line-height: normal` line box, the way browsers size it: the face's
+/// hhea ascent+descent+lineGap scaled to `size` and rounded to whole px.
+/// Falls back to swash's own metrics (OS/2 typo preferred), then 1.2em.
+fn normal_line_height_px(font: swash::FontRef, size: f32) -> f32 {
+    let raw = font.metrics(&[]);
+    if raw.units_per_em > 0
+        && let Some(t) = font.table(swash::tag_from_bytes(b"hhea"))
+        && t.len() >= 10
+    {
+        let asc = i16::from_be_bytes([t[4], t[5]]) as f32;
+        let desc = i16::from_be_bytes([t[6], t[7]]) as f32;
+        let gap = i16::from_be_bytes([t[8], t[9]]) as f32;
+        return ((asc - desc + gap) / raw.units_per_em as f32 * size).round();
+    }
+    let m = raw.scale(size);
+    (m.ascent + m.descent + m.leading).max(1.0)
+}
+
+/// Resolve the line-height for a shaped buffer. `explicit` wins; `None`
+/// (CSS normal) is read off the face that actually shaped the first glyph,
+/// then fed back through [`Buffer::set_metrics`] — shaping itself never
+/// consumes the line-height, only the layout pass does.
+fn shaped_line_height_px(
+    font_system: &mut FontSystem,
+    buffer: &mut Buffer,
+    explicit: Option<f32>,
+    size: f32,
+) -> f32 {
+    if let Some(v) = explicit {
+        return v;
+    }
+    let mut lh = (size * 1.2).max(1.0);
+    if let Some(run) = buffer.layout_runs().next()
+        && let Some(glyph) = run.glyphs.first()
+    {
+        let physical = glyph.physical((0.0, 0.0), 1.0);
+        if let Some(f) =
+            font_system.get_font(physical.cache_key.font_id, physical.cache_key.font_weight)
+        {
+            lh = normal_line_height_px(f.as_swash(), size).max(1.0);
+        }
+    }
+    buffer.set_metrics(Metrics::new(size, lh));
+    lh
+}
+
+fn baseline_rounding_px(font: swash::FontRef, size: f32) -> f32 {
+    let raw = font.metrics(&[]);
+    let upem = raw.units_per_em as f32;
+    if !(upem > 0.0) {
+        return 0.0;
+    }
+    let k = size / upem;
+    let a = raw.ascent as f32 * k;
+    let d = raw.descent as f32 * k;
+    let g = raw.leading as f32 * k;
+    ((a - d) - (a.trunc() - d.trunc() - g.trunc())) * 0.5
+}
+
 /// Rasterize text into backend-agnostic glyph data.
 /// Returns deduplicated glyphs keyed by `cache_key` and positioned per line.
 pub fn rasterize_glyphs(
@@ -689,6 +767,7 @@ pub fn rasterize_glyphs(
             glyphs: HashMap::default(),
             lines: Vec::new(),
             metrics: None,
+            line_height: style.text_px * 1.2,
         };
     }
 
@@ -702,19 +781,22 @@ pub fn rasterize_glyphs(
         None
     };
 
-    let line_height = style.resolved_line_height_px();
-    let metrics = Metrics::new(style.text_px, line_height);
-
     let attrs = text_attrs(style, font_db);
-    let (glyphs, lines, font_metrics) = with_shape_font_system(
+    let (glyphs, lines, font_metrics, line_height) = with_shape_font_system(
         &font_db,
         style.font_generic,
         text_prefers_emoji(&rendered),
         |font_system| {
-            let mut buffer = Buffer::new(font_system, metrics);
+            let explicit = style.resolved_line_height_px();
+            let mut buffer = Buffer::new(
+                font_system,
+                Metrics::new(style.text_px, explicit.unwrap_or((style.text_px * 1.2).max(1.0))),
+            );
             buffer.set_size(layout_width, None);
             buffer.set_text(&rendered, &attrs, Shaping::Advanced, None);
             buffer.shape_until_scroll(font_system, false);
+            let line_height =
+                shaped_line_height_px(font_system, &mut buffer, explicit, style.text_px);
 
             let mut glyphs: HashMap<u64, GlyphData> = HashMap::default();
             let mut lines: Vec<TextLine> = Vec::new();
@@ -723,6 +805,20 @@ pub fn rasterize_glyphs(
             with_swash_cache(|swash_cache| {
                 for run in buffer.layout_runs() {
                     let mut positions: Vec<GlyphPosition> = Vec::new();
+                    let baseline_shift = run
+                        .glyphs
+                        .first()
+                        .and_then(|glyph| {
+                            let physical = glyph.physical((0.0, 0.0), 1.0);
+                            font_system
+                                .get_font(
+                                    physical.cache_key.font_id,
+                                    physical.cache_key.font_weight,
+                                )
+                                .map(|f| baseline_rounding_px(f.as_swash(), style.text_px))
+                        })
+                        .unwrap_or(0.0);
+                    let line_y = run.line_y - baseline_shift;
 
                     for glyph in run.glyphs {
                         let physical = glyph.physical((0.0, 0.0), 1.0);
@@ -758,8 +854,7 @@ pub fn rasterize_glyphs(
                         let ok = glyph_outline_key(&physical.cache_key);
 
                         let x = physical.x as f32 + physical.cache_key.x_bin.as_float();
-                        let y =
-                            run.line_y + physical.y as f32 + physical.cache_key.y_bin.as_float();
+                        let y = line_y + physical.y as f32 + physical.cache_key.y_bin.as_float();
 
                         positions.push(GlyphPosition {
                             cache_key: ck,
@@ -806,14 +901,15 @@ pub fn rasterize_glyphs(
                     }
 
                     lines.push(TextLine {
-                        y: run.line_y,
+                        y: line_y,
                         width: run.line_w,
                         positions,
+                        line_height: run.line_height,
                     });
                 }
             });
 
-            (glyphs, lines, font_metrics)
+            (glyphs, lines, font_metrics, line_height)
         },
     );
 
@@ -821,6 +917,7 @@ pub fn rasterize_glyphs(
         glyphs,
         lines,
         metrics: font_metrics,
+        line_height,
     }
 }
 
@@ -865,7 +962,7 @@ pub fn script_text_boxes(
         return vec![ScriptTextBox::default(); ranges.len()];
     }
     let raster = rasterize_glyphs(text, style, max_width, allow_wrap, false, font_db);
-    let line_height = style.resolved_line_height_px();
+    let line_height = raster.line_height;
     let mut boxes = vec![ScriptTextBox::default(); ranges.len()];
 
     for line in &raster.lines {

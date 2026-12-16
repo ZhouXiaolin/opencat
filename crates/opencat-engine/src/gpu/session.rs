@@ -38,6 +38,14 @@ impl GlSession {
                 crate::gpu::angle::load_proc(name.to_str().unwrap_or(""))
             })
         };
+        if std::env::var_os("OC_FRAME_TIMING").is_some() {
+            static GL_LOGGED: std::sync::Once = std::sync::Once::new();
+            GL_LOGGED.call_once(|| {
+                if let Some((vendor, renderer, version)) = crate::gpu::angle::gl_info() {
+                    eprintln!("[gl-device] vendor={vendor} renderer={renderer} version={version}");
+                }
+            });
+        }
         Ok(Self {
             gl: Arc::new(gl),
             angle,

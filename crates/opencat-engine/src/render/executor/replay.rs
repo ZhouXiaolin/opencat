@@ -1,7 +1,7 @@
 use super::paint::{build_skia_image_filter, paint_from_spec};
 use super::path::path_from_encoded;
 use super::{DrawError, DrawStats};
-use super::{EngineDrawExecutor, EnginePreparedFrameMedia};
+use super::{EngineDrawExecutor, EnginePreparedFrameMedia, TileOvalClip};
 use opencat_core::canvas::paint::{BlendMode, StrokeCap, StrokeJoin, StrokeSpec};
 use opencat_core::ir::draw_frame::DrawOpFrame;
 use opencat_core::ir::draw_op::{DRRectSpec, Radii4};
@@ -282,6 +282,215 @@ fn probe_tile_window(
         return None;
     }
     Some(Rect::new(l, t, r, b))
+}
+
+const TILE_OVAL_BASE_MARGIN: f32 = 64.0;
+const TILE_OVAL_BLUR_K: f32 = 4.0;
+const TILE_OVAL_BLUR_PAD: f32 = 3.0;
+
+fn image_filter_spread(spec: &opencat_core::canvas::paint::ImageFilterSpec) -> Option<(f32, f32)> {
+    use opencat_core::canvas::paint::{FilterPrimKind, ImageFilterSpec as I};
+    match spec {
+        I::Blur { sigma_x, sigma_y, .. } => Some((
+            TILE_OVAL_BLUR_K * sigma_x + TILE_OVAL_BLUR_PAD,
+            TILE_OVAL_BLUR_K * sigma_y + TILE_OVAL_BLUR_PAD,
+        )),
+        I::DropShadow {
+            dx,
+            dy,
+            sigma_x,
+            sigma_y,
+            ..
+        } => Some((
+            dx.abs() + TILE_OVAL_BLUR_K * sigma_x + TILE_OVAL_BLUR_PAD,
+            dy.abs() + TILE_OVAL_BLUR_K * sigma_y + TILE_OVAL_BLUR_PAD,
+        )),
+        I::ColorFilter(_) => Some((0.0, 0.0)),
+        I::Compose(a, b) => {
+            let (a1, a2) = image_filter_spread(a)?;
+            let (b1, b2) = image_filter_spread(b)?;
+            Some((a1 + b1, a2 + b2))
+        }
+        I::Chain(chains) => {
+            let mut fx = 0.0;
+            let mut fy = 0.0;
+            for chain in chains {
+                for prim in &chain.primitives {
+                    match &prim.kind {
+                        FilterPrimKind::GaussianBlur { sigma_x, sigma_y, .. } => {
+                            fx += TILE_OVAL_BLUR_K * sigma_x + TILE_OVAL_BLUR_PAD;
+                            fy += TILE_OVAL_BLUR_K * sigma_y + TILE_OVAL_BLUR_PAD;
+                        }
+                        FilterPrimKind::DropShadow {
+                            dx,
+                            dy,
+                            sigma_x,
+                            sigma_y,
+                            ..
+                        } => {
+                            fx += dx.abs() + TILE_OVAL_BLUR_K * sigma_x + TILE_OVAL_BLUR_PAD;
+                            fy += dy.abs() + TILE_OVAL_BLUR_K * sigma_y + TILE_OVAL_BLUR_PAD;
+                        }
+                        FilterPrimKind::ColorMatrix { .. }
+                        | FilterPrimKind::ComponentTransfer { .. }
+                        | FilterPrimKind::Flood { .. }
+                        | FilterPrimKind::Merge { .. }
+                        | FilterPrimKind::Blend { .. }
+                        | FilterPrimKind::Composite { .. } => {}
+                        _ => return None,
+                    }
+                }
+            }
+            Some((fx, fy))
+        }
+    }
+}
+
+fn paint_spec_spread(spec: &opencat_core::canvas::paint::PaintSpec) -> Option<(f32, f32)> {
+    if spec.mask_filter.is_some() || spec.path_effect.is_some() {
+        return None;
+    }
+    match &spec.image_filter {
+        Some(imf) => image_filter_spread(imf),
+        None => Some((0.0, 0.0)),
+    }
+}
+
+fn tile_subtree_oval_spread(draw: &DrawOpFrame, subtree: SubtreeId) -> Option<(f32, f32)> {
+    let ops = draw.subtrees.get(subtree.0 as usize)?;
+    let mut stack: Vec<(f32, f32)> = Vec::new();
+    let mut max = (0.0_f32, 0.0_f32);
+    for op in ops {
+        match op {
+            DrawOp::Save => stack.push((0.0, 0.0)),
+            DrawOp::SaveLayer { paint, backdrop, .. } => {
+                let spread = match paint {
+                    Some(pid) => {
+                        let spec = &draw.paints[pid.0 as usize];
+                        if *backdrop && spec.image_filter.is_some() {
+                            return None;
+                        }
+                        paint_spec_spread(spec)?
+                    }
+                    None => (0.0, 0.0),
+                };
+                stack.push(spread);
+            }
+            DrawOp::SaveBackdropLayer { paint, .. } => {
+                if let Some(pid) = paint {
+                    let spec = &draw.paints[pid.0 as usize];
+                    if spec.image_filter.is_some() {
+                        return None;
+                    }
+                }
+                stack.push((0.0, 0.0));
+            }
+            DrawOp::Restore => {
+                stack.pop();
+            }
+            DrawOp::RestoreToCount { count } => {
+                let n = (*count).max(0) as usize;
+                if n < stack.len() {
+                    stack.truncate(n);
+                }
+            }
+            DrawOp::ReplaySubtreePicture { .. } | DrawOp::ReplayRange { .. } => return None,
+            DrawOp::FillOvalBatch { .. } => {
+                let mut fx = 0.0;
+                let mut fy = 0.0;
+                for &(a, b) in &stack {
+                    fx += a;
+                    fy += b;
+                }
+                max.0 = max.0.max(fx);
+                max.1 = max.1.max(fy);
+            }
+            _ => {}
+        }
+    }
+    Some(max)
+}
+
+fn wrap_axis_intervals(a: f32, b: f32, period: f32, full: bool) -> Vec<(f32, f32)> {
+    if full {
+        return vec![(0.0, period)];
+    }
+    let mut out = Vec::new();
+    if !(b > a) {
+        return out;
+    }
+    let k_lo = (a / period).floor() as isize;
+    let k_hi = (b / period).floor() as isize;
+    for k in k_lo..=k_hi {
+        let kf = k as f32 * period;
+        let lo = (a - kf).max(0.0);
+        let hi = (b - kf).min(period);
+        if hi > lo {
+            out.push((lo, hi));
+        }
+    }
+    out
+}
+
+fn tile_clip_windows(
+    ctm: &Matrix,
+    pt: &Matrix,
+    tile: &opencat_core::ir::draw_op::Rect4,
+    sx: f32,
+    sy: f32,
+    tile_w: i32,
+    tile_h: i32,
+    vw: i32,
+    vh: i32,
+    margin: (f32, f32),
+) -> Option<Vec<Rect>> {
+    if vw <= 0 || vh <= 0 || tile_w <= 0 || tile_h <= 0 {
+        return None;
+    }
+    let mut fwd = Matrix::concat(ctm, pt);
+    fwd.pre_translate((tile.x, tile.y));
+    fwd.pre_scale((1.0 / sx, 1.0 / sy), None);
+    let inv = fwd.invert()?;
+    let (vwf, vhf) = (vw as f32, vh as f32);
+    let mut pts = [
+        Point::new(0.0, 0.0),
+        Point::new(vwf, 0.0),
+        Point::new(vwf, vhf),
+        Point::new(0.0, vhf),
+    ];
+    inv.map_points_inplace(&mut pts);
+    let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in pts {
+        l = l.min(p.x);
+        t = t.min(p.y);
+        r = r.max(p.x);
+        b = b.max(p.y);
+    }
+    if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite()) {
+        return None;
+    }
+    l -= margin.0;
+    r += margin.0;
+    t -= margin.1;
+    b += margin.1;
+    let (tw, th) = (tile_w as f32, tile_h as f32);
+    let x_full = r - l >= tw;
+    let y_full = b - t >= th;
+    if x_full && y_full {
+        return None;
+    }
+    let xs = wrap_axis_intervals(l, r, tw, x_full);
+    let ys = wrap_axis_intervals(t, b, th, y_full);
+    if xs.is_empty() || ys.is_empty() || xs.len() > 8 || ys.len() > 8 {
+        return None;
+    }
+    let mut rects = Vec::with_capacity(xs.len() * ys.len());
+    for &(x0, x1) in &xs {
+        for &(y0, y1) in &ys {
+            rects.push(Rect::new(x0, y0, x1, y1));
+        }
+    }
+    Some(rects)
 }
 
 fn state_bucket(op: &DrawOp) -> usize {
@@ -581,11 +790,23 @@ fn fill_pattern_skia(
         tile_canvas.scale((sx, sy));
         let saved_alpha = exec.current_alpha;
         let saved_window = exec.probe_window;
+        let dims = canvas.image_info().dimensions();
         if exec.probe_on {
-            let dims = canvas.image_info().dimensions();
             exec.probe_window = probe_tile_window(
                 &ctm, &pt, tile, sx, sy, tile_w, tile_h, dims.width, dims.height,
             );
+        }
+        let saved_clip = exec.tile_oval_clip.take();
+        if let Some((fx, fy)) = tile_subtree_oval_spread(draw, subtree) {
+            if let Some(rects) = tile_clip_windows(
+                &ctm, &pt, tile, sx, sy, tile_w, tile_h, dims.width, dims.height,
+                (TILE_OVAL_BASE_MARGIN + fx, TILE_OVAL_BASE_MARGIN + fy),
+            ) {
+                exec.tile_oval_clip = Some(TileOvalClip {
+                    rects,
+                    depth: exec.mask_replay + 1,
+                });
+            }
         }
         exec.current_alpha = 1.0;
         exec.mask_replay += 1;
@@ -595,6 +816,7 @@ fn fill_pattern_skia(
         if exec.probe_on {
             exec.probe_window = saved_window;
         }
+        exec.tile_oval_clip = saved_clip;
         replay?;
     }
     let tile_image = surface.image_snapshot();
@@ -1577,9 +1799,52 @@ fn replay_op(
             let mut paint = exec.current_fill_paint.clone();
             paint.set_shader(None::<skia_safe::Shader>);
             let global = exec.current_alpha;
+            let clip = match &exec.tile_oval_clip {
+                Some(c) if c.depth == exec.mask_replay => Some(&c.rects),
+                _ => None,
+            };
+            let m = canvas.local_to_device_as_3x3();
+            let (ma, mc, me, mb, md, mf) = (
+                m.scale_x(),
+                m.skew_x(),
+                m.translate_x(),
+                m.skew_y(),
+                m.scale_y(),
+                m.translate_y(),
+            );
+            let m_max = ma.abs().max(mb.abs()).max(mc.abs()).max(md.abs());
             for i in 0..*count as usize {
                 let c4 = i * 4;
                 let r4 = i * 4;
+                if let Some(win) = clip {
+                    let x0 = rects[r4];
+                    let y0 = rects[r4 + 1];
+                    let x1 = x0 + rects[r4 + 2];
+                    let y1 = y0 + rects[r4 + 3];
+                    let px0 = ma * x0 + mc * y0 + me;
+                    let py0 = mb * x0 + md * y0 + mf;
+                    let px1 = ma * x1 + mc * y0 + me;
+                    let py1 = mb * x1 + md * y0 + mf;
+                    let px2 = ma * x0 + mc * y1 + me;
+                    let py2 = mb * x0 + md * y1 + mf;
+                    let px3 = ma * x1 + mc * y1 + me;
+                    let py3 = mb * x1 + md * y1 + mf;
+                    let ex = (rects[r4 + 2].abs() + rects[r4 + 3].abs()) * 0.5 * m_max + 1.0;
+                    let lx = px0.min(px1).min(px2.min(px3)) - ex;
+                    let hx = px0.max(px1).max(px2.max(px3)) + ex;
+                    let ly = py0.min(py1).min(py2.min(py3)) - ex;
+                    let hy = py0.max(py1).max(py2.max(py3)) + ex;
+                    if lx.is_finite()
+                        && hx.is_finite()
+                        && ly.is_finite()
+                        && hy.is_finite()
+                        && !win
+                            .iter()
+                            .any(|r| lx <= r.right() && hx >= r.left() && ly <= r.bottom() && hy >= r.top())
+                        {
+                            continue;
+                        }
+                }
                 paint.set_color(skia_safe::Color::from_argb(
                     colors[c4 + 3],
                     colors[c4],

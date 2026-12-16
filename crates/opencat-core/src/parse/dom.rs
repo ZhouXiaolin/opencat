@@ -722,7 +722,6 @@ fn decode_content_value(value: &str) -> (bool, String) {
     let mut i = 0usize;
     let mut text = String::new();
     let mut has_string = false;
-    let mut has_fn = false;
     let mut ident = String::new();
     while i < cs.len() {
         let c = cs[i];
@@ -738,7 +737,6 @@ fn decode_content_value(value: &str) -> (bool, String) {
                 None => return (false, String::new()),
             },
             '(' if !ident.is_empty() => {
-                has_fn = true;
                 ident.clear();
                 let mut depth = 1usize;
                 while i < cs.len() {
@@ -1045,14 +1043,6 @@ fn build_has_table(
         prev = Some(idx);
     }
     table
-}
-
-fn subtree_len(el: &DomElement) -> usize {
-    let mut n = 1;
-    for kid in el.children() {
-        n += subtree_len(kid);
-    }
-    n
 }
 
 fn append_subtree(table: &mut Vec<crate::css::HasOwnedNode>, el: &DomElement, depth: usize) -> usize {

@@ -5,7 +5,6 @@
 // compute all tables in new() since MAXLOGM = 9 makes the cost negligible.
 
 const MAXLOGM: usize = 9;
-const MAXLOGR: usize = 8;
 
 pub struct FftTables {
     costbl: [Vec<f64>; MAXLOGM + 1],
@@ -79,22 +78,6 @@ impl FftTables {
             &self.negsintbl[logm],
             1usize << logm,
         );
-    }
-
-    // rfft(): real-input FFT. Caller passes one buffer of length 1<<logm
-    // containing the real signal; output stores the real part in the first
-    // half and the imaginary part in the second half.
-    pub fn rfft(&self, x: &mut [f64], logm: i32) {
-        if logm > MAXLOGR as i32 {
-            eprintln!("rfft size too big ({})", logm);
-            return;
-        }
-        let logm_u = logm as usize;
-        let size = 1usize << logm_u;
-        let mut xi = vec![0.0f64; size];
-        self.fft(x, &mut xi, logm);
-        let half = size >> 1;
-        x[half..size].copy_from_slice(&xi[..half]);
     }
 }
 

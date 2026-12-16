@@ -182,10 +182,6 @@ static IMF_SP_NS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static IMF_SP_OPS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 const IMF_SP_NAMES: [&str; 4] = ["pixel", "blur", "shadow", "chain"];
 
-fn imf_pixel_local(spec: &opencat_core::canvas::paint::ImageFilterSpec) -> bool {
-    imf_class(spec) == 0
-}
-
 fn imf_class(spec: &opencat_core::canvas::paint::ImageFilterSpec) -> usize {
     use opencat_core::canvas::paint::ImageFilterSpec as I;
     match spec {

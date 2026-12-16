@@ -429,6 +429,50 @@ const SERIF_FIRST_EMOJI: &[&str] = &[
     "Noto Sans Symbols2",
 ];
 
+const MONO_FORBIDDEN: &[&str] = &[
+    ".LastResort",
+    "PingFang SC",
+    "PingFang TC",
+    "PingFang HK",
+    "Hiragino Sans",
+    "Hiragino Sans GB",
+    "Hiragino Kaku Gothic ProN",
+    "Hiragino Kaku Gothic Pro",
+    "Heiti SC",
+    "Heiti TC",
+    "Songti SC",
+    "STHeiti",
+    "Noto Sans SC",
+    "Noto Sans TC",
+    "Noto Sans JP",
+    "Noto Sans KR",
+    "Noto Sans CJK SC",
+    "Noto Sans CJK TC",
+    "Noto Sans CJK JP",
+    "Noto Sans CJK KR",
+    "Noto Serif SC",
+    "Noto Serif TC",
+    "Noto Serif JP",
+    "Noto Serif KR",
+    "Source Han Sans SC",
+    "Source Han Sans TC",
+    "Source Han Sans JP",
+    "Source Han Sans KR",
+    "Microsoft YaHei",
+    "SimHei",
+    "SimSun",
+    "DengXian",
+    "KaiTi",
+    "FangSong",
+    "Malgun Gothic",
+    "AppleGothic",
+    "Apple SD Gothic Neo",
+    ".Apple SD Gothic NeoI",
+    "Yu Gothic",
+    "YuGothic",
+    "Meiryo",
+];
+
 impl Fallback for ShapingFallback {
     fn common_fallback(&self) -> &'static [&'static str] {
         match (self.generic, self.emoji_first) {
@@ -442,7 +486,11 @@ impl Fallback for ShapingFallback {
     }
 
     fn forbidden_fallback(&self) -> &'static [&'static str] {
-        PlatformFallback.forbidden_fallback()
+        if self.generic == Some(GenericFamily::Monospace) {
+            MONO_FORBIDDEN
+        } else {
+            PlatformFallback.forbidden_fallback()
+        }
     }
 
     fn script_fallback(

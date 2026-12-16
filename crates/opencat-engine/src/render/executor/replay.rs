@@ -1340,6 +1340,8 @@ fn gradient_stops(
     )
 }
 
+static TRACE_OP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 fn replay_op(
     exec: &mut EngineDrawExecutor,
     canvas: &Canvas,
@@ -1350,7 +1352,7 @@ fn replay_op(
     if exec.probe_on {
         exec.probe_op_seq += 1;
     }
-    if std::env::var_os("OC_TRACE_OP").is_some() {
+    if *TRACE_OP.get_or_init(|| std::env::var_os("OC_TRACE_OP").is_some()) {
         eprintln!("[op] {op:?}");
     }
     match op {

@@ -900,6 +900,53 @@ fn append_list_marker(element: &ElementNode, node: &mut DisplayNode, ordinal: u3
     node.layer_bounds = compute_layer_bounds(node);
 }
 
+fn rect_paint_style(
+    element: &ElementNode,
+    background: Vec<crate::style::BackgroundFill>,
+) -> RectPaintStyle {
+    RectPaintStyle {
+        background,
+        blend_mode: crate::canvas::paint::BlendMode::SrcOver,
+        background_blend_mode: element.style.visual.background_blend_mode,
+        border_radius: element.style.visual.border_radius,
+        border_width: element.style.visual.border_width,
+        border_top_width: element.style.visual.border_top_width,
+        border_right_width: element.style.visual.border_right_width,
+        border_bottom_width: element.style.visual.border_bottom_width,
+        border_left_width: element.style.visual.border_left_width,
+        border_color: element.style.visual.border_color,
+        border_top_color: element.style.visual.border_top_color,
+        border_right_color: element.style.visual.border_right_color,
+        border_bottom_color: element.style.visual.border_bottom_color,
+        border_left_color: element.style.visual.border_left_color,
+        border_style: element.style.visual.border_style,
+        box_shadow: element.style.visual.box_shadow.clone(),
+        inset_shadow: element.style.visual.inset_shadow.clone(),
+        drop_shadow: element.style.visual.drop_shadow.clone(),
+    }
+}
+
+fn bitmap_paint_style(element: &ElementNode) -> BitmapPaintStyle {
+    BitmapPaintStyle {
+        background: element.style.visual.background.clone(),
+        border_radius: element.style.visual.border_radius,
+        border_width: element.style.visual.border_width,
+        border_top_width: element.style.visual.border_top_width,
+        border_right_width: element.style.visual.border_right_width,
+        border_bottom_width: element.style.visual.border_bottom_width,
+        border_left_width: element.style.visual.border_left_width,
+        border_color: element.style.visual.border_color,
+        border_top_color: element.style.visual.border_top_color,
+        border_right_color: element.style.visual.border_right_color,
+        border_bottom_color: element.style.visual.border_bottom_color,
+        border_left_color: element.style.visual.border_left_color,
+        border_style: element.style.visual.border_style,
+        box_shadow: element.style.visual.box_shadow.clone(),
+        inset_shadow: element.style.visual.inset_shadow.clone(),
+        drop_shadow: element.style.visual.drop_shadow.clone(),
+    }
+}
+
 fn display_item_for_node(
     element: &ElementNode,
     bounds: DisplayRect,
@@ -912,53 +959,18 @@ fn display_item_for_node(
     match &element.kind {
         ElementKind::Div(_) => DisplayItem::Rect(RectDisplayItem {
             bounds,
-            paint: RectPaintStyle {
+            paint: rect_paint_style(
+                element,
                 // clip:text 容器的背景只透过后代文字显示（见 ClipTextFill）。
-                background: match element.style.visual.background_clip {
+                match element.style.visual.background_clip {
                     crate::style::BackgroundClip::Text => Vec::new(),
                     _ => element.style.visual.background.clone(),
                 },
-                blend_mode: crate::canvas::paint::BlendMode::SrcOver,
-                background_blend_mode: element.style.visual.background_blend_mode,
-                border_radius: element.style.visual.border_radius,
-                border_width: element.style.visual.border_width,
-                border_top_width: element.style.visual.border_top_width,
-                border_right_width: element.style.visual.border_right_width,
-                border_bottom_width: element.style.visual.border_bottom_width,
-                border_left_width: element.style.visual.border_left_width,
-                border_color: element.style.visual.border_color,
-                border_top_color: element.style.visual.border_top_color,
-                border_right_color: element.style.visual.border_right_color,
-                border_bottom_color: element.style.visual.border_bottom_color,
-                border_left_color: element.style.visual.border_left_color,
-                border_style: element.style.visual.border_style,
-                box_shadow: element.style.visual.box_shadow.clone(),
-                inset_shadow: element.style.visual.inset_shadow.clone(),
-                drop_shadow: element.style.visual.drop_shadow.clone(),
-            },
+            ),
         }),
         ElementKind::Timeline(timeline) => DisplayItem::Timeline(TimelineDisplayItem {
             bounds,
-            paint: RectPaintStyle {
-                background: element.style.visual.background.clone(),
-                blend_mode: crate::canvas::paint::BlendMode::SrcOver,
-                background_blend_mode: element.style.visual.background_blend_mode,
-                border_radius: element.style.visual.border_radius,
-                border_width: element.style.visual.border_width,
-                border_top_width: element.style.visual.border_top_width,
-                border_right_width: element.style.visual.border_right_width,
-                border_bottom_width: element.style.visual.border_bottom_width,
-                border_left_width: element.style.visual.border_left_width,
-                border_color: element.style.visual.border_color,
-                border_top_color: element.style.visual.border_top_color,
-                border_right_color: element.style.visual.border_right_color,
-                border_bottom_color: element.style.visual.border_bottom_color,
-                border_left_color: element.style.visual.border_left_color,
-                border_style: element.style.visual.border_style,
-                box_shadow: element.style.visual.box_shadow.clone(),
-                inset_shadow: element.style.visual.inset_shadow.clone(),
-                drop_shadow: element.style.visual.drop_shadow.clone(),
-            },
+            paint: rect_paint_style(element, element.style.visual.background.clone()),
             transition: timeline.transition.as_ref().map(|transition| {
                 let mut kind = transition.kind.clone();
                 if let TransitionKind::Gl(ref mut gl) = kind {
@@ -1027,24 +1039,7 @@ fn display_item_for_node(
             paint_epoch: bitmap.video_timing.map_or(0, |_| frame_ctx.frame as u64),
             object_fit: element.style.visual.object_fit,
             object_position: element.style.visual.object_position,
-            paint: BitmapPaintStyle {
-                background: element.style.visual.background.clone(),
-                border_radius: element.style.visual.border_radius,
-                border_width: element.style.visual.border_width,
-                border_top_width: element.style.visual.border_top_width,
-                border_right_width: element.style.visual.border_right_width,
-                border_bottom_width: element.style.visual.border_bottom_width,
-                border_left_width: element.style.visual.border_left_width,
-                border_color: element.style.visual.border_color,
-                border_top_color: element.style.visual.border_top_color,
-                border_right_color: element.style.visual.border_right_color,
-                border_bottom_color: element.style.visual.border_bottom_color,
-                border_left_color: element.style.visual.border_left_color,
-                border_style: element.style.visual.border_style,
-                box_shadow: element.style.visual.box_shadow.clone(),
-                inset_shadow: element.style.visual.inset_shadow.clone(),
-                drop_shadow: element.style.visual.drop_shadow.clone(),
-            },
+            paint: bitmap_paint_style(element),
         }),
         ElementKind::Lottie(lottie) => DisplayItem::Lottie(LottieDisplayItem {
             bounds,
@@ -1057,24 +1052,7 @@ fn display_item_for_node(
             timing: lottie.timing,
             paint_epoch: frame_ctx.frame as u64,
             object_fit: element.style.visual.object_fit,
-            paint: BitmapPaintStyle {
-                background: element.style.visual.background.clone(),
-                border_radius: element.style.visual.border_radius,
-                border_width: element.style.visual.border_width,
-                border_top_width: element.style.visual.border_top_width,
-                border_right_width: element.style.visual.border_right_width,
-                border_bottom_width: element.style.visual.border_bottom_width,
-                border_left_width: element.style.visual.border_left_width,
-                border_color: element.style.visual.border_color,
-                border_top_color: element.style.visual.border_top_color,
-                border_right_color: element.style.visual.border_right_color,
-                border_bottom_color: element.style.visual.border_bottom_color,
-                border_left_color: element.style.visual.border_left_color,
-                border_style: element.style.visual.border_style,
-                box_shadow: element.style.visual.box_shadow.clone(),
-                inset_shadow: element.style.visual.inset_shadow.clone(),
-                drop_shadow: element.style.visual.drop_shadow.clone(),
-            },
+            paint: bitmap_paint_style(element),
         }),
         ElementKind::Canvas(canvas) => DisplayItem::DrawScript(DrawScriptDisplayItem {
             bounds,

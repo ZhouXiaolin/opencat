@@ -396,12 +396,6 @@ pub mod opcode {
     /// it must fit in the wire's 1-byte opcode field.
     pub const MAX_OPCODE: u16 = SET_BLEND_MODE;
 
-    /// Map a PathOp sub-opcode (0..=8) to its v6 top-level opcode.
-    #[inline]
-    pub fn path_sub_to_opcode(sub: u16) -> u16 {
-        PATH_MOVE_TO_OP + sub
-    }
-
     /// Number of f32 values for each PathOp sub-opcode by its stored kind.
     /// Indexed by PATH_* value (0=MoveTo … 8=AddArc). Retained for the
     /// section-8 PATHS table (whose path commands still use the u16 sub-opcode).

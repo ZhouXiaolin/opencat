@@ -189,6 +189,25 @@ fn convert_blur_style(s: BlurStyle) -> SkBlurStyle {
 
 // ── Shader ────────────────────────────────────────────────────────────
 
+pub(crate) fn build_gradient<'a>(
+    colors4f: &'a [skia_safe::Color4f],
+    positions: &'a [scalar],
+    tile_mode: SkTileMode,
+    interpolate_premul: bool,
+) -> gradient::Gradient<'a> {
+    let grad_colors = gradient::Colors::new(colors4f, Some(positions), tile_mode, None);
+    let grad_interp = if interpolate_premul {
+        gradient::Interpolation {
+            in_premul: gradient::interpolation::InPremul::Yes,
+            color_space: gradient::interpolation::ColorSpace::Destination,
+            hue_method: gradient::interpolation::HueMethod::Shorter,
+        }
+    } else {
+        gradient::Interpolation::default()
+    };
+    gradient::Gradient::new(grad_colors, grad_interp)
+}
+
 fn build_skia_shader(spec: &ShaderSpec) -> Option<Shader> {
     // 插值空间由 spec 声明：CSS Images 4 要求 premultiplied；
     // SVG 渐变是 unpremultiplied（Skia 默认，stop-opacity 渐变两端 α
@@ -204,26 +223,17 @@ fn build_skia_shader(spec: &ShaderSpec) -> Option<Shader> {
             local_matrix,
             interpolate_premul,
         } => {
-            let skia_colors: Vec<Color> = colors.iter().map(|c| float4_to_color(*c)).collect();
             let matrix = local_matrix.as_ref().map(skia_matrix_from_row_major);
-            let colors4f: Vec<skia_safe::Color4f> =
-                skia_colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect();
-            let grad_colors = gradient::Colors::new(
+            let colors4f: Vec<skia_safe::Color4f> = colors
+                .iter()
+                .map(|c| skia_safe::Color4f::from(float4_to_color(*c)))
+                .collect();
+            let grad = build_gradient(
                 &colors4f,
-                Some(stops.as_slice()),
+                stops.as_slice(),
                 convert_tile_mode(*tile_mode),
-                None,
+                *interpolate_premul,
             );
-            let grad_interp = if *interpolate_premul {
-                gradient::Interpolation {
-                    in_premul: gradient::interpolation::InPremul::Yes,
-                    color_space: gradient::interpolation::ColorSpace::Destination,
-                    hue_method: gradient::interpolation::HueMethod::Shorter,
-                }
-            } else {
-                gradient::Interpolation::default()
-            };
-            let grad = gradient::Gradient::new(grad_colors, grad_interp);
             gradient::shaders::linear_gradient(
                 ((from[0], from[1]), (to[0], to[1])),
                 &grad,
@@ -240,26 +250,17 @@ fn build_skia_shader(spec: &ShaderSpec) -> Option<Shader> {
             interpolate_premul,
             focal,
         } => {
-            let skia_colors: Vec<Color> = colors.iter().map(|c| float4_to_color(*c)).collect();
             let matrix = local_matrix.as_ref().map(skia_matrix_from_row_major);
-            let colors4f: Vec<skia_safe::Color4f> =
-                skia_colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect();
-            let grad_colors = gradient::Colors::new(
+            let colors4f: Vec<skia_safe::Color4f> = colors
+                .iter()
+                .map(|c| skia_safe::Color4f::from(float4_to_color(*c)))
+                .collect();
+            let grad = build_gradient(
                 &colors4f,
-                Some(stops.as_slice()),
+                stops.as_slice(),
                 convert_tile_mode(*tile_mode),
-                None,
+                *interpolate_premul,
             );
-            let grad_interp = if *interpolate_premul {
-                gradient::Interpolation {
-                    in_premul: gradient::interpolation::InPremul::Yes,
-                    color_space: gradient::interpolation::ColorSpace::Destination,
-                    hue_method: gradient::interpolation::HueMethod::Shorter,
-                }
-            } else {
-                gradient::Interpolation::default()
-            };
-            let grad = gradient::Gradient::new(grad_colors, grad_interp);
             // SVG 焦点：两点锥形（焦点圆 → 主圆，skia two_point_conical）。
             if let Some([fx, fy, fr]) = focal {
                 return gradient::shaders::two_point_conical_gradient(
@@ -284,25 +285,16 @@ fn build_skia_shader(spec: &ShaderSpec) -> Option<Shader> {
             tile_mode,
             interpolate_premul,
         } => {
-            let skia_colors: Vec<Color> = colors.iter().map(|c| float4_to_color(*c)).collect();
-            let colors4f: Vec<skia_safe::Color4f> =
-                skia_colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect();
-            let grad_colors = gradient::Colors::new(
+            let colors4f: Vec<skia_safe::Color4f> = colors
+                .iter()
+                .map(|c| skia_safe::Color4f::from(float4_to_color(*c)))
+                .collect();
+            let grad = build_gradient(
                 &colors4f,
-                Some(stops.as_slice()),
+                stops.as_slice(),
                 convert_tile_mode(*tile_mode),
-                None,
+                *interpolate_premul,
             );
-            let grad_interp = if *interpolate_premul {
-                gradient::Interpolation {
-                    in_premul: gradient::interpolation::InPremul::Yes,
-                    color_space: gradient::interpolation::ColorSpace::Destination,
-                    hue_method: gradient::interpolation::HueMethod::Shorter,
-                }
-            } else {
-                gradient::Interpolation::default()
-            };
-            let grad = gradient::Gradient::new(grad_colors, grad_interp);
             gradient::shaders::sweep_gradient(
                 (center[0], center[1]),
                 (*start_angle_deg, *end_angle_deg),

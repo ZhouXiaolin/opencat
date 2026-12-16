@@ -1,4 +1,4 @@
-use super::paint::{build_skia_image_filter, paint_from_spec};
+use super::paint::{build_gradient, build_skia_image_filter, paint_from_spec};
 use super::path::path_from_encoded;
 use super::{DrawError, DrawStats};
 use super::{EngineDrawExecutor, EnginePreparedFrameMedia, TileOvalClip};
@@ -1647,20 +1647,7 @@ fn replay_op(
             // canvas spec semantics — see paint.rs ShaderSpec::LinearGradient).
             let colors4f: Vec<skia_safe::Color4f> =
                 colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect();
-            let grad_colors = skia_safe::gradient::Colors::new(
-                &colors4f,
-                Some(positions.as_slice()),
-                skia_safe::TileMode::Clamp,
-                None,
-            );
-            let grad = skia_safe::gradient::Gradient::new(
-                grad_colors,
-                skia_safe::gradient::Interpolation {
-                    in_premul: skia_safe::gradient::interpolation::InPremul::Yes,
-                    color_space: skia_safe::gradient::interpolation::ColorSpace::Destination,
-                    hue_method: skia_safe::gradient::interpolation::HueMethod::Shorter,
-                },
-            );
+            let grad = build_gradient(&colors4f, &positions, skia_safe::TileMode::Clamp, true);
             let shader = skia_safe::gradient::shaders::linear_gradient(
                 ((start[0], start[1]), (end[0], end[1])),
                 &grad,
@@ -1700,20 +1687,7 @@ fn replay_op(
             }
             let colors4f: Vec<skia_safe::Color4f> =
                 colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect();
-            let grad_colors = skia_safe::gradient::Colors::new(
-                &colors4f,
-                Some(positions.as_slice()),
-                skia_safe::TileMode::Clamp,
-                None,
-            );
-            let grad = skia_safe::gradient::Gradient::new(
-                grad_colors,
-                skia_safe::gradient::Interpolation {
-                    in_premul: skia_safe::gradient::interpolation::InPremul::Yes,
-                    color_space: skia_safe::gradient::interpolation::ColorSpace::Destination,
-                    hue_method: skia_safe::gradient::interpolation::HueMethod::Shorter,
-                },
-            );
+            let grad = build_gradient(&colors4f, &positions, skia_safe::TileMode::Clamp, true);
             let shader = skia_safe::gradient::shaders::two_point_conical_gradient(
                 ((start[0], start[1]), start[2]),
                 ((end[0], end[1]), end[2]),

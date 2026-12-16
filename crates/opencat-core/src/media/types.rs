@@ -147,12 +147,6 @@ impl VideoFrameRequest {
         }
     }
 
-    /// Diagnostic helper only — never put the result in FrameMediaPlan.
-    pub fn resolved_frame_index(&self, info: &VideoInfoMeta, fps: u32) -> u32 {
-        let frame = self.resolve_time_secs(info) * fps.max(1) as f64;
-        frame.round().clamp(0.0, u32::MAX as f64) as u32
-    }
-
     fn timeline_elapsed_secs(&self) -> f64 {
         let raw_elapsed = (self.composition_time_secs - self.timing.timeline_start_secs).max(0.0);
         match self.timing.timeline_duration_secs {

@@ -1,4 +1,3 @@
-pub mod bitmap_source;
 pub mod catalog;
 
 pub use catalog::{ImageMeta, PreparedResourceCatalog, VideoInfoMeta};

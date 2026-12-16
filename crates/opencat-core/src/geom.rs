@@ -286,13 +286,6 @@ impl Mat4 {
         Mat4(m)
     }
 
-    /// True when the matrix keeps the z=0 plane where it is: no z output and no
-    /// z-dependent w. Those nodes need nothing beyond the ordinary 2-D ops.
-    pub fn is_planar(&self) -> bool {
-        let m = &self.0;
-        m[2] == 0.0 && m[6] == 0.0 && m[14] == 0.0 && m[10] == 1.0 && m[11] == 0.0
-    }
-
     /// Drop this matrix's own depth: children land in the node's plane. CSS
     /// `transform-style: flat`.
     ///

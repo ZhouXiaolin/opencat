@@ -73,15 +73,7 @@ pub struct GeneratedImageEntry {
     pub width: u32,
     pub height: u32,
     /// RGBA_8888, unpremultiplied. Length must be `width * height * 4`.
-    ///
-    /// Empty when [`Self::gpu`] is set (the pixels never left the GPU).
     pub rgba: Arc<[u8]>,
-    /// GPU-resident pixels, when the host rasterized this image on the GPU.
-    ///
-    /// When set, `rgba` is empty and consumers must resolve the handle through
-    /// the host instead of reading pixels. Core's length validation is skipped
-    /// in that case — the host owns the invariant.
-    pub gpu: Option<GpuImageHandle>,
 }
 
 impl GeneratedImageEntry {
@@ -232,22 +224,7 @@ impl GeneratedImageTable {
         height: u32,
         rgba: Arc<[u8]>,
     ) -> Result<()> {
-        self.insert_impl(id, width, height, rgba, None, true)
-    }
-
-    /// Register a generated image whose pixels live on the GPU.
-    ///
-    /// `gpu` is an opaque host handle (see [`GpuImageHandle`]); core only
-    /// carries it. `rgba` may be empty — core skips the length check because
-    /// the host owns that invariant in this mode.
-    pub fn insert_gpu(
-        &mut self,
-        id: GeneratedImageId,
-        width: u32,
-        height: u32,
-        gpu: GpuImageHandle,
-    ) -> Result<()> {
-        self.insert_impl(id, width, height, Arc::from(Vec::new()), Some(gpu), false)
+        self.insert_impl(id, width, height, rgba, true)
     }
 
     /// Register a scene3 placeholder: by contract it carries **no pixels** —
@@ -262,7 +239,7 @@ impl GeneratedImageTable {
         width: u32,
         height: u32,
     ) -> Result<()> {
-        self.insert_impl(id, width, height, Arc::from(Vec::new()), None, false)
+        self.insert_impl(id, width, height, Arc::from(Vec::new()), false)
     }
 
     fn insert_impl(
@@ -271,10 +248,9 @@ impl GeneratedImageTable {
         width: u32,
         height: u32,
         rgba: Arc<[u8]>,
-        gpu: Option<GpuImageHandle>,
         validate_len: bool,
     ) -> Result<()> {
-        // GPU-resident and placeholder pixels carry no CPU copy to validate.
+        // Placeholder pixels carry no CPU copy to validate.
         if validate_len {
             let expected_len = width as usize * height as usize * 4;
             if rgba.len() != expected_len {
@@ -289,14 +265,7 @@ impl GeneratedImageTable {
         }
         if let Some(existing) = self.entries.get(&id) {
             let dims_match = existing.dimensions_match(width, height);
-            // Same GPU handle (or same CPU bytes) is the idempotent case.
-            let content_match = dims_match
-                && match (existing.gpu, gpu) {
-                    (Some(a), Some(b)) => a == b,
-                    (None, None) => existing.rgba.as_ref() == rgba.as_ref(),
-                    _ => false,
-                };
-            if content_match {
+            if dims_match && existing.rgba.as_ref() == rgba.as_ref() {
                 // Idempotent content, but NOT an idempotent age: a frame that
                 // asks for this image again used it, so it stays alive.
                 self.last_seen.insert(id, self.clock);
@@ -313,15 +282,8 @@ impl GeneratedImageTable {
                 rgba_mismatch: dims_match,
             });
         }
-        self.entries.insert(
-            id,
-            GeneratedImageEntry {
-                width,
-                height,
-                rgba,
-                gpu,
-            },
-        );
+        self.entries
+            .insert(id, GeneratedImageEntry { width, height, rgba });
         self.last_seen.insert(id, self.clock);
         Ok(())
     }

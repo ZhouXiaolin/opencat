@@ -6,13 +6,12 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow};
 use skia_safe::{
     AlphaType, ColorType, CubicResampler, Data, Image, ImageInfo, Paint, Rect, SamplingOptions,
-    image::CachingHint, images, surfaces,
+    images, surfaces,
 };
 
 use crate::media::decode::VideoDecodeCache;
 use crate::media::realtime::VideoRealtimeDecoder;
 use crate::media::video_cache::VideoFrameCache;
-use opencat_core::probe::bitmap_source::{BitmapSourceKind, bitmap_source_kind};
 
 pub use crate::media::decode::VideoInfo;
 pub use opencat_core::media::VideoFrameTiming;
@@ -102,7 +101,6 @@ pub struct VideoBitmap {
 
 pub struct MediaContext {
     videos: VideoDecodeCache,
-    images: HashMap<PathBuf, (Arc<Vec<u8>>, u32, u32)>,
     /// Lazy encoded static images keyed by path. A lazy Skia image holds the
     /// encoded bytes (file size), not decoded RGBA, so full-resolution pixels
     /// are never resident unless something actually rasterizes them.
@@ -149,7 +147,6 @@ impl MediaContext {
     pub fn with_media_caps(video_frames: usize, lanes_per_asset: usize, assets_budget: usize) -> Self {
         Self {
             videos: VideoDecodeCache::with_budget(lanes_per_asset, assets_budget),
-            images: HashMap::new(),
             static_images: HashMap::new(),
             scaled_images: HashMap::new(),
             svg_sources: HashMap::new(),
@@ -300,34 +297,6 @@ impl MediaContext {
             frame_cache_hit,
             has_alpha,
         })
-    }
-
-    pub fn get_bitmap(
-        &mut self,
-        path: &Path,
-        video_request: Option<VideoFrameRequest>,
-    ) -> Result<(Arc<Vec<u8>>, u32, u32)> {
-        match bitmap_source_kind(path) {
-            BitmapSourceKind::Video => {
-                let request = video_request.ok_or_else(|| {
-                    anyhow!("video bitmap request is required for {}", path.display())
-                })?;
-                let bitmap = self.get_video_bitmap(path, request)?;
-                Ok((bitmap.data, bitmap.width, bitmap.height))
-            }
-            BitmapSourceKind::StaticImage => {
-                if !self.images.contains_key(path) {
-                    let bitmap = load_image_bitmap(path)?;
-                    self.images.insert(path.to_path_buf(), bitmap);
-                }
-
-                Ok(self
-                    .images
-                    .get(path)
-                    .expect("cached image bitmap should exist")
-                    .clone())
-            }
-        }
     }
 
     pub fn frame_rgba_at_time_by_path(
@@ -511,54 +480,3 @@ impl Default for MediaContext {
     }
 }
 
-/// skia 解不了的格式（webp 等）用 `image` crate 解码后重编码成 PNG 字节再
-/// 交给 skia —— 两条路径最终都产 `skia_safe::Image`，色彩空间与预乘一致。
-fn decode_with_image_crate(encoded: &[u8]) -> Option<Image> {
-    let img = image::load_from_memory(encoded).ok()?.to_rgba8();
-    let (w, h) = img.dimensions();
-    let info = skia_safe::ImageInfo::new(
-        (w as i32, h as i32),
-        skia_safe::ColorType::RGBA8888,
-        skia_safe::AlphaType::Unpremul,
-        None,
-    );
-    let data = skia_safe::Data::new_copy(img.as_raw());
-    skia_safe::images::raster_from_data(&info, data, (w as usize) * 4)
-}
-
-fn load_image_bitmap(path: &Path) -> Result<(Arc<Vec<u8>>, u32, u32)> {
-    let encoded = fs::read(path)
-        .with_context(|| format!("failed to read image bytes: {}", path.display()))?;
-    let image = Image::from_encoded(Data::new_copy(&encoded))
-        // skia 的编码器不含 webp（GLB 内嵌纹理常见 image/webp），回退到
-        // `image` crate 解码后走 `Image::from_raster` 同一路径。
-        .or_else(|| decode_with_image_crate(&encoded))
-        .ok_or_else(|| anyhow!("failed to decode image: {}", path.display()))?;
-
-    let width = image.width() as u32;
-    let height = image.height() as u32;
-    let row_bytes = width as usize * 4;
-    let mut pixels = vec![0_u8; row_bytes * height as usize];
-    let info = ImageInfo::new(
-        (width as i32, height as i32),
-        ColorType::RGBA8888,
-        AlphaType::Unpremul,
-        None,
-    );
-
-    let ok = image.read_pixels(
-        &info,
-        pixels.as_mut_slice(),
-        row_bytes,
-        (0, 0),
-        CachingHint::Allow,
-    );
-    if !ok {
-        return Err(anyhow!(
-            "failed to convert decoded image into RGBA pixels: {}",
-            path.display()
-        ));
-    }
-
-    Ok((Arc::new(pixels), width, height))
-}

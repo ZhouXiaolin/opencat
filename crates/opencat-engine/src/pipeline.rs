@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
+use rayon::prelude::*;
 
 use opencat_core::fonts::font_asset_id;
 use opencat_core::ir::RenderFrame;
@@ -196,26 +197,30 @@ fn open_parsed_host_owned_with_fonts(
         .with_font_fallback_dirs(crate::fonts::engine_font_fallback_dirs());
 
     // Image: read bytes → probe locally → insert metadata.
+    let mut image_bytes: Vec<(opencat_core::ir::asset_id::AssetId, Vec<u8>)> =
+        Vec::with_capacity(requests.images.len());
     for src in &requests.images {
         let Some(id) = opencat_core::ir::asset_id::asset_id_for_image(src) else {
             continue;
         };
-        if let Some(handle) = loader.handle(&id) {
-            if let Ok(bytes) = handle.read_bytes()
-                && let Ok(meta) = crate::probe::probe_image(&bytes)
-            {
-                inputs.insert_image(id, meta).map_err(prepare_err)?;
-            }
-        } else {
+        if loader.handle(&id).is_none() {
             // 声明了但 host 拿不到（本地文件缺失）：落 1×1 透明占位，浏览器
             // onerror 语义（空内容 + 页面继续），不让整页 fail-fast。
             loader.register_missing_placeholder(&id)?;
-            if let Some(handle) = loader.handle(&id)
-                && let Ok(bytes) = handle.read_bytes()
-                && let Ok(meta) = crate::probe::probe_image(&bytes)
-            {
-                inputs.insert_image(id, meta).map_err(prepare_err)?;
-            }
+        }
+        if let Some(handle) = loader.handle(&id)
+            && let Ok(bytes) = handle.read_bytes()
+        {
+            image_bytes.push((id, bytes.into_owned()));
+        }
+    }
+    let image_metas: Vec<Option<opencat_core::probe::ImageMeta>> = image_bytes
+        .par_iter()
+        .map(|(_, bytes)| crate::probe::probe_image(bytes).ok())
+        .collect();
+    for ((id, _), meta) in image_bytes.into_iter().zip(image_metas) {
+        if let Some(meta) = meta {
+            inputs.insert_image(id, meta).map_err(prepare_err)?;
         }
     }
 

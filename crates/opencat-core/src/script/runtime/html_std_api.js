@@ -132,9 +132,13 @@
                 }
                 if (prop === 'removeProperty') {
                     return function (name) {
-                        if (custom(name)) {
-                            delete el.__styleBag[String(name)];
-                            bakeCustom(String(name), undefined);
+                        var n = String(name);
+                        if (custom(n)) {
+                            delete el.__styleBag[n];
+                            bakeCustom(n, undefined);
+                        } else {
+                            delete el.__styleBag[n];
+                            if (id()) writeStyle(id(), n, '');
                         }
                         return '';
                     };
@@ -151,7 +155,7 @@
                 var v = readStyle(id(), prop);
                 if (v === '' && el.__styleBag[prop] !== undefined) v = el.__styleBag[prop];
                 if (v === '' && el.__svgNode) v = svgComputedValue(el, prop);
-                return v;
+                return typeof v === 'number' ? String(v) : v;
             },
             set(_t, prop, value) {
                 if (typeof prop !== 'string') return false;

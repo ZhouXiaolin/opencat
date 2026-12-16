@@ -21,7 +21,7 @@ use glow::HasContext;
 /// 恢复。无线程绑定上下文时 save 成功、drop 不做任何事（与现状一致：
 /// 本来就没有可恢复的东西）。
 struct CurrentContextGuard {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     saved: Option<crate::gpu::angle::CurrentBinding>,
     // Linux 走 ANGLE 时用 ANGLE 的现场接口；回退原生 EGL 时用 EGL 的。
     #[cfg(target_os = "linux")]
@@ -38,7 +38,7 @@ struct CurrentContextGuard {
 
 impl CurrentContextGuard {
     fn save() -> Result<Self> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             Ok(Self {
                 saved: crate::gpu::angle::CurrentBinding::save(),
@@ -63,7 +63,7 @@ impl CurrentContextGuard {
 
 impl Drop for CurrentContextGuard {
     fn drop(&mut self) {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         if let Some(binding) = self.saved.take()
             && let Err(e) = binding.restore()
         {
@@ -173,7 +173,11 @@ pub fn install_asset_bridge(ctx: &crate::script::EngineJsContext, base_dir: &std
     // (asset, 媒体时刻) 惰性取帧；同一 mp4 两路解码在语料规模（数个短片段）
     // 下代价可忽略。帧缓存让逐帧重放的同时刻请求命中缓存。
     let pool_root = base_dir.to_path_buf();
-    let pool = std::sync::Mutex::new(crate::media::MediaContext::new());
+    let pool = std::sync::Mutex::new(crate::media::MediaContext::with_media_caps(
+        64,
+        1,
+        crate::render::charter::js_video_assets_budget(),
+    ));
     opencat_core::script::js_context::JsContext::set_video_frame_decoder(
         ctx,
         Box::new(move |path, time_secs| {

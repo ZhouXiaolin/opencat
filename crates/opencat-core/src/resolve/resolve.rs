@@ -816,7 +816,8 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
         });
         let mut children = Vec::new();
         if let (Some(ov), Some(build)) = (&child_override, cx.html_build.clone()) {
-            let (rebuilt, inline_flow) = rebuild_children(&ov, &build, &inherited_style, cx)?;
+            let (rebuilt, inline_flow) =
+                rebuild_children(&style.id, &ov, &build, &inherited_style, cx)?;
             children = rebuilt;
             if inline_flow {
                 computed.layout.inline_flow = true;
@@ -971,6 +972,21 @@ fn shrink_inline_level_child(child: &mut ElementNode, align: crate::style::TextA
     }
 }
 
+struct RebuildMemoEntry {
+    ov: crate::script::mutations::ChildOverride,
+    text_px: f32,
+    vars: Option<crate::css::CssVars>,
+    query_container: Option<(f32, f32)>,
+    build: std::sync::Weak<crate::parse::document::HtmlBuildCtx>,
+    built: Arc<Vec<Option<Node>>>,
+    inline_flow: bool,
+}
+
+thread_local! {
+    static REBUILD_MEMO: std::cell::RefCell<HashMap<String, RebuildMemoEntry>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
 /// 运行期 appendChild 的宿主子树重建。上报的 children JSON（与 extract
 /// 的 tree 同形的 DomElement）是这一帧宿主子树的全量；build_node 用留存
 /// 的构建上下文（css/manifest/base_dir）与上报的宿主祖先链（CSS 后代
@@ -978,14 +994,96 @@ fn shrink_inline_level_child(child: &mut ElementNode, align: crate::style::TextA
 /// 继续走 resolve_node——store 的样式突变按 face id 命中（gsap 对挂载
 /// 前 face 的 set/tween 照常生效），继承从宿主计算样式下发。
 fn rebuild_children(
+    host_id: &str,
     ov: &crate::script::mutations::ChildOverride,
-    build: &crate::parse::document::HtmlBuildCtx,
+    build: &std::sync::Arc<crate::parse::document::HtmlBuildCtx>,
     inherited_style: &InheritedStyle,
     cx: &mut ResolveContext<'_>,
 ) -> Result<(Vec<ElementNode>, bool)> {
     if ov.children.is_empty() {
         return Ok((Vec::new(), false));
     }
+    let text_px = inherited_style.text.text_px;
+    let vars = inherited_style.vars.as_ref().map(|link| link.flatten());
+    let query_container = inherited_style.query_container;
+    let memo_hit = REBUILD_MEMO.with(|m| {
+        m.borrow()
+            .get(host_id)
+            .filter(|e| {
+                e.build
+                    .upgrade()
+                    .is_some_and(|stored| Arc::ptr_eq(&stored, build))
+                    && e.ov == *ov
+                    && e.text_px == text_px
+                    && e.vars == vars
+                    && e.query_container == query_container
+            })
+            .map(|e| (e.built.clone(), e.inline_flow))
+    });
+    let (built, inline_flow) = if let Some((built, inline_flow)) = memo_hit {
+        (built, inline_flow)
+    } else {
+        let (built, inline_flow) =
+            build_override_nodes(ov, build, text_px, &vars, query_container)?;
+        let built = Arc::new(built);
+        REBUILD_MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.len() >= 32 {
+                m.clear();
+            }
+            m.insert(
+                host_id.to_string(),
+                RebuildMemoEntry {
+                    ov: ov.clone(),
+                    text_px,
+                    vars,
+                    query_container,
+                    build: std::sync::Arc::downgrade(build),
+                    built: built.clone(),
+                    inline_flow,
+                },
+            );
+        });
+        (built, inline_flow)
+    };
+    resolve_override_children(&built, inline_flow, inherited_style, cx)
+}
+
+fn resolve_override_children(
+    built: &Arc<Vec<Option<Node>>>,
+    inline_flow: bool,
+    inherited_style: &InheritedStyle,
+    cx: &mut ResolveContext<'_>,
+) -> Result<(Vec<ElementNode>, bool)> {
+    let mut children = Vec::with_capacity(built.len());
+    for node in built.iter() {
+        let Some(node) = node else { continue };
+        let mut child_cx = ResolveContext {
+            frame_ctx: cx.frame_ctx,
+            script_frame_ctx: cx.script_frame_ctx,
+            ids: &mut *cx.ids,
+            inherited_style,
+            assets: &mut *cx.assets,
+
+            script_runtime: &mut *cx.script_runtime,
+            mutation_stack: &mut *cx.mutation_stack,
+            html_build: cx.html_build.clone(),
+            reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
+        };
+        if let Some(child) = resolve_node_optional(node, &mut child_cx)? {
+            children.push(child);
+        }
+    }
+    Ok((children, inline_flow))
+}
+
+fn build_override_nodes(
+    ov: &crate::script::mutations::ChildOverride,
+    build: &crate::parse::document::HtmlBuildCtx,
+    text_px: f32,
+    vars: &Option<crate::css::CssVars>,
+    query_container: Option<(f32, f32)>,
+) -> Result<(Vec<Option<Node>>, bool)> {
     let dom_elements: Vec<crate::parse::dom::DomElement> = ov
         .children
         .iter()
@@ -1035,14 +1133,9 @@ fn rebuild_children(
         // 继承面：重建子树落在宿主的计算值之下（宿主自己的声明已在
         // 静态树里求过），只带头字号与自定义属性两张继承表——`.ic svg`
         // 的 `stroke:var(--menu-ink)`、`em` 基准都靠它们。
-        font_px: vec![inherited_style.text.text_px],
-        vars: inherited_style
-            .vars
-            .as_ref()
-            .map(|link| link.flatten())
-            .into_iter()
-            .collect(),
-        query_container: inherited_style.query_container.into_iter().collect(),
+        font_px: vec![text_px],
+        vars: vars.clone().into_iter().collect(),
+        query_container: query_container.into_iter().collect(),
         content_box: Vec::new(),
         in_inline_flow: false,
         pseudo_rules: &build.pseudo_rules,
@@ -1061,29 +1154,7 @@ fn rebuild_children(
     for el in dom_elements {
         nodes.push(crate::parse::dom::build_node(el, &mut dom_ctx)?);
     }
-    let mut children = Vec::with_capacity(nodes.len());
-    for node in &nodes {
-        let node = match node {
-            Some(n) => n,
-            None => continue,
-        };
-        let mut child_cx = ResolveContext {
-            frame_ctx: cx.frame_ctx,
-            script_frame_ctx: cx.script_frame_ctx,
-            ids: &mut *cx.ids,
-            inherited_style,
-            assets: &mut *cx.assets,
-
-            script_runtime: &mut *cx.script_runtime,
-            mutation_stack: &mut *cx.mutation_stack,
-            html_build: cx.html_build.clone(),
-            reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
-        };
-        if let Some(child) = resolve_node_optional(node, &mut child_cx)? {
-            children.push(child);
-        }
-    }
-    Ok((children, inline_flow))
+    Ok((nodes, inline_flow))
 }
 
 fn resolve_text(text: &Text, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
@@ -1602,6 +1673,7 @@ struct SvgMemoEntry {
     /// 参与派生的其余输入：inner_paint 现场指针（声明树静态）、paint_css
     /// 文本、继承色。任一变化即重算并覆盖 entry。
     ip_key: usize,
+    injected: std::sync::Arc<str>,
     paint_css: Option<String>,
     color: crate::style::ColorToken,
     derived: std::sync::Arc<str>,
@@ -1625,49 +1697,70 @@ fn svg_inline_derived(
         .map(|ip| std::sync::Arc::as_ptr(ip) as usize)
         .unwrap_or(0);
     let key = (markup.as_ptr() as usize, markup.len());
-    let hit = SVG_MEMO.with(|m| {
-        m.borrow_mut()
-            .entries
-            .get(&key)
-            .filter(|e| {
-                e.ip_key == ip_key
-                    && e.paint_css.as_deref() == paint_css
-                    && e.color == color
-            })
-            .map(|e| (e.derived.clone(), e.size))
-    });
-    if let Some(hit) = hit {
-        return hit;
+    enum Hit {
+        Exact(std::sync::Arc<str>, Option<(f32, f32)>),
+        Injected(std::sync::Arc<str>),
+        Miss,
     }
-    let injected = match svg.inner_paint.as_ref() {
-        Some(ip) => {
-            crate::parse::html::inject_markup_paint(markup, &ip.sheet, &ip.host_ancestors)
+    let hit = SVG_MEMO.with(|m| {
+        match m.borrow().entries.get(&key) {
+            Some(e) if e.ip_key == ip_key => {
+                if e.paint_css.as_deref() == paint_css && e.color == color {
+                    Hit::Exact(e.derived.clone(), e.size)
+                } else {
+                    Hit::Injected(e.injected.clone())
+                }
+            }
+            _ => Hit::Miss,
         }
-        None => markup.to_string(),
+    });
+    let (injected, exact) = match hit {
+        Hit::Exact(derived, size) => return (derived, size),
+        Hit::Injected(injected) => (injected, true),
+        Hit::Miss => (
+            match svg.inner_paint.as_ref() {
+                Some(ip) => std::sync::Arc::from(crate::parse::html::inject_markup_paint(
+                    markup,
+                    &ip.sheet,
+                    &ip.host_ancestors,
+                )),
+                None => std::sync::Arc::from(markup),
+            },
+            false,
+        ),
     };
-    let derived = std::sync::Arc::from(inherit_svg_paint(
-        &injected,
-        paint_css,
-        color,
-    ));
+    let derived =
+        std::sync::Arc::from(inherit_svg_paint(&injected, paint_css, color));
     let size = crate::render::svg::load_tree_markup(&derived)
         .map(|t| crate::render::svg::tree_size(&t));
-    if SVG_MEMO.with(|m| m.borrow_mut().entries.len()) >= 64 {
-        SVG_MEMO.with(|m| m.borrow_mut().entries.clear());
+    if exact {
+        SVG_MEMO.with(|m| {
+            if let Some(e) = m.borrow_mut().entries.get_mut(&key) {
+                e.paint_css = paint_css.map(str::to_owned);
+                e.color = color;
+                e.derived = derived.clone();
+                e.size = size;
+            }
+        });
+    } else {
+        if SVG_MEMO.with(|m| m.borrow_mut().entries.len()) >= 256 {
+            SVG_MEMO.with(|m| m.borrow_mut().entries.clear());
+        }
+        SVG_MEMO.with(|m| {
+            m.borrow_mut().entries.insert(
+                key,
+                SvgMemoEntry {
+                    markup_keepalive: std::sync::Arc::from(markup),
+                    ip_key,
+                    injected,
+                    paint_css: paint_css.map(str::to_owned),
+                    color,
+                    derived: derived.clone(),
+                    size,
+                },
+            );
+        });
     }
-    SVG_MEMO.with(|m| {
-        m.borrow_mut().entries.insert(
-            key,
-            SvgMemoEntry {
-                markup_keepalive: std::sync::Arc::from(markup),
-                ip_key,
-                paint_css: paint_css.map(str::to_owned),
-                color,
-                derived: derived.clone(),
-                size,
-            },
-        );
-    });
     (derived, size)
 }
 

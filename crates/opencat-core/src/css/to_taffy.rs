@@ -606,7 +606,9 @@ fn side_px(
     use lightningcss::properties::border::BorderSideWidth;
     match v {
         BorderSideWidth::Length(l) => taffy::style::LengthPercentage::length(match l {
-            lightningcss::values::length::Length::Value(v) => length_px(v, ctx).unwrap_or(0.0),
+            lightningcss::values::length::Length::Value(v) => {
+                super::border_used_px(length_px(v, ctx).unwrap_or(0.0))
+            }
             _ => 0.0,
         }),
         BorderSideWidth::Thin => taffy::style::LengthPercentage::length(1.0),

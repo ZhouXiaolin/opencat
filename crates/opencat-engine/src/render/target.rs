@@ -8,10 +8,8 @@
 //!   `FrameJob::label` 只是日志/dump 标签与 lane 分发/重排凭据。
 //! - 后端实现不碰 [`OutputFormat`](super::OutputFormat)/flume——运输带
 //!   细节全部住 [`StreamRunner`]。
-//! - `OC_GPU_PIPELINE` 只选择 GPU 或 CPU。真 GPU 的 backend 固定为 Vulkan；
+//! - `OC_GPU_PIPELINE` 只选择 GPU 或 CPU；
 //!   SwiftShader 只服务 ANGLE/wgpu 的 GL/WEBGPU 流，Skia 2D 走 CPU 光栅。
-//!
-//! 原生 EGL/Metal/WGL 不再是离线 engine 的生产渲染 backend。
 
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +17,9 @@ use anyhow::{Result, anyhow};
 
 use super::executor::EngineDrawExecutor;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-use super::VkRenderSession;
+use super::VkRenderSession as GpuRenderSession;
+#[cfg(target_os = "macos")]
+use super::MetalRenderSession as GpuRenderSession;
 use super::{GeneratedImageCache, generated_image_cache_from_env};
 use crate::media::MediaContext;
 use crate::resource::loader::EngineLoader;
@@ -74,19 +74,17 @@ impl RenderTarget for Box<dyn RenderTarget> {
     }
 }
 
-/// VK 生产路的 [`RenderTarget`] 适配：会话 + 执行线程专属协作者
+/// 生产路的 [`RenderTarget`] 适配：会话 + 执行线程专属协作者
 /// 全部在此自建（GL/Skia 上下文非 Send，产物不跨线程）。
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-pub struct VkRenderTarget {
-    session: VkRenderSession,
+pub struct GpuRenderTarget {
+    session: GpuRenderSession,
     executor: EngineDrawExecutor,
     generated_cache: GeneratedImageCache,
     media_ctx: MediaContext,
     px_recycle: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-impl VkRenderTarget {
+impl GpuRenderTarget {
     /// 建会话与线程专属协作者。`width`/`height` 用编排层算好的对齐尺寸
     /// （x264 偶数要求，收编前 = `aligned_info`）；`fps` 进 `MediaContext`
     /// （实时解码窗口用）。
@@ -106,7 +104,7 @@ impl VkRenderTarget {
             media_ctx.attach_prefetch_pool(pool);
         }
         Ok(Self {
-            session: VkRenderSession::new(width, height)?,
+            session: GpuRenderSession::new(width, height)?,
             executor: EngineDrawExecutor::new(),
             generated_cache: generated_image_cache_from_env(),
             media_ctx,
@@ -115,8 +113,7 @@ impl VkRenderTarget {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-impl RenderTarget for VkRenderTarget {
+impl RenderTarget for GpuRenderTarget {
     fn execute(&mut self, job: FrameJob<'_>) -> Result<Option<Vec<u8>>> {
         self.session.execute_render(
             job.render,
@@ -142,6 +139,11 @@ impl RenderTarget for VkRenderTarget {
         Ok(if px.is_empty() { None } else { Some(px) })
     }
 }
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub use self::GpuRenderTarget as VkRenderTarget;
+#[cfg(target_os = "macos")]
+pub use self::GpuRenderTarget as MetalRenderTarget;
 
 /// CPU 软光栅目标（三平台通用）：Skia raster surface 直接画 2D。GPU 命令
 /// 流不在此执行——GL/wgpu 上下文线程本地且跨帧有状态，流段由调用方的
@@ -198,12 +200,7 @@ impl RenderTarget for CpuRenderTarget {
         ))
         .ok_or_else(|| anyhow!("failed to create skia raster surface"))?;
 
-        // SAFETY: skia_safe::Canvas wraps a C++ ref-counted object with interior mutability.
-        // All draw methods take &self at the Rust level while mutating internal C++ state.
-        // The surface owns the canvas and no other references exist at this point.
-        #[allow(invalid_reference_casting)]
-        let canvas: &mut skia_safe::Canvas =
-            unsafe { &mut *(surface.canvas() as *const skia_safe::Canvas as *mut skia_safe::Canvas) };
+        let canvas = surface.canvas();
 
         super::frame::execute_render_frame(
             &mut frame,
@@ -266,7 +263,7 @@ impl RenderTarget for CpuRenderTarget {
     }
 }
 
-/// 按 GPU 开关建执行端。真 GPU 走 Vulkan 合成器（Skia 与 ANGLE/wgpu 共享设备）；
+/// 按 GPU 开关建执行端。真 GPU 走合成器；
 /// `OC_ANGLE_SWIFTSHADER`（无 GPU 的软渲染腿）只把 ANGLE/wgpu 留在 SwiftShader，
 /// Skia 2D 换 Skia 自有 CPU 光栅——SwiftShader 把同样的 2D 流光栅在 Vulkan 上会
 /// 慢一倍以上（inspector 66k 点阵实测 241ms vs 106ms），且像素更远离 swgl 参考。
@@ -276,17 +273,12 @@ pub fn make_render_target(
     fps: u32,
     prefetch: Option<std::sync::Arc<crate::media::prefetch::VideoPrefetchPool>>,
 ) -> Result<Box<dyn RenderTarget>> {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    let target: Box<dyn RenderTarget> = if crate::gpu::requested()
-        && !crate::gpu::angle::swiftshader_requested()
-    {
-        Box::new(VkRenderTarget::new(width, height, fps, prefetch)?)
-    } else {
-        Box::new(CpuRenderTarget::new(width, height, fps, prefetch)?)
+    let target: Box<dyn RenderTarget> = match super::charter::Leg::detect() {
+        super::charter::Leg::CpuRaster => {
+            Box::new(CpuRenderTarget::new(width, height, fps, prefetch)?)
+        }
+        _ => Box::new(GpuRenderTarget::new(width, height, fps, prefetch)?),
     };
-    #[cfg(target_os = "macos")]
-    let target: Box<dyn RenderTarget> =
-        Box::new(CpuRenderTarget::new(width, height, fps, prefetch)?);
     Ok(target)
 }
 
@@ -516,6 +508,7 @@ impl StreamRunner {
                                 idle.max(0.0) * 1e3
                             );
                         }
+                        super::release_gl_sessions();
                         // lane_txs 随闭包结束 drop：worker 端 recv 失败退出。
                     })?,
             );
@@ -620,6 +613,7 @@ impl StreamRunner {
                         {
                             let _ = tx_px.send((out_label, px));
                         }
+                        super::release_gl_sessions();
                         // tx_px 随闭包结束 drop：script 端 send 失败、编码端
                         // recv 失败，都能感知收场。
                     })?,

@@ -68,11 +68,13 @@ wgpu = "30.0.1"
 # ash 0.38 的句柄模型与 API 与旧版不同，改版要核对 src/gpu/vk.rs。
 ash = "0.38"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux 原生 EGL 预览/诊断适配器的运行时加载（无需 pkg-config 构建依赖）。
 # 离线 WebGL2 使用 ANGLE；EGL 预览不构成 Engine GPU backend。
 khronos-egl = { version = "6", features = ["dynamic"] }
-libc = "0.2"
 # `vulkan` 启用 Skia Vulkan backend，供当前 Linux 离线 Engine 合成使用。
 # 这组 feature 恰好命中 rust-skia 官方预编译包
 # `x86_64-unknown-linux-gnu-egl-ganesh-gl-jpegd-jpege-pdf-skottie-svg-textlayout-vulkan-wayland-webpd-webpe-x11`

@@ -542,7 +542,7 @@ pub fn execute_render_frame(
     plan: &FrameMediaPlan,
     loader: &crate::resource::loader::EngineLoader,
     fexec: FrameExec<'_>,
-    canvas: &mut Canvas,
+    canvas: &Canvas,
 ) -> Result<(), ConsumerError> {
     execute_render_frame_with_gpu(draw, plan, loader, fexec, None, canvas)
 }
@@ -556,7 +556,7 @@ pub fn execute_render_frame_with_gpu(
     loader: &crate::resource::loader::EngineLoader,
     fexec: FrameExec<'_>,
     gpu: Option<&mut dyn GpuImageResolver>,
-    canvas: &mut Canvas,
+    canvas: &Canvas,
 ) -> Result<(), ConsumerError> {
     let FrameExec {
         executor,

@@ -14,33 +14,47 @@ use crate::gpu::{NativeTexture, TextureId, TextureRegistry};
 use anyhow::{Result, anyhow};
 use skia_safe::gpu::SurfaceOrigin;
 use skia_safe::{AlphaType, ColorType, gpu};
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use skia_safe::{ImageInfo, Surface};
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+type PlatformSession = crate::gpu::vk::VkSession;
+#[cfg(target_os = "macos")]
+type PlatformSession = crate::gpu::metal::MetalSession;
 
 /// 合成器持有的 GPU 资源。
 ///
 /// 构造与销毁涉及 GPU 原生调用，须遵循所属设备的线程与生命周期规则。
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub(crate) struct GpuCompositor {
-    /// Skia 的 direct context（离线 GPU 路径为 Vulkan）。
+    /// Skia 的 direct context。
     skia: gpu::DirectContext,
-    /// Vulkan 合成 surface（每帧复用）。
+    /// 合成 surface（每帧复用）。
     surface: Surface,
     pending: Option<Surface>,
     width: u32,
     height: u32,
-    // 字段按声明顺序析构：先释放 Skia context 和 surface，再释放 Vulkan 会话。
-    _session: crate::gpu::vk::VkSession,
+    // 字段按声明顺序析构：先释放 Skia context 和 surface，再释放平台会话。
+    _session: PlatformSession,
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 impl GpuCompositor {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn make_skia(session: &PlatformSession) -> Result<gpu::DirectContext> {
+        gpu::direct_contexts::make_vulkan(session.backend(), None)
+            .ok_or_else(|| anyhow!("Skia make_vulkan 失败"))
+    }
+    #[cfg(target_os = "macos")]
+    fn make_skia(session: &PlatformSession) -> Result<gpu::DirectContext> {
+        session.make_skia_context()
+    }
+
     /// 建一个 `width × height` 的合成器。
     ///
-    /// Skia 使用 `session` 的 Vulkan device，自建合成 surface。
-    pub(crate) fn new(session: crate::gpu::vk::VkSession, width: u32, height: u32) -> Result<Self> {
-        let mut skia = gpu::direct_contexts::make_vulkan(session.backend(), None)
-            .ok_or_else(|| anyhow!("Skia make_vulkan 失败"))?;
+    /// Skia 使用 `session` 的 device，自建合成 surface。
+    pub(crate) fn new(session: PlatformSession, width: u32, height: u32) -> Result<Self> {
+        let mut skia = Self::make_skia(&session)?;
         let surface = Self::create_surface(&mut skia, width, height)?;
 
         Ok(Self {
@@ -70,18 +84,13 @@ impl GpuCompositor {
             None,
             None,
         )
-        .ok_or_else(|| anyhow!("Skia Vulkan render_target 失败"))
+        .ok_or_else(|| anyhow!("Skia GPU render_target 失败"))
     }
 
     /// 同时借出合成 canvas 与 Skia context：前者重放 DrawOp，后者导入 3D
     /// 纹理。二者是**不同字段**，所以可以并存（合成器整体的可变借用则不行）。
-    ///
-    /// `Canvas` 的可变借用是 Skia 内部可变性的产物。
-    #[allow(invalid_reference_casting)]
-    pub(crate) fn split(&mut self) -> (&mut skia_safe::Canvas, &mut gpu::DirectContext) {
-        let canvas = unsafe {
-            &mut *(self.surface.canvas() as *const skia_safe::Canvas as *mut skia_safe::Canvas)
-        };
+    pub(crate) fn split(&mut self) -> (&skia_safe::Canvas, &mut gpu::DirectContext) {
+        let canvas = self.surface.canvas();
         (canvas, &mut self.skia)
     }
 
@@ -110,19 +119,17 @@ impl GpuCompositor {
         }
     }
 
-    pub(crate) fn submit_frame(&mut self) {
+    pub(crate) fn submit_frame(&mut self) -> Result<()> {
         self.skia
             .flush_and_submit_surface(&mut self.surface, Some(gpu::SyncCpu::No));
         match self.pending.as_mut() {
             Some(p) => std::mem::swap(&mut self.surface, p),
             None => {
-                let s = match Self::create_surface(&mut self.skia, self.width, self.height) {
-                    Ok(s) => s,
-                    Err(e) => panic!("Skia Vulkan render_target 失败: {e}"),
-                };
+                let s = Self::create_surface(&mut self.skia, self.width, self.height)?;
                 self.pending = Some(std::mem::replace(&mut self.surface, s));
             }
         }
+        Ok(())
     }
 
     pub(crate) fn pending_surface(&mut self) -> Option<&mut Surface> {
@@ -181,7 +188,7 @@ impl GpuCompositor {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 impl Drop for GpuCompositor {
     fn drop(&mut self) {
         // Skia 先放弃资源，再释放它拥有的 surface。

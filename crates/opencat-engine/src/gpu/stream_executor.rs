@@ -176,7 +176,106 @@ pub struct GpuStreamExecutor {
     /// 本帧已交付 outputs 的 canvas 序（与 outputs 同序）；[`recycle`] 按
     /// 序号把归还的输出版回 [`out_pool`] 对应格。
     out_pending: Vec<String>,
+    /// 本帧金属直传收集器（macOS）：GL 流输出纹理改由共享 MTLDevice 创建、
+    /// 经 EGLImage 导入为 FBO 颜色附件，渲染后借给 Skia，免 glReadPixels。
+    /// 渲染会话按帧 arm/release；`None` = 本帧走 CPU 回读。
+    #[cfg(target_os = "macos")]
+    metal_sink: Option<*mut crate::gpu::metal::MetalStreamSink>,
     probe: Option<GpuProbe>,
+}
+
+#[cfg(target_os = "macos")]
+impl GpuStreamExecutor {
+    /// 渲染会话按帧挂入/撤下金属直传收集器（与 wgpu 执行器同姿势）。
+    pub(crate) fn set_metal_sink(&mut self, sink: Option<*mut crate::gpu::metal::MetalStreamSink>) {
+        self.metal_sink = sink;
+    }
+
+    fn metal_handoff_allowed(&self) -> bool {
+        self.metal_sink.is_some()
+            && std::env::var_os("OC_FORCE_CPU_STREAM").is_none()
+            && std::env::var_os("OC_DUMP_STREAM_OUTPUT").is_none()
+    }
+
+    fn create_metal_gl_output(
+        &self,
+        gl: &Arc<glow::Context>,
+        width: u32,
+        height: u32,
+    ) -> Option<MetalGlBacking> {
+        use foreign_types::ForeignType;
+        let sink: &mut crate::gpu::metal::MetalStreamSink = unsafe { &mut *self.metal_sink? };
+        let metal_tex = sink.create_stream_texture(width, height)?;
+        let tex_ptr = ForeignType::as_ptr(&metal_tex) as *const std::ffi::c_void;
+        let image = crate::gpu::angle::create_metal_image(tex_ptr)?;
+        let glow_tex = match unsafe { gl.create_texture() } {
+            Ok(t) => t,
+            Err(_) => {
+                crate::gpu::angle::destroy_metal_image(image);
+                return None;
+            }
+        };
+        let active_unit = self.client.active_unit;
+        let prev_bind = self.bound_texture(glow::TEXTURE_2D);
+        let import_ok = unsafe {
+            gl.active_texture(glow::TEXTURE0 + active_unit);
+            gl.bind_texture(glow::TEXTURE_2D, Some(glow_tex));
+            let p = crate::gpu::angle::load_proc("glEGLImageTargetTexture2DOES");
+            if p.is_null() {
+                false
+            } else {
+                let import: unsafe extern "system" fn(u32, *mut std::ffi::c_void) =
+                    std::mem::transmute(p);
+                import(glow::TEXTURE_2D, image);
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_WRAP_S,
+                    glow::CLAMP_TO_EDGE as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_WRAP_T,
+                    glow::CLAMP_TO_EDGE as i32,
+                );
+                true
+            }
+        };
+        unsafe {
+            gl.active_texture(glow::TEXTURE0 + active_unit);
+            let restore = prev_bind.and_then(|h| self.obj_textures.get(&h).copied());
+            gl.bind_texture(glow::TEXTURE_2D, restore);
+        }
+        let tex = crate::gpu::NativeTexture::from_raw(glow_tex.0.get() as u64);
+        if !import_ok {
+            crate::gpu::gl::delete_texture(gl, tex);
+            crate::gpu::angle::destroy_metal_image(image);
+            return None;
+        }
+        let fbo = match crate::gpu::gl::create_framebuffer(gl, tex, width, height) {
+            Some(f) => f,
+            None => {
+                crate::gpu::gl::delete_texture(gl, tex);
+                crate::gpu::angle::destroy_metal_image(image);
+                return None;
+            }
+        };
+        Some(MetalGlBacking {
+            tex,
+            fbo,
+            metal: metal_tex,
+            image,
+        })
+    }
 }
 
 /// GL 命令流客户端的"最后一次设置"状态。帧尾必须恢复到这个影子而不是
@@ -432,6 +531,24 @@ impl GpuStreamExecutor {
         }
     }
 
+    fn pooled_output(
+        &mut self,
+        gl: &Arc<glow::Context>,
+        stream: &GpuStream,
+    ) -> Result<(crate::gpu::NativeTexture, u32)> {
+        match self.out_pool.remove(&stream.target_id) {
+            Some(out) if out.width == stream.width && out.height == stream.height => {
+                Ok((out.tex, out.fbo))
+            }
+            Some(out) => {
+                crate::gpu::gl::delete_framebuffer(gl, out.fbo);
+                crate::gpu::gl::delete_texture(gl, out.tex);
+                stream_output(gl, stream)
+            }
+            None => stream_output(gl, stream),
+        }
+    }
+
     fn execute_stream(
         &mut self,
         gl: &Arc<glow::Context>,
@@ -460,18 +577,24 @@ impl GpuStreamExecutor {
         // 从复用池取同 canvas 上一次的槽（尺寸一致即复用，FBO 的颜色/深度
         // 附件都在）——1080p 的纹理+深度缓冲建/销是驱动同步分配，逐帧来
         // 会把并行放大成千次。
-        let (out_tex, out_fbo) = match self.out_pool.remove(&stream.target_id) {
-            Some(out) if out.width == stream.width && out.height == stream.height => {
-                (out.tex, out.fbo)
-            }
-            Some(out) => {
-                // 同 canvas 换了分辨率：弃旧建新。
-                crate::gpu::gl::delete_framebuffer(gl, out.fbo);
-                crate::gpu::gl::delete_texture(gl, out.tex);
-                stream_output(gl, stream)?
-            }
-            None => stream_output(gl, stream)?,
+        #[cfg(target_os = "macos")]
+        let in_plan = plan
+            .generated_images
+            .iter()
+            .any(|e| e.id == stream.image_id);
+        #[cfg(target_os = "macos")]
+        let metal_backing = if self.metal_handoff_allowed() && in_plan {
+            self.create_metal_gl_output(gl, stream.width, stream.height)
+        } else {
+            None
         };
+        #[cfg(target_os = "macos")]
+        let (out_tex, out_fbo) = match metal_backing.as_ref() {
+            Some(b) => (b.tex, b.fbo),
+            None => self.pooled_output(gl, stream)?,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (out_tex, out_fbo) = self.pooled_output(gl, stream)?;
         self.stream_out_fbo = out_fbo;
 
         // 常规帧的流不含 bindFramebuffer（three 的 rt 绑定走缓存不重发）；
@@ -578,6 +701,12 @@ impl GpuStreamExecutor {
                         .collect::<Vec<_>>()
                 );
             }
+            #[cfg(target_os = "macos")]
+            if let Some(b) = &metal_backing {
+                destroy_metal_gl_output(gl, b.tex, b.fbo, b.image);
+                let _ = st;
+                return Ok(Vec::new());
+            }
             // 输出直接归还复用池（没进 plan，没人消费它）。
             self.out_pool.insert(
                 stream.target_id.clone(),
@@ -631,6 +760,67 @@ impl GpuStreamExecutor {
                 );
             }
         } else {
+            #[cfg(target_os = "macos")]
+            if let Some(b) = metal_backing {
+                let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                use foreign_types::ForeignType;
+                let sink: &mut crate::gpu::metal::MetalStreamSink =
+                    unsafe { &mut *self.metal_sink.unwrap() };
+                let tex_ptr = ForeignType::as_ptr(&b.metal) as *const std::ffi::c_void;
+                let (m_tex, m_fbo, m_image) = (b.tex, b.fbo, b.image);
+                let handed = crate::gpu::metal::borrow_metal_texture(
+                    sink,
+                    tex_ptr,
+                    stream.width,
+                    stream.height,
+                    skia_safe::ColorType::BGRA8888,
+                    skia_safe::AlphaType::Unpremul,
+                    skia_safe::gpu::SurfaceOrigin::BottomLeft,
+                    Box::new(b.metal),
+                );
+                match handed {
+                    Ok(token) => {
+                        if timing {
+                            eprintln!(
+                                "[metal-handoff] gl mode=direct target={} size={}x{} token={token}",
+                                stream.target_id, stream.width, stream.height
+                            );
+                        }
+                        entry.rgba = Arc::from(Vec::new());
+                        entry.gpu =
+                            Some(opencat_core::ir::generated_image::GpuImageHandle { token });
+                    }
+                    Err(reason) => {
+                        if timing {
+                            eprintln!(
+                                "[metal-handoff] gl mode=readback target={} size={}x{} reason={reason}",
+                                stream.target_id, stream.width, stream.height
+                            );
+                        }
+                        let t_rb = self.probe.as_ref().map(|_| std::time::Instant::now());
+                        let mut flip_ns = self.probe.as_ref().map(|_| 0u64);
+                        let rgba = readback_sync(
+                            gl,
+                            m_fbo,
+                            stream.width,
+                            stream.height,
+                            flip_ns.as_mut(),
+                        )?;
+                        if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_rb) {
+                            pr.cur.readback.0 += t0.elapsed().as_nanos() as u64;
+                            pr.cur.readback.1 += 1;
+                            if let Some(f) = flip_ns {
+                                pr.cur.flip.0 += f;
+                                pr.cur.flip.1 += 1;
+                            }
+                        }
+                        entry.rgba = Arc::from(rgba);
+                        entry.gpu = None;
+                    }
+                }
+                destroy_metal_gl_output(gl, m_tex, m_fbo, m_image);
+                return Ok(outputs);
+            }
             let t_rb = self.probe.as_ref().map(|_| std::time::Instant::now());
             let mut flip_ns = self.probe.as_ref().map(|_| 0u64);
             let rgba = readback_sync(
@@ -686,6 +876,26 @@ fn stream_output(
     let out_fbo = crate::gpu::gl::create_framebuffer(gl, out_tex, stream.width, stream.height)
         .ok_or_else(|| anyhow!("gpu stream: 输出 FBO 创建失败"))?;
     Ok((out_tex, out_fbo))
+}
+
+#[cfg(target_os = "macos")]
+struct MetalGlBacking {
+    tex: crate::gpu::NativeTexture,
+    fbo: u32,
+    metal: metal::Texture,
+    image: *mut std::ffi::c_void,
+}
+
+#[cfg(target_os = "macos")]
+fn destroy_metal_gl_output(
+    gl: &Arc<glow::Context>,
+    tex: crate::gpu::NativeTexture,
+    fbo: u32,
+    image: *mut std::ffi::c_void,
+) {
+    crate::gpu::gl::delete_framebuffer(gl, fbo);
+    crate::gpu::gl::delete_texture(gl, tex);
+    crate::gpu::angle::destroy_metal_image(image);
 }
 
 /// 流执行结束:把共享 GL 上下文恢复到近默认态。

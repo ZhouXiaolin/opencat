@@ -608,7 +608,7 @@ fn span_style(span: &usvg::TextSpan, db: &fontdb::Database) -> ComputedTextStyle
         },
         letter_spacing: span.letter_spacing(),
         // 单行 shaping，行高不参与定位。
-        line_height: 1.2,
+        line_height: Some(1.2),
         ..ComputedTextStyle::default()
     }
 }

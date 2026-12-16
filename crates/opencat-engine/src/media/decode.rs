@@ -832,7 +832,6 @@ impl VideoDecodeCache {
 
         let frame = decoder.get_frame_at_time(target_time_secs, quality, target_size)?;
         decoders.push_back(decoder);
-        drop(decoders);
         self.last_used.insert(path_buf, stamp);
         self.evict_over_budget(Some(path));
         Ok(frame)

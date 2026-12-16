@@ -188,7 +188,7 @@ impl EngineDrawExecutor {
         &mut self,
         draw: &DrawOpFrame,
         media: &EnginePreparedFrameMedia,
-        target: &mut Canvas,
+        target: &Canvas,
     ) -> Result<DrawStats, DrawError> {
         self.begin_frame();
         replay::replay_frame(self, target, draw, media)

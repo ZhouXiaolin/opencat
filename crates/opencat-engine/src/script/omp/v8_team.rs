@@ -37,8 +37,11 @@ pub struct V8Worker {
     isolate: v8::OwnedIsolate,
     context: v8::Global<v8::Context>,
     bundles: HashMap<String, BundleInst>,
+    hot: Option<(std::sync::Arc<str>, BundleInst)>,
+    out_scratch: Vec<u8>,
 }
 
+#[derive(Clone)]
 struct BundleInst {
     header: v8::Global<v8::Function>,
     row: v8::Global<v8::Function>,
@@ -63,6 +66,8 @@ impl V8Worker {
             isolate,
             context,
             bundles: HashMap::new(),
+            hot: None,
+            out_scratch: Vec::new(),
         }
     }
 }
@@ -75,12 +80,20 @@ impl Default for V8Worker {
 
 impl JsWorker for V8Worker {
     fn eval_bundle(&mut self, bundle: &Bundle) -> Result<(), String> {
-        if self.bundles.contains_key(bundle.key.as_ref()) {
+        if self
+            .hot
+            .as_ref()
+            .is_some_and(|(k, _)| std::sync::Arc::ptr_eq(k, &bundle.key))
+        {
+            return Ok(());
+        }
+        if let Some(inst) = self.bundles.get(bundle.key.as_ref()).cloned() {
+            self.hot = Some((bundle.key.clone(), inst));
             return Ok(());
         }
         let context = self.context.clone();
         let Self {
-            isolate, bundles, ..
+            isolate, bundles, hot, ..
         } = self;
         v8::scope!(let handle_scope, isolate);
         let context = v8::Local::new(handle_scope, &context);
@@ -115,31 +128,30 @@ impl JsWorker for V8Worker {
         let set_caps = member("__ocSetCaps")?;
         let next = member("__ocNext")?;
         let set_prng = member("__ocSetPrng")?;
-        bundles.insert(
-            bundle.key.to_string(),
-            BundleInst {
-                header,
-                row,
-                set_caps,
-                next,
-                set_prng,
-                caps_key: None,
-            },
-        );
+        let inst = BundleInst {
+            header,
+            row,
+            set_caps,
+            next,
+            set_prng,
+            caps_key: None,
+        };
+        *hot = Some((bundle.key.clone(), inst.clone()));
+        bundles.insert(bundle.key.to_string(), inst);
         Ok(())
     }
 
     fn run_header(&mut self, bundle: &Bundle, env: &FrameEnv) -> Result<Vec<f64>, String> {
         let context = self.context.clone();
         let Self {
-            isolate, bundles, ..
+            isolate, bundles, hot, ..
         } = self;
         v8::scope!(let handle_scope, isolate);
         let context = v8::Local::new(handle_scope, &context);
         let scope = &mut v8::ContextScope::new(handle_scope, context);
-        let inst = ensure_caps(bundles, bundle, scope, env)?;
+        ensure_caps(hot, bundles, bundle, scope, env)?;
 
-        let header = v8::Local::new(scope, &inst.header);
+        let header = v8::Local::new(scope, &hot.as_ref().expect("hot bundle").1.header);
         v8::tc_scope!(let tc, scope);
         let Some(result) = header.call(tc, v8::undefined(tc).into(), &[]) else {
             return Err(caught!(tc, "header"));
@@ -169,12 +181,13 @@ impl JsWorker for V8Worker {
     ) -> Result<RowOut, String> {
         let context = self.context.clone();
         let Self {
-            isolate, bundles, ..
+            isolate, bundles, hot, out_scratch, ..
         } = self;
         v8::scope!(let handle_scope, isolate);
         let context = v8::Local::new(handle_scope, &context);
         let scope = &mut v8::ContextScope::new(handle_scope, context);
-        let inst = ensure_caps(bundles, bundle, scope, env)?;
+        ensure_caps(hot, bundles, bundle, scope, env)?;
+        let inst = &hot.as_ref().expect("hot bundle").1;
 
         // 行预采段 → Float64Array（拷贝行段；stride=0 跳过）。
         let mut prng_row = None;
@@ -221,28 +234,30 @@ impl JsWorker for V8Worker {
         if n < 2 {
             return Err("row result missing header".into());
         }
-        let mut bytes = vec![0u8; n * 8];
-        let copied = v8::ArrayBufferView::copy_contents(&out, &mut bytes);
-        let vals: Vec<f64> = bytes[..copied]
-            .chunks_exact(8)
-            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
-            .collect();
-        let n_slots = vals[0] as usize;
-        let n_ovals = vals[1] as usize;
-        if 2 + n_slots * 4 + n_ovals * 7 != vals.len() {
+        if out_scratch.len() < n * 8 {
+            out_scratch.resize(n * 8, 0);
+        }
+        let copied = v8::ArrayBufferView::copy_contents(&out, &mut out_scratch[..n * 8]);
+        let bytes = &out_scratch[..copied];
+        let at = |i: usize| f64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
+        let n_slots = at(0) as usize;
+        let n_ovals = at(1) as usize;
+        if 2 + n_slots * 4 + n_ovals * 7 != copied / 8 {
             return Err("row segments malformed".into());
         }
         let mut writes = Vec::with_capacity(n_slots);
-        for q in vals[2..2 + n_slots * 4].chunks_exact(4) {
+        for k in 0..n_slots {
             writes.push(IsolateWrite {
-                arg: q[0] as usize,
-                idx: q[1] as u32,
-                acc: q[2] != 0.0,
-                val: q[3],
+                arg: at(2 + k * 4) as usize,
+                idx: at(3 + k * 4) as u32,
+                acc: at(4 + k * 4) != 0.0,
+                val: at(5 + k * 4),
             });
         }
         let mut ovals = Vec::with_capacity(n_ovals * 7);
-        ovals.extend_from_slice(&vals[2 + n_slots * 4..]);
+        for c in bytes[(2 + n_slots * 4) * 8..copied].chunks_exact(8) {
+            ovals.push(f64::from_le_bytes(c.try_into().unwrap()));
+        }
         Ok(RowOut { writes, ovals })
     }
 }
@@ -253,21 +268,30 @@ impl JsWorker for V8Worker {
 /// 模板强制赋 `__ocNext`（v_i 占位被忽略）。装载时解析树里的 TypedArray
 /// 描述符（`{"__ocOmpShared": {slot, len}}`）由 [`rebuild_shared`] 从
 /// `env.shared` 换成真 TypedArray。
-fn ensure_caps<'a>(
-    bundles: &'a mut HashMap<String, BundleInst>,
+fn ensure_caps(
+    hot: &mut Option<(std::sync::Arc<str>, BundleInst)>,
+    bundles: &HashMap<String, BundleInst>,
     bundle: &Bundle,
     scope: &mut PinScope<'_, '_>,
     env: &FrameEnv,
-) -> Result<&'a mut BundleInst, String> {
-    let Some(inst) = bundles.get_mut(bundle.key.as_ref()) else {
-        return Err("bundle not evaluated".into());
-    };
+) -> Result<(), String> {
+    if !hot
+        .as_ref()
+        .is_some_and(|(k, _)| std::sync::Arc::ptr_eq(k, &bundle.key))
+    {
+        let inst = bundles
+            .get(bundle.key.as_ref())
+            .cloned()
+            .ok_or("bundle not evaluated")?;
+        *hot = Some((bundle.key.clone(), inst));
+    }
+    let (_, inst) = hot.as_mut().expect("hot bundle");
     if inst
         .caps_key
         .as_ref()
         .is_some_and(|k| std::sync::Arc::ptr_eq(k, &env.args_json))
     {
-        return Ok(inst);
+        return Ok(());
     }
     let Some(s) = v8::String::new(scope, env.args_json.as_ref()) else {
         return Err("args string alloc failed".into());
@@ -291,11 +315,8 @@ fn ensure_caps<'a>(
     if set_caps.call(tc, v8::undefined(tc).into(), &args).is_none() {
         return Err(caught!(tc, "setCaps"));
     }
-    let inst = bundles
-        .get_mut(bundle.key.as_ref())
-        .expect("inst re-borrow");
     inst.caps_key = Some(env.args_json.clone());
-    Ok(inst)
+    Ok(())
 }
 
 /// 解析树里的 TypedArray 描述符 → 从 `env.shared` 重建真 TypedArray：

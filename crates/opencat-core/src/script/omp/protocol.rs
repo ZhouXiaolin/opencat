@@ -328,9 +328,17 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
         .map(|(_, n)| n)
         .collect();
     let ctx_shim_src = if ctx_names.is_empty() {
-        String::from("  const __ocOvals = [];")
+        String::from("  let __ocOvalsBuf = null;\n  let __ocOvalsN = 0;")
     } else {
-        r#"  const __ocOvals = [];
+        r#"  let __ocOvalsBuf = new Float64Array(1 << 13);
+  let __ocOvalsN = 0;
+  function __ocOvalsGrow(need) {
+    let m = __ocOvalsBuf.length;
+    while (m < need) m *= 2;
+    const t = new Float64Array(m);
+    t.set(__ocOvalsBuf.subarray(0, __ocOvalsN));
+    __ocOvalsBuf = t;
+  }
   function __ocBatchColor(v, out) {
     if (v === undefined || v === null) return false;
     const s = String(v).trim();
@@ -380,6 +388,8 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
       __ocStyle: "\u0023000000",
       __ocStyleSet: false,
       __ocPend: null,
+      __ocPendB: [0, 0, 0],
+      __ocColB: [0, 0, 0, 0],
       beginPath() { this.__ocPend = null; },
       arc(x, y, r, a0, a1, ccw) {
         let sweep = a1 - a0;
@@ -388,7 +398,11 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
         else { while (sweep < 0) sweep += tau; while (sweep > tau) sweep -= tau; }
         if (!(Math.abs(sweep) >= tau - 1e-6)) throw new Error("omp ctx: non-full-circle arc");
         if (this.__ocPend) throw new Error("omp ctx: second arc without beginPath");
-        this.__ocPend = [x, y, r];
+        const p = this.__ocPendB;
+        p[0] = x;
+        p[1] = y;
+        p[2] = r;
+        this.__ocPend = p;
       },
       fill() {
         const o = this.__ocPend;
@@ -397,11 +411,21 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
         // 本迭代先设色，否则整条循环毒化回退串行（像素与串行一致）。
         if (!this.__ocStyleSet) throw new Error("omp ctx: fill before fillStyle in this iteration");
         this.__ocPend = null;
-        const col = [0, 0, 0, 0];
+        const col = this.__ocColB;
         if (!__ocBatchColor(this.__ocStyle, col)) {
           throw new Error("omp ctx: unsupported fillStyle " + this.__ocStyle);
         }
-        __ocOvals.push(o[0], o[1], o[2], col[0], col[1], col[2], col[3]);
+        if (__ocOvalsN + 7 > __ocOvalsBuf.length) __ocOvalsGrow(__ocOvalsN + 7);
+        const ob = __ocOvalsBuf;
+        const on = __ocOvalsN;
+        ob[on] = o[0];
+        ob[on + 1] = o[1];
+        ob[on + 2] = o[2];
+        ob[on + 3] = col[0];
+        ob[on + 4] = col[1];
+        ob[on + 5] = col[2];
+        ob[on + 6] = col[3];
+        __ocOvalsN = on + 7;
       },
     };
     Object.defineProperty(c, "fillStyle", {
@@ -558,7 +582,7 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
   }}
   function __ocRow({var}) {{
     __ocN = 0;
-    __ocOvals.length = 0;
+    __ocOvalsN = 0;
 {row_reset}{rw_reset}{private}{red_init_src}{body}
 {prng_guard}    for (let __ocA = 0; __ocA < __ocLists.length; __ocA++) {{
       const __ocL = __ocLists[__ocA];
@@ -586,7 +610,7 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
     // 本函数所有模板局部量一律 `__oc` 前缀——行体是插在同一函数作用域里的，
     // 裸名（旧版的 out/a/i/k/buf/need…）会遮蔽用户 capture 与循环变量，
     // 使其变成 TDZ（`Cannot access 'out' before initialization`）。
-    const __ocNv = __ocOvals.length;
+    const __ocNv = __ocOvalsN;
     const __ocNeed = 2 + __ocN + __ocNv;
     if (!__ocOut || __ocOut.length < __ocNeed) {{
       let m = 1 << 16;
@@ -597,7 +621,7 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
     __ocRowOut[0] = __ocN / 4;
     __ocRowOut[1] = __ocNv / 7;
     if (__ocN > 0) __ocRowOut.set(__ocSlots.subarray(0, __ocN), 2);
-    if (__ocNv > 0) __ocRowOut.set(__ocOvals, 2 + __ocN);
+    if (__ocNv > 0) __ocRowOut.set(__ocOvalsBuf.subarray(0, __ocNv), 2 + __ocN);
     // subarray 视图：length = 已用量（Rust 侧 copy_contents 只拷已用段）。
     return __ocRowOut.subarray(0, __ocNeed);
   }}

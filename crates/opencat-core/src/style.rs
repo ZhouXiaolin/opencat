@@ -2415,7 +2415,7 @@ crate::fp_struct! {
         pub font_style: FontStyle => [TextLayout, TextPaint, TextPaintDisplay],
         pub letter_spacing: f32 => [TextLayout, TextPaint, TextPaintDisplay] bits,
         pub text_align: TextAlign => [TextPaint, TextPaintDisplay],
-        pub line_height: f32 => [TextLayout, TextPaint, TextPaintDisplay] bits,
+        pub line_height: Option<f32> => [TextLayout, TextPaint, TextPaintDisplay] opt_bits,
         pub line_height_px: Option<f32> => [TextLayout, TextPaint, TextPaintDisplay] opt_bits,
         pub text_transform: TextTransform => [TextLayout, TextPaint, TextPaintDisplay],
         pub wrap_text: bool => [TextLayout, TextPaint, TextPaintDisplay],
@@ -2441,7 +2441,7 @@ impl std::hash::Hash for ComputedTextStyle {
         self.font_style.hash(state);
         self.letter_spacing.to_bits().hash(state);
         self.text_align.hash(state);
-        self.line_height.to_bits().hash(state);
+        self.line_height.map(f32::to_bits).hash(state);
         self.line_height_px.map(f32::to_bits).hash(state);
         self.text_transform.hash(state);
         self.wrap_text.hash(state);
@@ -2464,7 +2464,7 @@ impl Default for ComputedTextStyle {
             font_style: FontStyle::Normal,
             letter_spacing: 0.0,
             text_align: TextAlign::Left,
-            line_height: 1.5,
+            line_height: None,
             line_height_px: None,
             text_transform: TextTransform::None,
             wrap_text: false,
@@ -2485,7 +2485,7 @@ pub fn resolve_text_style(parent: &ComputedTextStyle, style: &NodeStyle) -> Comp
     let (line_height, line_height_px) = if let Some(px) = style.line_height_px {
         (parent.line_height, Some(px))
     } else if let Some(scale) = style.line_height {
-        (scale, None)
+        (Some(scale), None)
     } else {
         (parent.line_height, parent.line_height_px)
     };
@@ -2525,10 +2525,12 @@ pub fn resolve_text_style(parent: &ComputedTextStyle, style: &NodeStyle) -> Comp
 }
 
 impl ComputedTextStyle {
-    pub fn resolved_line_height_px(&self) -> f32 {
+    /// `None` is CSS `normal`/unset: sized from the shaped face's vertical
+    /// metrics (hhea ascent+descent+lineGap), not a fixed multiplier.
+    pub fn resolved_line_height_px(&self) -> Option<f32> {
         self.line_height_px
-            .unwrap_or(self.text_px * self.line_height)
-            .max(1.0)
+            .or_else(|| self.line_height.map(|m| self.text_px * m))
+            .map(|v| v.max(1.0))
     }
 }
 

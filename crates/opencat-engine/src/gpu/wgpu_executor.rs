@@ -22,6 +22,13 @@
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 
+#[cfg(target_os = "macos")]
+use crate::gpu::metal::MetalStreamSink;
+#[cfg(target_os = "macos")]
+use skia_safe::gpu::SurfaceOrigin;
+#[cfg(target_os = "macos")]
+use skia_safe::{AlphaType, ColorType};
+
 use anyhow::{Result, anyhow, bail};
 use opencat_core::ir::draw_types::TableRange;
 use opencat_core::ir::gpu_stream::{GpuStream, wgpu_opcode as W};
@@ -354,6 +361,7 @@ struct WgpuResources {
     pipeline_vertex_slots: HashMap<u32, u32>,
     /// draw 校验网用的空绑定替身（32 字节零区，声明槽补绑取空切片）。
     dummy_vertex_buffer: Option<Buffer>,
+    readback_buf: Option<Buffer>,
 }
 
 /// 帧内录制状态（流尾即帧尾，逐帧重建）。
@@ -363,6 +371,8 @@ struct FrameState {
     segments: HashMap<u32, RecordedPass>,
     cmd_buffers: HashMap<u32, u32>, // commandBuffer → encoder
     out_handle: Option<u32>,        // swapchain 纹理桩句柄
+    #[cfg(target_os = "macos")]
+    metal_sink: Option<*mut MetalStreamSink>,
 }
 
 /// 段类别：Copy = encoder 级拷贝（desc_range=None，命令直接打 encoder）；
@@ -386,6 +396,9 @@ pub struct WgpuStreamExecutor {
     frame: FrameState,
     out_format: TextureFormat,
     out_usage: TextureUsages,
+    out_alpha: u8,
+    #[cfg(target_os = "macos")]
+    metal_sink: Option<*mut MetalStreamSink>,
 }
 
 struct WgpuRuntime {
@@ -403,16 +416,26 @@ impl WgpuStreamExecutor {
             out_usage: TextureUsages::RENDER_ATTACHMENT
                 | TextureUsages::COPY_SRC
                 | TextureUsages::COPY_DST,
+            out_alpha: 0,
+            #[cfg(target_os = "macos")]
+            metal_sink: None,
         }
     }
 
-    /// 惰性建设备：首个 WebGPU 流触发。Windows/Linux 固定使用 Vulkan。
-    /// `OC_ANGLE_SWIFTSHADER` 只选择 Vulkan device，不是 backend。
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_metal_sink(&mut self, sink: Option<*mut MetalStreamSink>) {
+        self.metal_sink = sink;
+    }
+
+    /// 惰性建设备：首个 WebGPU 流触发。Windows/Linux 固定 Vulkan，macOS 固定
+    /// Metal。`OC_ANGLE_SWIFTSHADER` 只选择 Vulkan device，不是 backend。
     fn ensure_runtime(&mut self) -> Result<()> {
         if self.rt.is_none() {
+            #[cfg(target_os = "macos")]
+            let backends = wgpu::Backends::METAL;
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             let backends = wgpu::Backends::VULKAN;
-            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+            #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
             let backends = wgpu::Backends::PRIMARY;
             // SwiftShader 配置下，Skia/ANGLE/wgpu 必须看到同一份 ICD。
             #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -443,10 +466,40 @@ impl WgpuStreamExecutor {
                     force_fallback_adapter: false,
                     apply_limit_buckets: false,
                 }))
-                .map_err(|e| anyhow!("wgpu: request_adapter 失败: {e}"))?;
+                .map_err(|e| adapter_pick_error(&instance, backends, e))?;
+            let info = adapter.get_info();
+            if std::env::var_os("OC_FRAME_TIMING").is_some() {
+                static WGPU_LOGGED: std::sync::Once = std::sync::Once::new();
+                WGPU_LOGGED.call_once(|| {
+                    eprintln!(
+                        "[wgpu-device] backend={:?} adapter={} driver={}",
+                        info.backend, info.name, info.driver
+                    );
+                });
+            }
+            let want = if backends == wgpu::Backends::METAL {
+                Some(wgpu::Backend::Metal)
+            } else if backends == wgpu::Backends::VULKAN {
+                Some(wgpu::Backend::Vulkan)
+            } else {
+                None
+            };
+            if let Some(want) = want.filter(|w| info.backend != *w) {
+                bail!(
+                    "wgpu: backend 核查失败，期望 {want:?} 实得 {:?}（{} {}）",
+                    info.backend,
+                    info.name,
+                    info.driver
+                );
+            }
             let mut want_features = wgpu::Features::INDIRECT_FIRST_INSTANCE;
             if !adapter.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
-                anyhow::bail!("wgpu: adapter lacks INDIRECT_FIRST_INSTANCE (available {:?})", adapter.features());
+                anyhow::bail!(
+                    "wgpu: adapter {}（{} {:?}）lacks INDIRECT_FIRST_INSTANCE",
+                    info.name,
+                    info.driver,
+                    info.backend
+                );
             }
             // 与录音面 webgpu_api.js 的 SUPPORTED_FEATURES 对齐：three 系 TSL
             // 页面拿 rg11b10ufloat 当渲染目标，设备不申请该可选特性时
@@ -496,26 +549,164 @@ impl WgpuStreamExecutor {
         }
         self.ensure_runtime()?;
         // 借用分割：rt / res / frame 三段互不相交，循环内各自独占。
+        #[cfg(target_os = "macos")]
+        {
+            self.frame.metal_sink = self.metal_sink;
+        }
         let WgpuStreamExecutor {
             rt,
             res,
             frame,
             out_format,
             out_usage,
+            out_alpha,
+            ..
         } = self;
         let rt = rt.as_ref().expect("runtime checked above");
+        let mut stream_err: Option<anyhow::Error> = None;
         for stream in streams {
-            if let Err(e) = execute_stream(rt, res, frame, out_format, out_usage, stream, plan) {
-                bail!(
-                    "webgpu stream '{}' ({}x{}): {e:#}",
-                    stream.target_id,
-                    stream.width,
-                    stream.height
-                );
+            match execute_stream(rt, res, frame, out_format, out_usage, out_alpha, stream, plan) {
+                Ok(()) => {}
+                Err(e) => {
+                    stream_err = Some(anyhow!(
+                        "webgpu stream '{}' ({}x{}): {e:#}",
+                        stream.target_id,
+                        stream.width,
+                        stream.height
+                    ));
+                    break;
+                }
             }
         }
-        Ok(())
+        #[cfg(target_os = "macos")]
+        {
+            frame.metal_sink = None;
+        }
+        match stream_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
+}
+
+fn out_texture_same(tex: &Texture, w: u32, h: u32, format: TextureFormat) -> bool {
+    tex.size() == Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    } && tex.format() == format
+}
+
+fn create_out_texture(
+    rt: &WgpuRuntime,
+    w: u32,
+    h: u32,
+    format: TextureFormat,
+    usage: TextureUsages,
+) -> Texture {
+    #[cfg(target_os = "macos")]
+    let usage = usage | TextureUsages::TEXTURE_BINDING;
+    rt.device.create_texture(&TextureDescriptor {
+        label: Some("opencat-wgpu-out"),
+        size: Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn metal_handoff(
+    rt: &WgpuRuntime,
+    out_tex: &Texture,
+    out_size: Extent3d,
+    alpha: u8,
+    sink: &mut MetalStreamSink,
+) -> std::result::Result<u64, String> {
+    let outcome: std::result::Result<u64, String> = (|| {
+        if std::env::var_os("OC_FORCE_CPU_STREAM").is_some() {
+            return Err("oc-force-cpu-stream".to_string());
+        }
+        if std::env::var_os("OC_DUMP_STREAM_OUTPUT").is_some() {
+            return Err("oc-dump-stream-output".to_string());
+        }
+        if alpha > 1 {
+            return Err("alpha-mode".to_string());
+        }
+        if out_tex.sample_count() != 1
+            || out_tex.depth_or_array_layers() != 1
+            || out_tex.dimension() != TextureDimension::D2
+            || out_tex.mip_level_count() != 1
+        {
+            return Err("texture-shape".to_string());
+        }
+        if !out_tex.usage().contains(TextureUsages::TEXTURE_BINDING) {
+            return Err("no-texture-binding".to_string());
+        }
+        if out_size.width == 0 || out_size.height == 0 {
+            return Err("zero-size".to_string());
+        }
+        let color_type = match out_tex.format() {
+            TextureFormat::Bgra8Unorm => ColorType::BGRA8888,
+            TextureFormat::Rgba8Unorm => ColorType::RGBA8888,
+            _ => return Err("format".to_string()),
+        };
+        let dev_ptr: *const std::ffi::c_void = {
+            let hal_dev = unsafe { rt.device.as_hal::<wgpu::hal::api::Metal>() }
+                .ok_or_else(|| "device-not-metal".to_string())?;
+            let raw = hal_dev.raw_device();
+            &**raw as *const _ as *const std::ffi::c_void
+        };
+        if !sink.device_matches(dev_ptr) {
+            return Err("device-mismatch".to_string());
+        }
+        let tex_ptr: *const std::ffi::c_void = {
+            let hal_tex = unsafe { out_tex.as_hal::<wgpu::hal::api::Metal>() }
+                .ok_or_else(|| "texture-not-metal".to_string())?;
+            let raw = hal_tex.raw_handle();
+            raw as *const _ as *const std::ffi::c_void
+        };
+        let alpha_type = if alpha == 1 {
+            AlphaType::Premul
+        } else {
+            AlphaType::Unpremul
+        };
+        crate::gpu::metal::borrow_metal_texture(
+            sink,
+            tex_ptr,
+            out_size.width,
+            out_size.height,
+            color_type,
+            alpha_type,
+            SurfaceOrigin::TopLeft,
+            Box::new(out_tex.clone()),
+        )
+    })();
+    if std::env::var_os("OC_FRAME_TIMING").is_some() {
+        static HANDOFF_LOGGED: std::sync::Once = std::sync::Once::new();
+        HANDOFF_LOGGED.call_once(|| match &outcome {
+            Ok(token) => eprintln!(
+                "[metal-handoff] mode=direct format={:?} size={}x{} token={token}",
+                out_tex.format(),
+                out_size.width,
+                out_size.height
+            ),
+            Err(reason) => eprintln!(
+                "[metal-handoff] mode=readback format={:?} size={}x{} reason={reason}",
+                out_tex.format(),
+                out_size.width,
+                out_size.height
+            ),
+        });
+    }
+    outcome
 }
 
 fn execute_stream(
@@ -527,6 +718,7 @@ fn execute_stream(
     // 否则重落默认 Bgra8Unorm，与按画布格式编译的管线失配（16 HDR 画布）。
     mut out_format: &mut TextureFormat,
     mut out_usage: &mut TextureUsages,
+    out_alpha: &mut u8,
     stream: &GpuStream,
     plan: &mut opencat_core::ir::FrameMediaPlan,
 ) -> Result<()> {
@@ -545,20 +737,13 @@ fn execute_stream(
         }));
     }
 
-    let mut out_texture = Some(rt.device.create_texture(&TextureDescriptor {
-        label: Some("opencat-wgpu-out"),
-        size: Extent3d {
-            width: stream.width,
-            height: stream.height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: *out_format,
-        usage: *out_usage,
-        view_formats: &[],
-    }));
+    let mut out_texture = Some(create_out_texture(
+        rt,
+        stream.width,
+        stream.height,
+        *out_format,
+        *out_usage,
+    ));
 
     let mut resolve_copies: Vec<Vec<u8>> = Vec::new();
     let ops = &stream.ops.ops;
@@ -630,6 +815,7 @@ fn execute_stream(
             W::CANVAS_CONFIGURE => {
                 let fr = u32(&payload, 0)? as usize;
                 let usage = u32(&payload, 5)?;
+                *out_alpha = payload.get(4).copied().unwrap_or(0);
                 let fmt_name = std::str::from_utf8(range(bytes, ranges, fr)?)?;
                 *out_format = spec::must("format", fmt_name, spec::texture_format)?;
                 let fmt = *out_format;
@@ -641,30 +827,16 @@ fn execute_stream(
                 // 必有 configure——g-device-api 构造器序）；G2 每轮 canvas
                 // tick 都重发 configure，参数未变则复用——纹理重建会让上
                 // 一轮 fake-resolve 已画内容丢失。
-                let same = out_texture.as_ref().is_some_and(|t| {
-                    t.size()
-                        == Extent3d {
-                            width: stream.width,
-                            height: stream.height,
-                            depth_or_array_layers: 1,
-                        }
-                        && t.format() == fmt
-                });
+                let same = out_texture.as_ref()
+                    .is_some_and(|t| out_texture_same(t, stream.width, stream.height, fmt));
                 if !same {
-                    out_texture = Some(rt.device.create_texture(&TextureDescriptor {
-                        label: Some("opencat-wgpu-out"),
-                        size: Extent3d {
-                            width: stream.width,
-                            height: stream.height,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: TextureDimension::D2,
-                        format: fmt,
-                        usage: *out_usage,
-                        view_formats: &[],
-                    }));
+                    out_texture = Some(create_out_texture(
+                        rt,
+                        stream.width,
+                        stream.height,
+                        fmt,
+                        *out_usage,
+                    ));
                 }
             }
             W::CANVAS_GET_CURRENT_TEXTURE => {
@@ -680,30 +852,16 @@ fn execute_stream(
                 if payload.len() >= 12 {
                     let w = u32(&payload, 4)?;
                     let hgt = u32(&payload, 8)?;
-                    let same = out_texture.as_ref().is_some_and(|t| {
-                        t.size()
-                            == Extent3d {
-                                width: w,
-                                height: hgt,
-                                depth_or_array_layers: 1,
-                            }
-                            && t.format() == *out_format
-                    });
+                    let same = out_texture.as_ref()
+                        .is_some_and(|t| out_texture_same(t, w, hgt, *out_format));
                     if !same && w > 0 && hgt > 0 {
-                        out_texture = Some(rt.device.create_texture(&TextureDescriptor {
-                            label: Some("opencat-wgpu-out"),
-                            size: Extent3d {
-                                width: w,
-                                height: hgt,
-                                depth_or_array_layers: 1,
-                            },
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: TextureDimension::D2,
-                            format: *out_format,
-                            usage: *out_usage,
-                            view_formats: &[],
-                        }));
+                        out_texture = Some(create_out_texture(
+                            rt,
+                            w,
+                            hgt,
+                            *out_format,
+                            *out_usage,
+                        ));
                     }
                 }
                 // canvas current texture 句柄注册为输出纹理别名（wgpu
@@ -1258,9 +1416,24 @@ fn execute_stream(
         return Ok(());
     };
     // readback 前排空队列——首读发生在未排空的队列上会拿到零内容。
-    let _ = rt.device.poll(wgpu::PollType::wait_indefinitely());
+    rt.device
+        .poll(PollType::wait_indefinitely())
+        .map_err(|e| anyhow!("opencat-wgpu-readback: 队列排空 poll 失败: {e}"))?;
     let out_size = out_tex.size();
-    let rgba = readback_rgba(rt, &out_tex)?;
+    #[cfg(target_os = "macos")]
+    if let Some(sink) = frame.metal_sink.and_then(|p| unsafe { p.as_mut() }) {
+        match metal_handoff(rt, &out_tex, out_size, *out_alpha, sink) {
+            Ok(token) => {
+                entry.gpu = Some(opencat_core::ir::generated_image::GpuImageHandle { token });
+                entry.width = out_size.width;
+                entry.height = out_size.height;
+                entry.rgba = std::sync::Arc::from(Vec::new());
+                return Ok(());
+            }
+            Err(_) => {}
+        }
+    }
+    let rgba = readback_rgba(rt, res, &out_tex)?;
     if let Some(dir) = std::env::var_os("OC_DUMP_STREAM_OUTPUT") {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(
@@ -3541,7 +3714,7 @@ fn half_f32(h: u16) -> f32 {
 /// 回读以纹理真实 size/format 为准：bytes/px 按格式计算，bgra8 做 BGRA→RGBA
 /// 通道重排，rgba16float 做确定性 half→u8（clamp 0..1）转换；其余格式直接
 /// 报错（回读契约是 RGBA8）。
-fn readback_rgba(rt: &WgpuRuntime, tex: &Texture) -> Result<Vec<u8>> {
+fn readback_rgba(rt: &WgpuRuntime, res: &mut WgpuResources, tex: &Texture) -> Result<Vec<u8>> {
     let size = tex.size();
     let (w, h) = (size.width, size.height);
     let (bpp, swap_bgra, half) = match tex.format() {
@@ -3556,12 +3729,15 @@ fn readback_rgba(rt: &WgpuRuntime, tex: &Texture) -> Result<Vec<u8>> {
     let size = (bpr_aligned as u64)
         .checked_mul(h as u64)
         .ok_or_else(|| anyhow!("opencat-wgpu-readback: buffer 大小溢出"))?;
-    let read_buf = rt.device.create_buffer(&BufferDescriptor {
-        label: Some("opencat-wgpu-readback"),
-        size,
-        usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let read_buf = match res.readback_buf.take() {
+        Some(b) if b.size() >= size => b,
+        _ => rt.device.create_buffer(&BufferDescriptor {
+            label: Some("opencat-wgpu-readback"),
+            size,
+            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+    };
     let mut enc = rt.device.create_command_encoder(&CommandEncoderDescriptor {
         label: Some("opencat-wgpu-readback"),
     });
@@ -3583,7 +3759,7 @@ fn readback_rgba(rt: &WgpuRuntime, tex: &Texture) -> Result<Vec<u8>> {
     );
     rt.queue.submit([enc.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
-    read_buf.map_async(MapMode::Read, .., move |r| {
+    read_buf.map_async(MapMode::Read, 0..size, move |r| {
         let _ = tx.send(r);
     });
     match rt.device.poll(PollType::wait_indefinitely()) {
@@ -3593,35 +3769,37 @@ fn readback_rgba(rt: &WgpuRuntime, tex: &Texture) -> Result<Vec<u8>> {
     rx.recv()
         .map_err(|_| anyhow!("wgpu readback: 回调丢失"))?
         .map_err(|e| anyhow!("wgpu readback: map_async 失败: {e}"))?;
-    let data = read_buf
-        .get_mapped_range(..)
-        .map_err(|e| anyhow!("wgpu readback: get_mapped_range 失败: {e}"))?
-        .to_vec();
-    read_buf.unmap();
     // 行重排（256 对齐）+ 通道重排/格式转换。
     let mut rgba = vec![0u8; row * h as usize];
-    for r in 0..h as usize {
-        let src = &data[r * bpr_aligned..r * bpr_aligned + bpr];
-        let dst = &mut rgba[r * row..(r + 1) * row];
-        if half {
-            for px in 0..w as usize {
-                for c in 0..4 {
-                    let bits = u16::from_le_bytes([src[px * 8 + c * 2], src[px * 8 + c * 2 + 1]]);
-                    let v = half_f32(bits).clamp(0.0, 1.0);
-                    dst[px * 4 + c] = (v * 255.0 + 0.5) as u8;
+    {
+        let mapped = read_buf
+            .get_mapped_range(0..size)
+            .map_err(|e| anyhow!("wgpu readback: get_mapped_range 失败: {e}"))?;
+        for r in 0..h as usize {
+            let src = &mapped[r * bpr_aligned..r * bpr_aligned + bpr];
+            let dst = &mut rgba[r * row..(r + 1) * row];
+            if half {
+                for px in 0..w as usize {
+                    for c in 0..4 {
+                        let bits = u16::from_le_bytes([src[px * 8 + c * 2], src[px * 8 + c * 2 + 1]]);
+                        let v = half_f32(bits).clamp(0.0, 1.0);
+                        dst[px * 4 + c] = (v * 255.0 + 0.5) as u8;
+                    }
                 }
+            } else if swap_bgra {
+                for px in 0..w as usize {
+                    dst[px * 4] = src[px * 4 + 2];
+                    dst[px * 4 + 1] = src[px * 4 + 1];
+                    dst[px * 4 + 2] = src[px * 4];
+                    dst[px * 4 + 3] = src[px * 4 + 3];
+                }
+            } else {
+                dst.copy_from_slice(src);
             }
-        } else if swap_bgra {
-            for px in 0..w as usize {
-                dst[px * 4] = src[px * 4 + 2];
-                dst[px * 4 + 1] = src[px * 4 + 1];
-                dst[px * 4 + 2] = src[px * 4];
-                dst[px * 4 + 3] = src[px * 4 + 3];
-            }
-        } else {
-            dst.copy_from_slice(src);
         }
     }
+    read_buf.unmap();
+    res.readback_buf = Some(read_buf);
     Ok(rgba)
 }
 
@@ -3659,6 +3837,25 @@ fn json_at(id: usize, bytes: &[u8], ranges: &[TableRange]) -> Result<Value> {
 
 fn unknown(kind: &str, h: u32) -> anyhow::Error {
     anyhow!("未知 {kind} 句柄 {h}（首帧后销毁或未创建）")
+}
+
+fn adapter_pick_error(
+    instance: &Instance,
+    backends: wgpu::Backends,
+    e: wgpu::RequestAdapterError,
+) -> anyhow::Error {
+    let listed = pollster::block_on(instance.enumerate_adapters(backends));
+    let mut msg = format!("wgpu: request_adapter 失败: {e}; backends={backends:?}");
+    if listed.is_empty() {
+        msg.push_str(" 下无可用 adapter");
+    } else {
+        msg.push_str(&format!(" 下有 {} 个 adapter:", listed.len()));
+        for a in &listed {
+            let i = a.get_info();
+            msg.push_str(&format!("\n  - {:?} {} ({})", i.backend, i.name, i.driver));
+        }
+    }
+    anyhow!(msg)
 }
 
 fn h_of(v: &Value) -> Result<u32> {

@@ -90,14 +90,13 @@ fn text_background_box(item: &TextDisplayItem, lines: &[crate::text::TextLine]) 
     let mut box_ = item.bounds;
     let mut min_x = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
-    let line_height = item.style.resolved_line_height_px();
     for line in lines {
         let shift = compute_line_x_shift(line.width, item.bounds.width, item.style.text_align);
         let x0 = item.bounds.x + shift;
         min_x = min_x.min(x0);
         max_x = max_x.max(x0 + line.width);
         box_.y = box_.y.min(item.bounds.y + line.y - item.style.text_px);
-        box_.height = box_.height.max(line_height);
+        box_.height = box_.height.max(line.line_height);
     }
     if min_x.is_finite() && max_x > min_x {
         box_.x = min_x;

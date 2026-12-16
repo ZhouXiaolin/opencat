@@ -114,6 +114,8 @@ fn encode_worker(
     let mut enc_wait = 0.0f64;
     let mut enc_work = 0.0f64;
     let t_enc0 = std::time::Instant::now();
+    let mut rgba_frame = Video::new(Pixel::RGBA, width, height);
+    let mut yuv_frame = Video::new(Pixel::YUV420P, width, height);
     for frame_index in 0..frame_count {
         let tw = timing.then(std::time::Instant::now);
         let rgba = frames
@@ -122,7 +124,6 @@ fn encode_worker(
         let t_wait = tw.map(|t| t.elapsed());
         let tw2 = timing.then(std::time::Instant::now);
 
-        let mut rgba_frame = Video::new(Pixel::RGBA, width, height);
         write_rgba_to_frame_ptr(&rgba, &mut rgba_frame, width as usize, height as usize);
         if let Some(tx) = &px_recycle {
             if rgba.len() == width as usize * height as usize * 4 {
@@ -130,7 +131,6 @@ fn encode_worker(
             }
         }
 
-        let mut yuv_frame = Video::new(Pixel::YUV420P, width, height);
         scaler.run(&rgba_frame, &mut yuv_frame)?;
         yuv_frame.set_pts(Some(frame_index as i64));
 

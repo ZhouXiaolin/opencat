@@ -139,7 +139,7 @@ fn compute(leg: Leg, width: u32, height: u32) -> Charter {
         .div_ceil(workers.max(1))
         .max(1);
     let encode_q = super::target::feed_depth("OC_FEED_ENCODE_Q", 3);
-    let lookahead_base = super::target::feed_depth("OC_FEED_LOOKAHEAD", 2);
+    let lookahead_base = super::target::feed_depth("OC_FEED_LOOKAHEAD", 4);
     let lookahead = if gpu_leg {
         lookahead_base
     } else {

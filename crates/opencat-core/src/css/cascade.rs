@@ -624,17 +624,11 @@ fn has_relative_matches(selector: &Selector<'static>, ctx: &SelectorContext<'_>)
         _ => (table[subject].child_start..table[subject].child_end).collect(),
     };
     for root in roots.drain(..) {
-        if has_chain_at(&compounds, &combinators, 0, root, HasAnchor::Child, table) {
+        if has_chain_at(&compounds, &combinators, 0, root, table) {
             return true;
         }
     }
     false
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum HasAnchor {
-    Child,
-    Sibling,
 }
 
 fn has_chain_at(
@@ -642,7 +636,6 @@ fn has_chain_at(
     combinators: &[Combinator],
     idx: usize,
     at: usize,
-    kind: HasAnchor,
     table: &[HasNode<'_>],
 ) -> bool {
     let node = &table[at];
@@ -663,15 +656,15 @@ fn has_chain_at(
     }
     match combinators[idx] {
         Combinator::Child => (node.child_start..node.child_end)
-            .any(|c| has_chain_at(compounds, combinators, idx + 1, c, HasAnchor::Child, table)),
+            .any(|c| has_chain_at(compounds, combinators, idx + 1, c, table)),
         Combinator::Descendant => descendant_at(node.child_start..node.child_end, table)
             .into_iter()
-            .any(|d| has_chain_at(compounds, combinators, idx + 1, d, HasAnchor::Child, table)),
+            .any(|d| has_chain_at(compounds, combinators, idx + 1, d, table)),
         Combinator::NextSibling | Combinator::LaterSibling => {
             let mut cur = node.next_sibling;
             let mut hit = false;
             while let Some(s) = cur {
-                if has_chain_at(compounds, combinators, idx + 1, s, HasAnchor::Child, table) {
+                if has_chain_at(compounds, combinators, idx + 1, s, table) {
                     hit = true;
                     break;
                 }

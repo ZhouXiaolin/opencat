@@ -24,12 +24,6 @@ use anyhow::{Result, anyhow};
 /// 只串行化创建段；上下文建好仍线程仿射，每帧使用不经过这把锁。
 static SESSION_INIT_LOCK: Mutex<()> = Mutex::new(());
 
-/// 池线程预热用：首帧执行也须串行（见 SESSION_INIT_LOCK 文档与
-/// `PoolSlot` 首帧预热的注释）。
-pub(crate) fn session_init_lock() -> std::sync::MutexGuard<'static, ()> {
-    SESSION_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 type Display = *const c_void;
 type Config = *const c_void;
 type Context = *const c_void;
@@ -54,8 +48,6 @@ const EGL_VULKAN_QUEUE_FAMILY_INDEX_ANGLE: i32 = 0x34D0;
 const EGL_VULKAN_GET_INSTANCE_PROC_ADDR: i32 = 0x34D1;
 const EGL_PLATFORM_ANGLE_ANGLE: u32 = 0x3202;
 const EGL_PLATFORM_ANGLE_TYPE_ANGLE: i32 = 0x3203;
-const EGL_PLATFORM_ANGLE_MAX_VERSION_MAJOR_ANGLE: i32 = 0x3204;
-const EGL_PLATFORM_ANGLE_MAX_VERSION_MINOR_ANGLE: i32 = 0x3205;
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE: i32 = 0x3209;
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_HARDWARE_ANGLE: i32 = 0x320A;
 const EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE: i32 = 0x3450;
@@ -85,9 +77,6 @@ const EGL_DEVICE_EXT: i32 = 0x322C;
 /// EGL 函数面（静态/动态两来源同形）。
 struct Egl {
     get_proc: unsafe extern "system" fn(*const c_char) -> *const c_void,
-    /// 动态 ANGLE 的 dlopen/LoadLibrary 句柄（进程级保活，从不 dlclose）。
-    /// Linux 上 dlsym 直取设备查询入口要用。
-    module: usize,
     get_platform_display: unsafe extern "system" fn(u32, *mut c_void, *const i32) -> Display,
     initialize: unsafe extern "system" fn(Display, *mut i32, *mut i32) -> u32,
     /// `eglQueryDisplayAttribEXT`：display → EGLDevice（`EGL_DEVICE_EXT`）。
@@ -496,7 +485,6 @@ fn load_egl() -> std::result::Result<Egl, String> {
         });
     Ok(Egl {
         get_proc,
-        module,
         get_platform_display: resolve!("eglGetPlatformDisplayEXT"),
         initialize: resolve!("eglInitialize"),
         query_display_attrib,

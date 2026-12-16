@@ -853,12 +853,11 @@ pub fn render_from_source_with_base(
             let mut script_error: Option<anyhow::Error> = None;
             let mut produce_ref: Option<std::time::Instant> = None;
             let range_end = range.end;
-            // 在途帧下限 workers+2（仅 CPU 并行腿）：pending 机制让 worker
-            // 的第 i+1 帧执行才吐第 i 帧像素——recv_px(k) 要求 f_{k+N} 已提
-            // 交，lookahead 小于 N+2 且 GPU 中转慢（SwiftShader 流段）时
-            // script 节流停在 f_{k+N} 之前，三方互等死锁。Vulkan 腿维持
-            // 原值 2。
-            let script_lookahead = charter.lookahead;
+            // 提交超前量下限 workers+2（仅 CPU 并行腿）：pending 机制让
+            // worker 的第 i+1 帧执行才吐第 i 帧像素——recv_px(k) 要求
+            // f_{k+N} 已提交，lookahead 小于 N+2 且 GPU 中转慢（SwiftShader
+            // 流段）时 script 节流停在 f_{k+N} 之前，三方互等死锁。
+            let script_lookahead = charter.lookahead as u32;
             let encode_result = encode_rgba_frames(
                 output_path,
                 aligned_info.0,
@@ -877,7 +876,9 @@ pub fn render_from_source_with_base(
                     let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
                     let mut script_ms = 0.0f64;
                     loop {
-                        if script_next >= range_end || runner.queue_len() >= script_lookahead {
+                        let submit_ahead =
+                            script_next.saturating_sub(range.start + encode_index + 1);
+                        if script_next >= range_end || submit_ahead >= script_lookahead {
                             break;
                         }
                         let ts = timing.then(std::time::Instant::now);

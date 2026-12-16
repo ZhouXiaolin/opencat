@@ -229,31 +229,6 @@ pub fn merge_faces_into_db(
     load_faces_into_db(db, manifest, bytes_by_id)
 }
 
-/// Load document fonts first, then append fallback faces whose family is absent.
-///
-/// This keeps `<fonts>` authoritative for its declared/embedded families. For example,
-/// when the document provides `Noto Sans SC` via URL, an embedded `Noto Sans SC`
-/// fallback must not be added afterward, otherwise CSS-like weight matching may pick
-/// the embedded face instead of the document face.
-pub fn load_faces_with_fallbacks(
-    manifest: &FontManifest,
-    bytes_by_id: &HashMap<String, Vec<u8>>,
-    fallback_faces: &[(&str, &[u8])],
-) -> Result<(fontdb::Database, FontFamilyIndex)> {
-    let (mut db, index) = load_faces_into_db(fontdb::Database::new(), manifest, bytes_by_id)?;
-    let mut families = family_names_in_db(&db);
-
-    for (family, bytes) in fallback_faces {
-        if families.contains(*family) {
-            continue;
-        }
-        db.load_font_data(bytes.to_vec());
-        families = family_names_in_db(&db);
-    }
-
-    Ok((db, index))
-}
-
 /// Load document fonts first, then append faces from a host base database whose
 /// families are not already present.
 ///

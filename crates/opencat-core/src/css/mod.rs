@@ -456,21 +456,6 @@ impl CssEngine {
         })
     }
 
-    /// 把一个节点的 class 列表层叠成 [`NodeStyle`]。
-    ///
-    /// `tag` 是节点对应的 HTML 标签名（div/text→span 等），供元素选择器
-    /// 匹配；`element_id` 供 `#id` 选择器匹配。两个都可以为空串。
-    pub fn compute_node_style(&self, class_name: &str, element_id: &str, tag: &str) -> NodeStyle {
-        self.compute_node_style_ctx(
-            class_name,
-            element_id,
-            tag,
-            &cascade::SelectorContext::default(),
-            None,
-        )
-        .0
-    }
-
     /// 带树上下文的层叠入口（docs/html-align/DESIGN.md）：祖先链/前兄链
     /// 供组合器匹配，`tag_aliases` 让 HTML 根节点同时命中 html/body 规则。
     /// 内联 `style` 排在全部规则之后（层叠里高于任何选择器）；它的变量

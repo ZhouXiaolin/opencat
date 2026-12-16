@@ -253,19 +253,12 @@ pub fn render_frame_with_state(
     // / surface auto-bake path). Land them in the pipeline table BEFORE
     // the media plan is built so hosts receive the payloads for this frame.
     for image in script.take_frame_generated_images() {
-        // GPU-resident entries carry no CPU pixels (see `FrameGeneratedImage`);
-        // stream placeholders ship none either — the executing host backfills
+        // Stream placeholders ship no pixels — the executing host backfills
         // from this frame's render payload before drawing.
-        match (image.gpu, image.rgba.is_empty()) {
-            (Some(gpu), _) => {
-                generated_images.insert_gpu(image.id, image.width, image.height, gpu)?
-            }
-            (None, true) => {
-                generated_images.insert_placeholder(image.id, image.width, image.height)?
-            }
-            (None, false) => {
-                generated_images.insert(image.id, image.width, image.height, image.rgba)?
-            }
+        if image.rgba.is_empty() {
+            generated_images.insert_placeholder(image.id, image.width, image.height)?
+        } else {
+            generated_images.insert(image.id, image.width, image.height, image.rgba)?
         }
     }
     // GPU 命令流段（getContext 录制面 + 占位 DrawOps 已在 draw 流）。

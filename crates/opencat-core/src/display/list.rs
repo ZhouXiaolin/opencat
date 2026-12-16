@@ -238,15 +238,6 @@ pub struct SvgDisplayItem {
     pub clip_overflow: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct PictureSemantics {
-    pub record_bounds: DisplayRect,
-    pub record_translation_x: f32,
-    pub record_translation_y: f32,
-    pub draw_translation_x: f32,
-    pub draw_translation_y: f32,
-}
-
 impl DisplayRect {
     pub fn outset(self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
         Self {
@@ -333,21 +324,5 @@ impl DisplayItem {
         }
 
         visual_bounds
-    }
-
-    pub fn picture_semantics(&self) -> PictureSemantics {
-        let visual_bounds = self.visual_bounds();
-        PictureSemantics {
-            record_bounds: DisplayRect {
-                x: 0.0,
-                y: 0.0,
-                width: visual_bounds.width.max(1.0),
-                height: visual_bounds.height.max(1.0),
-            },
-            record_translation_x: -visual_bounds.x,
-            record_translation_y: -visual_bounds.y,
-            draw_translation_x: visual_bounds.x,
-            draw_translation_y: visual_bounds.y,
-        }
     }
 }

@@ -74,16 +74,6 @@ impl ScriptFrameCtx {
         }
     }
 
-    /// Scene clock for a window that starts at whole frame `start_frame`.
-    pub fn for_segment(frame_ctx: &FrameCtx, start_frame: u32, scene_frames: u32) -> Self {
-        Self::for_window(
-            frame_ctx,
-            start_frame,
-            frames_to_duration_secs(start_frame, frame_ctx.fps),
-            scene_frames,
-        )
-    }
-
     /// Scene clock for a window whose start is only known as a frame index.
     ///
     /// `start_secs` is the window's exact start on the composition clock. It

@@ -838,26 +838,3 @@ pub mod wgpu_opcode {
         table
     }
 }
-
-/// WebGPU 变长命令：QUEUE_SUBMIT（count 首部，之后每元素 u32 encoder 句柄）
-/// 与 PASS_SET_BIND_GROUP_DYNAMIC（pass/index/bg/count 定长 16 + u32 偏移
-/// × count）。
-pub fn wgpu_variable_payload_submit(opcode: u8) -> bool {
-    matches!(
-        opcode,
-        wgpu_opcode::QUEUE_SUBMIT | wgpu_opcode::PASS_SET_BIND_GROUP_DYNAMIC
-    )
-}
-
-/// 变长命令首部（loc/count 等）之后的每元素字节数。
-pub fn variable_payload_f32(opcode: u8) -> bool {
-    matches!(opcode, gl_opcode::UNIFORM_NF)
-}
-
-pub fn variable_payload_i32(opcode: u8) -> bool {
-    matches!(opcode, gl_opcode::UNIFORM_NI)
-}
-
-pub fn variable_payload_matrix4(opcode: u8) -> bool {
-    matches!(opcode, gl_opcode::UNIFORM_MATRIX_4F)
-}

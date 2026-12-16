@@ -49,40 +49,6 @@ impl Hash for CompositionAudioSource {
     }
 }
 
-impl CompositionAudioSource {
-    pub fn timeline(id: impl Into<String>, source: AudioSource) -> Self {
-        Self {
-            id: id.into(),
-            source,
-            attach: AudioAttachment::Timeline,
-            duration_secs: None,
-            volume: None,
-        }
-    }
-
-    pub fn scene(id: impl Into<String>, source: AudioSource, scene_id: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            source,
-            attach: AudioAttachment::Scene {
-                scene_id: scene_id.into(),
-            },
-            duration_secs: None,
-            volume: None,
-        }
-    }
-
-    pub fn with_duration(mut self, duration_secs: Option<f64>) -> Self {
-        self.duration_secs = duration_secs;
-        self
-    }
-
-    pub fn with_volume(mut self, volume: Option<f64>) -> Self {
-        self.volume = volume;
-        self
-    }
-}
-
 #[derive(Clone)]
 pub struct Composition {
     pub id: String,
@@ -127,32 +93,8 @@ impl Composition {
         (self.root)(ctx)
     }
 
-    pub fn has_audio_sources(&self) -> bool {
-        !self.audio_sources.is_empty()
-    }
-
     pub fn audio_sources(&self) -> &[CompositionAudioSource] {
         self.audio_sources.as_ref()
-    }
-
-    pub fn aligned_for_video_encoding(&self) -> Composition {
-        let aligned_width = align_to_even(self.width.max(1));
-        let aligned_height = align_to_even(self.height.max(1));
-        if aligned_width == self.width && aligned_height == self.height {
-            return self.clone();
-        }
-
-        Composition {
-            id: self.id.clone(),
-            width: aligned_width,
-            height: aligned_height,
-            fps: self.fps,
-            duration: self.duration,
-            frames: self.frames,
-            root: self.root.clone(),
-            audio_sources: self.audio_sources.clone(),
-            html_build: self.html_build.clone(),
-        }
     }
 }
 
@@ -197,20 +139,6 @@ impl CompositionBuilder {
         self
     }
 
-    pub fn global_audio_sources<I>(mut self, sources: I) -> Self
-    where
-        I: IntoIterator<Item = AudioSource>,
-    {
-        self.audio_sources = sources
-            .into_iter()
-            .enumerate()
-            .map(|(index, source)| {
-                CompositionAudioSource::timeline(format!("audio-{index}"), source)
-            })
-            .collect();
-        self
-    }
-
     pub fn build(self) -> Result<Composition> {
         let root = self
             .root
@@ -246,8 +174,4 @@ impl CompositionBuilder {
             html_build: self.html_build,
         })
     }
-}
-
-fn align_to_even(value: i32) -> i32 {
-    value + (value & 1)
 }

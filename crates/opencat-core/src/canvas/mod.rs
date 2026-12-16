@@ -19,8 +19,6 @@ pub enum PointMode {
     Polygon,
 }
 
-pub mod glyph;
 pub mod paint;
 
-pub use glyph::*;
 pub use paint::*;

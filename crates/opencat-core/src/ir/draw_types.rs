@@ -6,10 +6,6 @@ pub struct PaintId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PathId(pub u32);
 
-/// Index into the frame string table (DrawOpFrame.strings).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct StringId(pub u32);
-
 /// Index into DrawOpFrame.byte_ranges for variable-length byte data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BytesRangeId(pub u32);

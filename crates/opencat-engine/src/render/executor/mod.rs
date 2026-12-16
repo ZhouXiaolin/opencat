@@ -4,7 +4,7 @@ pub(crate) mod replay;
 
 use opencat_core::ir::draw_frame::DrawOpFrame;
 use opencat_core::ir::draw_types::ImageRef;
-use skia_safe::{Canvas, Image, ImageInfo, Paint, PathBuilder, RuntimeEffect, Surface};
+use skia_safe::{Canvas, Image, ImageInfo, Paint, PathBuilder, Rect, RuntimeEffect, Surface};
 
 #[cfg(target_os = "linux")]
 use skia_safe::skottie::Animation;
@@ -38,6 +38,11 @@ impl std::fmt::Display for DrawError {
 }
 
 impl std::error::Error for DrawError {}
+
+pub(crate) struct TileOvalClip {
+    pub(crate) rects: Vec<Rect>,
+    pub(crate) depth: u32,
+}
 
 /// Engine-side draw executor. Owns the current canvas state
 /// and replays DrawOpFrame onto a skia_safe::Canvas.
@@ -82,6 +87,7 @@ pub struct EngineDrawExecutor {
     pub(crate) probe_popped: Option<(usize, usize, u64, u8)>,
     pub(crate) probe_op_seq: usize,
     pub(crate) probe_on: bool,
+    pub(crate) tile_oval_clip: Option<TileOvalClip>,
 }
 
 impl EngineDrawExecutor {
@@ -105,6 +111,7 @@ impl EngineDrawExecutor {
             probe_popped: None,
             probe_op_seq: 0,
             probe_on: false,
+            tile_oval_clip: None,
         }
     }
 
@@ -142,6 +149,7 @@ impl EngineDrawExecutor {
         self.probe_popped = None;
         self.probe_window = None;
         self.probe_op_seq = 0;
+        self.tile_oval_clip = None;
     }
 }
 

@@ -28,25 +28,6 @@ pub struct RenderProfileSummary {
     pub frames: BTreeMap<u32, FrameProfile>,
 }
 
-impl RenderProfileSummary {
-    #[allow(dead_code)]
-    pub fn average_light_leak_transition_ms(&self) -> f64 {
-        let total_count = self
-            .frames
-            .values()
-            .map(|frame| frame.light_leak_transition_frames)
-            .sum::<usize>();
-        if total_count == 0 {
-            return 0.0;
-        }
-        self.frames
-            .values()
-            .map(|frame| frame.light_leak_transition_ms)
-            .sum::<f64>()
-            / total_count as f64
-    }
-}
-
 #[derive(Default)]
 pub struct RenderProfileAggregator {
     frames: BTreeMap<u32, FrameProfile>,

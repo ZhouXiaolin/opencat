@@ -62,21 +62,6 @@ pub const HYPERFRAMES_API_RUNTIME: &str = include_str!("hyperframes_api.js");
 // 作者侧 JSX/Remotion 源码先由打包器编译成 HTML/JS dist，不直接进 core。
 pub const DIST_MODULE_RUNTIME: &str = include_str!("dist_module_runtime.js");
 
-// Animation runtime: the ocTarget bridge support only — the property registry
-// (bootstrap) + property descriptors (properties/) + the bridge's three helper
-// functions (core.js). The tween engine and the ctx.* facade/plugins are
-// retired; author animation runs on the official gsap supplied by the project
-// as its own segment of the single-file bundle.
-pub const ANIMATION_BOOTSTRAP: &str = include_str!("animation/bootstrap.js");
-pub const ANIMATION_CORE: &str = include_str!("animation/core.js");
-
-// Core property files — built-in animatable properties, not plugins.
-// These register properties directly via `animation.registerProperty()`.
-pub const CORE_STYLE_PROPS: &str = include_str!("animation/properties/style_props.js");
-pub const CORE_COLOR: &str = include_str!("animation/properties/color.js");
-pub const CORE_FILTER: &str = include_str!("animation/properties/filter.js");
-pub const CORE_UTILS: &str = include_str!("animation/properties/utils.js");
-
 /// Pre-concatenated animation runtime, ready for `eval()`.
 pub const ANIMATION_RUNTIME: &str = concat!(
     include_str!("animation/bootstrap.js"),

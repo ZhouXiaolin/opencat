@@ -37,8 +37,7 @@ pub use realm::ScriptRealm;
 
 use crate::ir::asset_id::{AssetId, ResourceKind};
 use crate::style::{
-    AlignItems, BoxShadow, BoxShadowStyle, DropShadow, DropShadowStyle, FlexDirection, InsetShadow,
-    InsetShadowStyle, JustifyContent, ObjectFit, Position, TextAlign,
+    AlignItems, FlexDirection, JustifyContent, ObjectFit, Position, TextAlign,
 };
 
 /// External script file declared by logical path/url. Host supplies the text via
@@ -172,10 +171,6 @@ pub fn asset_id_for_script_locator(locator: &str) -> AssetId {
     }
 }
 
-pub fn driver_from_source(source: &str) -> anyhow::Result<ScriptDriver> {
-    ScriptDriver::from_source(source)
-}
-
 #[derive(Debug, Clone)]
 pub struct ScriptTextSource {
     pub text: String,
@@ -232,46 +227,6 @@ pub fn object_fit_from_name(name: &str) -> Option<ObjectFit> {
         "fill" => Some(ObjectFit::Fill),
         "none" => Some(ObjectFit::None),
         "scale-down" => Some(ObjectFit::ScaleDown),
-        _ => None,
-    }
-}
-
-pub fn box_shadow_from_name(name: &str) -> Option<BoxShadow> {
-    match name {
-        "2xs" => Some(BoxShadow::from_style(BoxShadowStyle::TwoXs)),
-        "xs" => Some(BoxShadow::from_style(BoxShadowStyle::Xs)),
-        "sm" => Some(BoxShadow::from_style(BoxShadowStyle::Sm)),
-        "base" | "default" => Some(BoxShadow::from_style(BoxShadowStyle::Base)),
-        "md" => Some(BoxShadow::from_style(BoxShadowStyle::Md)),
-        "lg" => Some(BoxShadow::from_style(BoxShadowStyle::Lg)),
-        "xl" => Some(BoxShadow::from_style(BoxShadowStyle::Xl)),
-        "2xl" => Some(BoxShadow::from_style(BoxShadowStyle::TwoXl)),
-        "3xl" => Some(BoxShadow::from_style(BoxShadowStyle::ThreeXl)),
-        _ => None,
-    }
-}
-
-pub fn inset_shadow_from_name(name: &str) -> Option<InsetShadow> {
-    match name {
-        "2xs" => Some(InsetShadow::from_style(InsetShadowStyle::TwoXs)),
-        "xs" => Some(InsetShadow::from_style(InsetShadowStyle::Xs)),
-        "base" | "default" => Some(InsetShadow::from_style(InsetShadowStyle::Base)),
-        "sm" => Some(InsetShadow::from_style(InsetShadowStyle::Sm)),
-        "md" => Some(InsetShadow::from_style(InsetShadowStyle::Md)),
-        _ => None,
-    }
-}
-
-pub fn drop_shadow_from_name(name: &str) -> Option<DropShadow> {
-    match name {
-        "xs" => Some(DropShadow::from_style(DropShadowStyle::Xs)),
-        "sm" => Some(DropShadow::from_style(DropShadowStyle::Sm)),
-        "base" | "default" => Some(DropShadow::from_style(DropShadowStyle::Base)),
-        "md" => Some(DropShadow::from_style(DropShadowStyle::Md)),
-        "lg" => Some(DropShadow::from_style(DropShadowStyle::Lg)),
-        "xl" => Some(DropShadow::from_style(DropShadowStyle::Xl)),
-        "2xl" => Some(DropShadow::from_style(DropShadowStyle::TwoXl)),
-        "3xl" => Some(DropShadow::from_style(DropShadowStyle::ThreeXl)),
         _ => None,
     }
 }

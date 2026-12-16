@@ -81,14 +81,6 @@ impl<C: JsContext> ScriptRealm<C> {
         Self::new(C::new()?)
     }
 
-    /// Evaluate an expression in this realm's context and return it as JSON.
-    ///
-    /// Test and diagnostic surface; the trait's default returns `Null` for
-    /// backends without a probe path.
-    pub fn eval_json_for_test(&self, code: &str) -> serde_json::Value {
-        self.ctx.eval_json(code).unwrap_or(serde_json::Value::Null)
-    }
-
     pub fn ctx(&self) -> &C {
         &self.ctx
     }

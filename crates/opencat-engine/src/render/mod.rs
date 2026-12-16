@@ -33,10 +33,6 @@ use opencat_core::cache::lru::BoundedLruCache;
 /// scales the entry count at 8 MB per 1920x1080 frame.
 pub type GeneratedImageCache = BoundedLruCache<GeneratedImageId, Image>;
 
-/// Entry-count bound matching the core table's 3-frame watermark, plus one
-/// slot for the encode thread's in-flight frame.
-pub const DEFAULT_GENERATED_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
-
 pub fn generated_image_cache_from_env() -> GeneratedImageCache {
     let budget = std::env::var("OC_GENERATED_IMAGE_CACHE_BYTES")
         .ok()
@@ -651,19 +647,6 @@ pub fn render_from_source(
     render_from_source_with_base(source, None, output_path, config)
 }
 
-/// 分块并行渲染的父进程：只提取合成、不渲染，取帧数、帧率与混好的音轨
-/// （切段与拼接用；各段自己再提取一次）。
-pub fn probe_composition_with_base(
-    input: &str,
-    base_dir: Option<&Path>,
-) -> Result<(u32, u32, Option<crate::media::AudioTrack>)> {
-    let pipeline = crate::pipeline::open_engine_pipeline(input, base_dir)?;
-    let info = pipeline.info().clone();
-    let frame_count = duration_secs_to_frames(info.duration, info.fps);
-    let audio_track = crate::media::audio::build_audio_track_from_pipeline(&pipeline)?;
-    Ok((frame_count, info.fps, audio_track))
-}
-
 pub fn render_from_source_with_base(
     input: &str,
     base_dir: Option<&Path>,
@@ -936,14 +919,6 @@ pub fn render_from_source_with_base(
     Ok(())
 }
 
-/// Render a single frame from an HTML/JS dist document via EnginePipeline, returning raw RGBA bytes.
-pub fn render_single_frame_from_source(
-    source: &str,
-    frame_index: u32,
-) -> Result<(Vec<u8>, u32, u32)> {
-    render_single_frame_from_source_with_base(source, None, frame_index)
-}
-
 /// Render a single frame with explicit base directory for resolving relative asset paths.
 pub fn render_single_frame_from_source_with_base(
     input: &str,
@@ -1001,14 +976,6 @@ pub fn render_single_frame_png_with_base(
     write_rgba_png(output_path, width, height, rgba)
 }
 
-pub fn render_single_frame_png(
-    input: &str,
-    output_path: impl AsRef<Path>,
-    frame_index: u32,
-) -> Result<()> {
-    render_single_frame_png_with_base(input, None, output_path, frame_index)
-}
-
 fn write_rgba_png(output_path: &Path, width: u32, height: u32, mut rgba: Vec<u8>) -> Result<()> {
     if let Some(parent) = output_path
         .parent()
@@ -1051,12 +1018,6 @@ impl EncodingConfig {
                 preset: "fast".to_string(),
                 threads: None,
             }),
-        }
-    }
-
-    pub fn mp4_with(config: Mp4Config) -> Self {
-        Self {
-            format: OutputFormat::Mp4(config),
         }
     }
 

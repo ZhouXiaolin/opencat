@@ -38,18 +38,6 @@ impl RationalFrameRate {
     pub fn as_f64(self) -> f64 {
         self.num as f64 / self.den as f64
     }
-
-    /// Approximate integer fps used by legacy `FrameCtx.fps` surfaces.
-    pub fn as_u32_fps(self) -> u32 {
-        let v = self.as_f64().round();
-        if v < 1.0 {
-            1
-        } else if v >= u32::MAX as f64 {
-            u32::MAX
-        } else {
-            v as u32
-        }
-    }
 }
 
 impl From<u32> for RationalFrameRate {
@@ -86,10 +74,6 @@ pub struct DurationMicros(pub u64);
 
 impl DurationMicros {
     pub const ZERO: Self = Self(0);
-
-    pub fn is_zero(self) -> bool {
-        self.0 == 0
-    }
 }
 
 /// Half-open timeline range: `[start, start + duration)` when `duration` is

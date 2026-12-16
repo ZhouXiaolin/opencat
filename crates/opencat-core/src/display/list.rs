@@ -11,83 +11,6 @@ use crate::{
 
 use crate::canvas::paint::BlendMode;
 
-/// Serializable glyph data produced by cosmic-text rasterization.
-/// Contains deduplicated glyph shapes (outline paths or color bitmaps)
-/// and per-line positioning info, enabling the web renderer to draw
-/// text without needing its own font engine.
-
-#[derive(Clone, Debug)]
-pub struct DisplayTextGlyphs {
-    /// Deduplicated glyph entries keyed by cache_key.
-    pub entries: Vec<DisplayGlyphEntry>,
-    /// Per-line layout with positioned glyph references.
-    pub lines: Vec<DisplayGlyphLine>,
-}
-
-#[derive(Clone, Debug)]
-pub struct DisplayGlyphEntry {
-    pub cache_key: u64,
-    pub data: DisplayGlyphData,
-}
-
-#[derive(Clone, Debug)]
-pub enum DisplayGlyphData {
-    /// Vector outline path commands for the glyph.
-    Outline { commands: Vec<DisplayGlyphCommand> },
-    /// Pre-rasterized RGBA color bitmap (e.g., emoji glyphs).
-    ColorImage {
-        rgba: Vec<u8>,
-        width: u32,
-        height: u32,
-        placement_left: i32,
-        placement_top: i32,
-    },
-}
-
-#[derive(Clone, Debug)]
-pub enum DisplayGlyphCommand {
-    MoveTo {
-        x: f32,
-        y: f32,
-    },
-    LineTo {
-        x: f32,
-        y: f32,
-    },
-    QuadTo {
-        cx: f32,
-        cy: f32,
-        x: f32,
-        y: f32,
-    },
-    CurveTo {
-        c1x: f32,
-        c1y: f32,
-        c2x: f32,
-        c2y: f32,
-        x: f32,
-        y: f32,
-    },
-    Close,
-}
-
-#[derive(Clone, Debug)]
-pub struct DisplayGlyphLine {
-    pub y: f32,
-    pub width: f32,
-    pub positions: Vec<DisplayGlyphPosition>,
-}
-
-#[derive(Clone, Debug)]
-pub struct DisplayGlyphPosition {
-    pub cache_key: u64,
-    pub outline_key: u64,
-    pub x: f32,
-    pub y: f32,
-    pub byte_start: usize,
-    pub byte_end: usize,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayRect {
     pub x: f32,
@@ -175,11 +98,6 @@ pub struct TextDisplayItem {
     pub text_unit_overrides: Option<TextUnitOverrideBatch>,
     pub visual_expand_x: f32,
     pub visual_expand_y: f32,
-    /// On-demand glyph rasterization data.
-    /// Produced by `rasterize_glyphs()` and consumed by the web renderer.
-    /// The desktop engine ignores this field and calls rasterize_glyphs
-    /// directly within its Skia rendering backend.
-    pub glyphs: Option<DisplayTextGlyphs>,
 }
 
 #[derive(Clone, Debug)]

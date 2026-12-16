@@ -747,10 +747,6 @@ impl VideoDecodeCache {
         Self::with_budget(4, 0)
     }
 
-    pub fn with_max_lanes_per_asset(max_lanes_per_asset: usize) -> Self {
-        Self::with_budget(max_lanes_per_asset, 0)
-    }
-
     pub fn with_budget(max_lanes_per_asset: usize, max_assets: usize) -> Self {
         Self {
             decoders: HashMap::new(),

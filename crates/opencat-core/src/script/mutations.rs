@@ -185,131 +185,7 @@ fn parse_transform_origin(value: &str) -> Option<crate::style::TransformOrigin> 
     crate::style::TransformOrigin::parse(&normalized)
 }
 
-/// Slot index of each independent transform component on the CSS `transform`
-/// list. GSAP treats `x`/`y`/`scaleX`/`scaleY`/`rotation`/`skewX`/`skewY` as
-/// separate writable properties, so each occupies exactly one slot.
-fn transform_slots(t: &Transform) -> &'static [usize] {
-    match t {
-        Transform::TranslateX { .. } => &[0],
-        Transform::TranslateY { .. } => &[1],
-        Transform::Translate { .. } => &[0, 1],
-        Transform::Scale { .. } => &[2, 3],
-        Transform::ScaleX { .. } => &[2],
-        Transform::ScaleY { .. } => &[3],
-        Transform::RotateDeg { .. } => &[4],
-        Transform::SkewXDeg { .. } => &[5],
-        Transform::SkewYDeg { .. } => &[6],
-        Transform::SkewDeg { .. } => &[5, 6],
-        Transform::Rotate3 { .. } => &[7, 8],
-        Transform::TranslateZ { .. } => &[9],
-        Transform::RotateXDeg { .. } => &[10],
-        Transform::RotateYDeg { .. } => &[11],
-        // 百分比位移与 px 位移在同一字符串里是**复合**（gsap 一个渲染串同时
-        // 含 `translate(-50%,-50%)` 与 `translate(0px,-30px)`），不是同名
-        // 属性覆盖——空槽位让它永不碰撞、不被后续 px 分量清掉。
-        Transform::TranslateXPercent { .. } | Transform::TranslateYPercent { .. } => &[],
-    }
-}
-
-/// Matrix rank of a transform component in GSAP's fixed build order
-/// (`translate · rotate · scale · skew`, mirroring the CSS `transform`
-/// function grammar). Writes are kept in this order so the rendered matrix is
-/// independent of the order the script happened to set the properties in.
-fn matrix_rank(t: &Transform) -> u8 {
-    match t {
-        Transform::TranslateX { .. }
-        | Transform::TranslateY { .. }
-        | Transform::Translate { .. } => 0,
-        Transform::TranslateZ { .. } => 0,
-        Transform::TranslateXPercent { .. } | Transform::TranslateYPercent { .. } => 0,
-        Transform::RotateDeg { .. } | Transform::Rotate3 { .. } => 1,
-        Transform::RotateXDeg { .. } | Transform::RotateYDeg { .. } => 1,
-        Transform::Scale { .. } | Transform::ScaleX { .. } | Transform::ScaleY { .. } => 2,
-        Transform::SkewXDeg { .. } | Transform::SkewYDeg { .. } | Transform::SkewDeg { .. } => 3,
-    }
-}
-
-/// Split a multi-component transform shorthand into its independent
-/// components. Only `translate`/`scale` have an exact split: translations add
-/// and uniform scale factors multiply, so `TranslateX+TranslateY` and
-/// `ScaleX+ScaleY` compose to the *same matrix* as the shorthands. `SkewDeg`
-/// stays atomic — `skewX(sx)·skewY(sy)` is not the same matrix as a combined
-/// skew — so a collision with it simply drops the whole shorthand.
-fn split_components(t: &Transform) -> Vec<Transform> {
-    match *t {
-        Transform::Translate { x, y } => vec![
-            Transform::TranslateX { value: x },
-            Transform::TranslateY { value: y },
-        ],
-        Transform::Scale { value } => {
-            vec![Transform::ScaleX { value }, Transform::ScaleY { value }]
-        }
-        Transform::SkewDeg { x, y } => vec![
-            Transform::SkewXDeg { value: x },
-            Transform::SkewYDeg { value: y },
-        ],
-        // Single-slot components split into themselves.
-        other => vec![other],
-    }
-}
-
 impl NodeStyleMutations {
-    /// Record one transform-component write with GSAP's per-component
-    /// last-write-wins semantics: a later write to `x` replaces the earlier
-    /// `x` rather than stacking on top of it. Transform components are
-    /// independent slots (`x`,`y`,`scaleX`,`scaleY`,`rotation`,`skewX`,
-    /// `skewY`); writes to different slots coexist, normalized to GSAP's fixed
-    /// matrix order (`translate · rotate · scale · skew`).
-    ///
-    /// Without the last-write-wins, `node.translateX(a); node.translateX(b)`
-    /// accumulated to `a+b` (measured on the OPEN card braces: two
-    /// `.set('obl',{x})` in one frame summed 67.5225 + 325.5715 and collapsed
-    /// the brace onto the text). Without the order normalization, a
-    /// `{scale, y}` write pair scaled the `y` translation (measured on the cta
-    /// opener: +37 px vs the reference frame).
-    pub fn push_transform(&mut self, t: Transform) {
-        let incoming_slots = transform_slots(&t);
-        let collides = self.transforms.iter().any(|e| {
-            transform_slots(e)
-                .iter()
-                .any(|s| incoming_slots.contains(s))
-        });
-        if !collides {
-            // Fast path — no overlap, so keep the write atomic (`Scale`, etc.).
-            // Splitting a lone `scale` into scaleX·scaleY changes the rendered
-            // float path, so only pay that cost when a real collision forces it.
-            self.transforms.push(t);
-        } else {
-            // Collision: decompose both sides into independent single-slot
-            // components so only the genuinely-overlapping slots are superseded —
-            // a later `x` replaces the earlier `x` but leaves `y` untouched.
-            let mut out = Vec::new();
-            for existing in self.transforms.drain(..) {
-                for component in split_components(&existing) {
-                    if !transform_slots(&component)
-                        .iter()
-                        .any(|s| incoming_slots.contains(s))
-                    {
-                        out.push(component);
-                    }
-                }
-            }
-            out.extend(split_components(&t));
-            self.transforms = out;
-        }
-        // GSAP always builds its matrix in the fixed CSS component order
-        // `translate · rotate · scale · skew`, no matter the order the
-        // properties were written in — so `gsap.set(el, {scale: 1.18, y: 206})`
-        // translates *outside* the scale and the `y` offset is never magnified.
-        // The renderer replays this list as canvas ops where later entries are
-        // applied to points first, so an insertion-order `[Scale, Y]` list
-        // would scale the translation (measured on the pr-to-video-launch cta
-        // opener: +0.18×206 ≈ 37 px drift vs the reference frame). Stable sort
-        // keeps the per-slot last-write-wins order inside each group.
-        self.transforms.sort_by_key(|e| matrix_rank(e));
-    }
-
-
     /// Set the transform origin from a CSS `transform-origin` string. Returns
     /// `false` when the string is unparseable (the caller
     /// leaves the previous origin in place, as GSAP does for a bad value).
@@ -864,10 +740,6 @@ impl StyleMutations {
         }
     }
 
-    pub fn get_canvas(&self, id: &str) -> Option<&CanvasMutations> {
-        self.canvas_mutations.get(id)
-    }
-
     /// 本帧该 canvas 节点录到的 SVG markup（g-svg 渲染器产物）。多层
     /// mutation 时后写的覆盖先写的（每帧最多一次捕获）。
     pub fn svg_markup_for(&self, id: &str) -> Option<&str> {
@@ -944,22 +816,6 @@ pub fn line_join_from_name(name: &str) -> Option<crate::ir::draw_op::LineJoin> {
         "miter" => Some(crate::ir::draw_op::LineJoin::Miter),
         "round" => Some(crate::ir::draw_op::LineJoin::Round),
         "bevel" => Some(crate::ir::draw_op::LineJoin::Bevel),
-        _ => None,
-    }
-}
-
-pub fn point_mode_from_name(name: &str) -> Option<crate::ir::draw_op::PointMode> {
-    match name {
-        "points" => Some(crate::ir::draw_op::PointMode::Points),
-        "lines" => Some(crate::ir::draw_op::PointMode::Lines),
-        "polygon" => Some(crate::ir::draw_op::PointMode::Polygon),
-        _ => None,
-    }
-}
-
-pub fn font_edging_from_name(name: &str) -> Option<String> {
-    match name {
-        "alias" | "antiAlias" | "subpixelAntiAlias" => Some(name.to_string()),
         _ => None,
     }
 }

@@ -916,21 +916,6 @@ fn desktop_buffer_target(target: u32) -> u32 {
 }
 
 impl GpuStreamExecutor {
-    pub fn debug_counts(&self) -> String {
-        format!(
-            "prog={} texc={} buf={} vao={} tex={} fbo={} rb={} smp={} shsrc={}",
-            self.program_cache.len(),
-            self.texture_cache.len(),
-            self.obj_buffers.len(),
-            self.obj_vaos.len(),
-            self.obj_textures.len(),
-            self.obj_fbos.len(),
-            self.obj_renderbuffers.len(),
-            self.obj_samplers.len(),
-            self.shader_src.len()
-        )
-    }
-
     pub fn take_gpu_report(
         &mut self,
         gl_ms: f64,

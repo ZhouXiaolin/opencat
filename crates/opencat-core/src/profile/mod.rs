@@ -4,8 +4,6 @@ pub mod output;
 
 use std::collections::BTreeMap;
 
-use crate::layout::LayoutPassStats;
-
 pub use aggregator::{
     CompletedProfileSpan, ProfileCountEvent, RenderProfileAggregator, RenderProfileSummary,
 };
@@ -75,14 +73,6 @@ pub struct BackendProfile {
     pub image_cache_evictions: usize,
     pub image_cache_record_repeats: usize,
     pub image_cache_capacity_utilization: usize,
-}
-
-#[derive(Default)]
-pub struct SceneBuildStats {
-    pub resolve_ms: f64,
-    pub layout_ms: f64,
-    pub display_ms: f64,
-    pub layout_pass: LayoutPassStats,
 }
 
 #[derive(Clone, Debug, Default)]

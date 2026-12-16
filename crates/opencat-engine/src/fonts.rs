@@ -6,11 +6,9 @@
 //! the engine only supplies this base database plus raw document face bytes.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 const NOTO_SANS_SC: &[u8] = include_bytes!("../../../assets/NotoSansSC-Regular.otf");
 const NOTO_COLOR_EMOJI: &[u8] = include_bytes!("../../../assets/NotoColorEmoji.ttf");
-const NOTO_SANS_SC_FAMILY: &str = "Noto Sans SC";
 
 /// html 通道默认品牌字体面：hyperframes 语料的页面声明 `Inter` /
 /// `JetBrains Mono` 族但不带 @font-face——HF 渲染器运行时注入这两族的
@@ -107,17 +105,3 @@ pub fn engine_font_fallback_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Default `fontdb` for native rendering: CJK sans + color emoji fallback,
-/// extended with [`engine_font_fallback_dirs`] as the glyph-fallback pool.
-///
-/// Internal helper — kept for callers that still pass a pre-built `fontdb`.
-/// New code should use [`engine_default_font_faces`] with
-/// `HostInputs::with_base_font_faces`.
-pub fn engine_default_font_db() -> Arc<fontdb::Database> {
-    let mut db =
-        opencat_core::text::font_db_from_bytes(&engine_default_font_faces(), NOTO_SANS_SC_FAMILY);
-    for dir in engine_font_fallback_dirs() {
-        db.load_fonts_dir(dir);
-    }
-    Arc::new(db)
-}

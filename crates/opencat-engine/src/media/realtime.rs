@@ -182,26 +182,6 @@ impl VideoRealtimeDecoder {
         }
     }
 
-    /// 离线并行渲染的预解池：一条解码线程 + 放宽的窗口。`workers` 是后端
-    /// 渲染线程数，决定 behind 保留量（轮转在途帧号差）。质量取 Realtime，
-    /// 与串行离线渲染的 MediaContext 默认一致（只影响 seek 策略，不影响像素）。
-    pub fn spawn_offline(fps: u32, workers: usize) -> Self {
-        let params = WindowParams {
-            behind_frames: workers * 3 + 4,
-            ahead_frames: AHEAD_FRAMES,
-            budget_bytes: 256 << 20,
-        };
-        Self {
-            shards: vec![Shard::spawn_with(
-                fps,
-                VideoPreviewQuality::Realtime,
-                0,
-                params,
-            )],
-            assignments: Mutex::new(HashMap::new()),
-        }
-    }
-
     /// `path` 落在哪个分片。首次见到该素材时按轮转分配。
     fn shard_for(&self, path: &Path) -> Option<&Shard> {
         let mut assignments = self.assignments.lock().ok()?;

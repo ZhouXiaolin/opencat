@@ -22,10 +22,6 @@ pub fn timestamp_micros_to_secs(micros: u64) -> f64 {
     micros as f64 / MICROS_PER_SEC
 }
 
-pub fn duration_micros_to_secs(micros: u64) -> f64 {
-    timestamp_micros_to_secs(micros)
-}
-
 /// Duration in seconds → frame count at integer fps (legacy FrameCtx path).
 ///
 /// Matches historical ceil-with-epsilon so short positive durations stay visible

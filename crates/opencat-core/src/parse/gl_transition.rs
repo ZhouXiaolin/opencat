@@ -54,21 +54,6 @@ pub fn normalize_gltransition_name(value: &str) -> String {
         .collect()
 }
 
-/// Lists all available transition names (normalised, lowercase, no punctuation).
-pub fn available_transition_names() -> Vec<&'static str> {
-    let Ok(map) = sources_by_name() else {
-        return Vec::new();
-    };
-    let mut names: Vec<&str> = map.keys().map(String::as_str).collect();
-    names.sort_unstable();
-    names
-}
-
-/// Returns the raw GLSL source for a transition (for debugging).
-pub fn gl_transition_glsl(name: &str) -> Result<String> {
-    Ok(lookup_source(name)?.glsl)
-}
-
 // ── Source lookup ────────────────────────────────────────────────────────────
 
 fn lookup_source(name: &str) -> Result<GlTransitionSource> {

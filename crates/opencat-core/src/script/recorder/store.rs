@@ -1561,38 +1561,6 @@ impl MutationStore {
         );
     }
 
-    /// Record a script-generated image whose pixels live on the GPU. Same
-    /// contract as
-    /// [`Self::record_frame_generated_image`], except the pixels are carried
-    /// as an opaque host handle instead of a CPU buffer.
-    pub fn record_frame_generated_image_gpu(
-        &mut self,
-        node_id: &str,
-        id: crate::ir::GeneratedImageId,
-        x: f32,
-        y: f32,
-        width: u32,
-        height: u32,
-        gpu: crate::ir::generated_image::GpuImageHandle,
-    ) {
-        self.generated.push(crate::ir::FrameGeneratedImage {
-            id,
-            width,
-            height,
-            rgba: std::sync::Arc::from(Vec::new()),
-            gpu: Some(gpu),
-        });
-        self.record_draw_op(
-            node_id,
-            crate::ir::draw_op::DrawOp::Image {
-                image: crate::ir::draw_types::ImageRef::Generated { id },
-                x,
-                y,
-                paint: None,
-            },
-        );
-    }
-
     /// Drain all pending generated images (called once per rendered frame by
     /// the pipeline, which inserts them into the `GeneratedImageTable`).
     pub fn take_pending_generated_images(&mut self) -> Vec<crate::ir::FrameGeneratedImage> {

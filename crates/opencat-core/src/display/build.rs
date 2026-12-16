@@ -846,7 +846,6 @@ fn append_list_marker(element: &ElementNode, node: &mut DisplayNode, ordinal: u3
                     text_unit_overrides: None,
                     visual_expand_x: 0.0,
                     visual_expand_y: 0.0,
-                    glyphs: None,
                 }),
             )
         }
@@ -1017,7 +1016,6 @@ fn display_item_for_node(
                 text_unit_overrides: text.text_unit_overrides.clone(),
                 visual_expand_x,
                 visual_expand_y,
-                glyphs: None,
             })
         }
         ElementKind::Bitmap(bitmap) => DisplayItem::Bitmap(BitmapDisplayItem {

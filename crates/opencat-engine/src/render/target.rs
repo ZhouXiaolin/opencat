@@ -667,11 +667,6 @@ impl StreamRunner {
         }
     }
 
-    pub fn queue_len(&self) -> usize {
-        self.tx_gpu.as_ref().map(|tx| tx.len()).unwrap_or(0)
-            + self.tx_lanes.iter().map(|tx| tx.len()).sum::<usize>()
-    }
-
     /// 取下一帧像素（执行线程死了则报槽位错误）。像素按帧序号重排：
     /// `expected % N` 选 lane，lane FIFO 头部 label 必须等于 expected，
     /// 任何乱序/丢帧在此硬报错。

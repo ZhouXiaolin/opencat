@@ -82,14 +82,6 @@ impl PreparedResourceCatalog {
         }
     }
 
-    /// Resolve an audio source to its canonical AssetId.
-    pub fn resolve_audio(&self, src: &AudioSource) -> anyhow::Result<AssetId> {
-        match crate::ir::asset_id::asset_id_for_audio(src) {
-            Some(id) => Ok(id),
-            None => anyhow::bail!("unset audio source"),
-        }
-    }
-
     /// Register image dimensions under a path-based id. Used by hosts during
     /// resource probing (before prepare).
     pub fn register_dimensions(&mut self, locator: &str, width: u32, height: u32) -> AssetId {

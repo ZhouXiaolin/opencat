@@ -28,11 +28,6 @@ impl AssetPathStore {
         self.entries.get(id).map(|p| p.as_path())
     }
 
-    pub fn require_path(&self, id: &AssetId) -> Result<&Path> {
-        self.path(id)
-            .ok_or_else(|| anyhow!("asset {} has no registered physical path", id.key))
-    }
-
     pub fn alias(&mut self, alias: AssetId, target: &AssetId) -> Result<()> {
         if self.entries.contains_key(&alias) {
             return Ok(());

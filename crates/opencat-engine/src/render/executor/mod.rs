@@ -240,7 +240,4 @@ impl EngineDrawExecutor {
     ) {
     }
 
-    pub fn evict_range(&mut self, fingerprint: u64) {
-        self.compiled_pictures.remove(&fingerprint);
-    }
 }

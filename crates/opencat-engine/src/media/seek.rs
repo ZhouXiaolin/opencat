@@ -14,25 +14,11 @@ pub enum DecoderLaneSelection {
     OpenNew,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DecodeSlicePlan {
-    pub timestamp_us: u64,
-    pub is_key: bool,
-}
-
 pub fn seek_threshold_secs(quality: VideoPreviewQuality) -> f64 {
     match quality {
         VideoPreviewQuality::Scrubbing => 0.12,
         VideoPreviewQuality::Realtime => 0.35,
         VideoPreviewQuality::Exact => 1.5,
-    }
-}
-
-pub fn seek_feed_margin_us(quality: VideoPreviewQuality) -> u64 {
-    match quality {
-        VideoPreviewQuality::Scrubbing => 120_000,
-        VideoPreviewQuality::Realtime => 350_000,
-        VideoPreviewQuality::Exact => 500_000,
     }
 }
 
@@ -42,14 +28,6 @@ pub fn nearest_keyframe_before(keyframes: &[u64], target_us: u64) -> u64 {
     }
     let index = keyframes.partition_point(|&us| us <= target_us.saturating_add(1));
     keyframes[index.saturating_sub(1)]
-}
-
-pub fn previous_keyframe_before(keyframes: &[u64], target_us: u64) -> Option<u64> {
-    if keyframes.is_empty() {
-        return None;
-    }
-    let index = keyframes.partition_point(|&us| us < target_us);
-    index.checked_sub(1).map(|idx| keyframes[idx])
 }
 
 pub fn select_decoder_lane(
@@ -108,22 +86,3 @@ pub fn select_decoder_lane(
     DecoderLaneSelection::Reuse(index)
 }
 
-pub fn build_decode_slice_plan(
-    keyframes: &[u64],
-    target_us: u64,
-    quality: VideoPreviewQuality,
-) -> Vec<DecodeSlicePlan> {
-    let keyframe = nearest_keyframe_before(keyframes, target_us);
-    let mut plan = vec![DecodeSlicePlan {
-        timestamp_us: keyframe,
-        is_key: true,
-    }];
-    let feed_until = target_us.saturating_add(seek_feed_margin_us(quality));
-    if feed_until > keyframe {
-        plan.push(DecodeSlicePlan {
-            timestamp_us: feed_until,
-            is_key: false,
-        });
-    }
-    plan
-}

@@ -53,18 +53,6 @@ pub struct ScriptTargetRegistry {
 }
 
 impl ScriptTargetRegistry {
-    pub fn contains_visual(&self, id: &str) -> bool {
-        self.visual_ids.contains(id)
-    }
-
-    pub fn contains_canvas(&self, id: &str) -> bool {
-        self.canvas_ids.contains(id)
-    }
-
-    pub fn contains_non_visual(&self, id: &str) -> bool {
-        self.non_visual_ids.contains(id)
-    }
-
     pub fn facts(&self, id: &str) -> Option<&ScriptNodeFacts> {
         self.facts.get(id)
     }

@@ -495,9 +495,6 @@ pub mod presets {
 
     pub const LINEAR: Easing = Easing::Linear;
     pub const EASE: Easing = Easing::Ease;
-    pub const EASE_IN: Easing = Easing::EaseIn;
-    pub const EASE_OUT: Easing = Easing::EaseOut;
-    pub const EASE_IN_OUT: Easing = Easing::EaseInOut;
 
     pub const SPRING_DEFAULT: Easing = Easing::Spring(SpringConfig {
         stiffness: 100.0,

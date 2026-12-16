@@ -164,15 +164,6 @@ impl TreeOverlay {
         self.nodes.contains_key(id)
     }
 
-    /// 本帧子级视图被改过的静态节点 id。
-    pub fn static_ids_with_overrides(&self) -> Vec<String> {
-        self.overrides
-            .keys()
-            .filter(|id| self.static_ids.contains(*id))
-            .cloned()
-            .collect()
-    }
-
     /// 节点 tag：动态节点查自身，静态节点查声明。
     pub fn tag_of(&self, id: &str) -> Option<&str> {
         if let Some(node) = self.nodes.get(id) {

@@ -33,15 +33,6 @@ pub fn parse_with_base_dir(input: &str, base_dir: Option<&Path>) -> Result<Parse
     opencat_core::parse::extract::from_extract(&extract, &driver, base_dir)
 }
 
-/// 从文件读取 HTML 源并解析；`base_dir` 取文件所在目录。
-pub fn parse_file(path: impl AsRef<Path>) -> Result<ParsedComposition> {
-    let path = path.as_ref();
-    let input = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read file: {}", path.display()))?;
-    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    parse_with_base_dir(&input, Some(base_dir))
-}
-
 /// script/link 的 src/href 解析：http(s) 走抓取+磁盘缓存，其余按 base_dir
 /// 相对路径直读。
 fn resolve_external(base_dir: &Path, url: &str) -> Result<String> {

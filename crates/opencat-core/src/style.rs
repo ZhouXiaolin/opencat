@@ -487,11 +487,7 @@ pub enum Visibility {
 pub struct FontWeight(pub u16);
 
 impl FontWeight {
-    pub const LIGHT: Self = Self(300);
     pub const NORMAL: Self = Self(400);
-    pub const MEDIUM: Self = Self(500);
-    pub const SEMIBOLD: Self = Self(600);
-    pub const BOLD: Self = Self(700);
 }
 
 /// CSS `font-style`. Only the two upright/slanted values the engine can satisfy
@@ -632,40 +628,6 @@ pub enum BackgroundClip {
     Text,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BoxShadowStyle {
-    TwoXs,
-    Xs,
-    Sm,
-    Base,
-    Md,
-    Lg,
-    Xl,
-    TwoXl,
-    ThreeXl,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DropShadowStyle {
-    Xs,
-    Sm,
-    Base,
-    Md,
-    Lg,
-    Xl,
-    TwoXl,
-    ThreeXl,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum InsetShadowStyle {
-    TwoXs,
-    Xs,
-    Base,
-    Sm,
-    Md,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoxShadow {
@@ -725,36 +687,6 @@ impl std::hash::Hash for DropShadow {
 }
 
 impl BoxShadow {
-    pub fn from_style(style: BoxShadowStyle) -> Self {
-        match style {
-            BoxShadowStyle::TwoXs => Self::new(0.0, 1.0, 0.5 / 6.0, 0.0, 0.05),
-            BoxShadowStyle::Xs => Self::new(0.0, 1.0, 2.0 / 6.0, 0.0, 0.05),
-            BoxShadowStyle::Sm => Self::new(0.0, 1.0, 3.0 / 6.0, 0.0, 0.10),
-            BoxShadowStyle::Base => Self::new(0.0, 1.0, 4.0 / 6.0, 0.0, 0.10),
-            BoxShadowStyle::Md => Self::new(0.0, 4.0, 1.0, 0.0, 0.10),
-            BoxShadowStyle::Lg => Self::new(0.0, 10.0, 15.0 / 6.0, 0.0, 0.10),
-            BoxShadowStyle::Xl => Self::new(0.0, 20.0, 25.0 / 6.0, 0.0, 0.10),
-            BoxShadowStyle::TwoXl => Self::new(0.0, 25.0, 50.0 / 6.0, 0.0, 0.18),
-            BoxShadowStyle::ThreeXl => Self::new(0.0, 35.0, 60.0 / 6.0, 0.0, 0.22),
-        }
-    }
-
-    pub const fn new(
-        offset_x: f32,
-        offset_y: f32,
-        blur_sigma: f32,
-        spread: f32,
-        alpha: f32,
-    ) -> Self {
-        Self {
-            offset_x,
-            offset_y,
-            blur_sigma,
-            spread,
-            color: shadow_color(alpha),
-        }
-    }
-
     pub const fn with_color(mut self, color: ColorToken) -> Self {
         self.color = color;
         self
@@ -771,32 +703,6 @@ impl BoxShadow {
 }
 
 impl InsetShadow {
-    pub fn from_style(style: InsetShadowStyle) -> Self {
-        match style {
-            InsetShadowStyle::TwoXs => Self::new(0.0, 1.0, 1.0 / 6.0, 0.0, 0.05),
-            InsetShadowStyle::Xs => Self::new(0.0, 1.0, 2.0 / 6.0, 0.0, 0.08),
-            InsetShadowStyle::Base => Self::new(0.0, 2.0, 4.0 / 6.0, 0.0, 0.10),
-            InsetShadowStyle::Sm => Self::new(0.0, 2.0, 5.0 / 6.0, 0.0, 0.12),
-            InsetShadowStyle::Md => Self::new(0.0, 3.0, 7.0 / 6.0, 1.0, 0.14),
-        }
-    }
-
-    pub const fn new(
-        offset_x: f32,
-        offset_y: f32,
-        blur_sigma: f32,
-        spread: f32,
-        alpha: f32,
-    ) -> Self {
-        Self {
-            offset_x,
-            offset_y,
-            blur_sigma,
-            spread,
-            color: shadow_color(alpha),
-        }
-    }
-
     pub const fn with_color(mut self, color: ColorToken) -> Self {
         self.color = color;
         self
@@ -804,28 +710,6 @@ impl InsetShadow {
 }
 
 impl DropShadow {
-    pub fn from_style(style: DropShadowStyle) -> Self {
-        match style {
-            DropShadowStyle::Xs => Self::new(0.0, 1.0, 1.0 / 6.0, 0.05),
-            DropShadowStyle::Sm => Self::new(0.0, 1.0, 2.0 / 6.0, 30.0 / 255.0),
-            DropShadowStyle::Base => Self::new(0.0, 1.0, 2.0 / 6.0, 30.0 / 255.0),
-            DropShadowStyle::Md => Self::new(0.0, 3.0, 4.0 / 6.0, 0.14),
-            DropShadowStyle::Lg => Self::new(0.0, 6.0, 8.0 / 6.0, 0.16),
-            DropShadowStyle::Xl => Self::new(0.0, 10.0, 14.0 / 6.0, 0.18),
-            DropShadowStyle::TwoXl => Self::new(0.0, 16.0, 24.0 / 6.0, 0.20),
-            DropShadowStyle::ThreeXl => Self::new(0.0, 24.0, 36.0 / 6.0, 0.22),
-        }
-    }
-
-    pub const fn new(offset_x: f32, offset_y: f32, blur_sigma: f32, alpha: f32) -> Self {
-        Self {
-            offset_x,
-            offset_y,
-            blur_sigma,
-            color: shadow_color(alpha),
-        }
-    }
-
     pub const fn with_color(mut self, color: ColorToken) -> Self {
         self.color = color;
         self
@@ -879,10 +763,6 @@ impl std::hash::Hash for TextStroke {
         self.width.to_bits().hash(state);
         self.color.hash(state);
     }
-}
-
-const fn shadow_color(alpha: f32) -> ColorToken {
-    ColorToken::Custom(0, 0, 0, (alpha * 255.0) as u8)
 }
 
 fn shadow_outsets(
@@ -1867,10 +1747,6 @@ impl CssFilter {
 
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
-    }
-
-    pub fn merge_from(&mut self, other: &Self) {
-        self.ops.extend(other.ops.iter().copied());
     }
 
     pub fn push(&mut self, kind: CssFilterKind, value: f32) {

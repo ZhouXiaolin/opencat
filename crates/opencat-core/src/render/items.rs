@@ -402,17 +402,7 @@ fn draw_border_fill_ring(
     let inner_right = (outer_rect.x1 as f32 - right_w.max(0.0)) as f64;
     let inner_bottom = (outer_rect.y1 as f32 - bottom_w.max(0.0)) as f64;
 
-    let mut paint = PaintSpec {
-        fill: FillSpec::Solid(*color),
-        style: PaintStyle::Fill,
-        stroke: None,
-        anti_alias: true,
-        blend_mode: BlendMode::SrcOver,
-        image_filter: None,
-        color_filter: None,
-        mask_filter: None,
-        path_effect: None,
-    };
+    let mut paint = PaintSpec::fill_aa(FillSpec::Solid(*color));
     apply_blur_effect(&mut paint, blur_sigma);
 
     let outer_rrect_r4 = rect_to_rect4(*outer_rect);

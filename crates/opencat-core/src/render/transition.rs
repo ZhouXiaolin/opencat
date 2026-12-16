@@ -50,17 +50,7 @@ fn render_transition_overlay(
         TransitionKind::ClockWipe => {
             let sweep = (1.0 - p) * 360.0;
             if sweep > 0.0 {
-                let overlay = PaintSpec {
-                    fill: FillSpec::Solid([0.0, 0.0, 0.0, 1.0]),
-                    style: PaintStyle::Fill,
-                    stroke: None,
-                    anti_alias: true,
-                    blend_mode: BlendMode::SrcOver,
-                    image_filter: None,
-                    color_filter: None,
-                    mask_filter: None,
-                    path_effect: None,
-                };
+                let overlay = PaintSpec::fill_aa(FillSpec::Solid([0.0, 0.0, 0.0, 1.0]));
                 let paint_id = builder.intern_paint(overlay);
                 builder.push(DrawOp::Save);
                 builder.push(DrawOp::BeginPath);
@@ -202,17 +192,7 @@ pub fn render_timeline(ctx: &mut RenderCtx, item: &TimelineDisplayItem) -> Resul
         let rect4 = rect_to_rect4(kurbo_rect(bounds));
 
         // Solid white backdrop for transition compositing
-        let paint = PaintSpec {
-            fill: FillSpec::Solid([1.0; 4]),
-            style: PaintStyle::Fill,
-            stroke: None,
-            anti_alias: true,
-            blend_mode: BlendMode::SrcOver,
-            image_filter: None,
-            color_filter: None,
-            mask_filter: None,
-            path_effect: None,
-        };
+        let paint = PaintSpec::fill_aa(FillSpec::Solid([1.0; 4]));
         let paint_id = ctx.builder.intern_paint(paint);
 
         let layer_alpha = match &transition.kind {

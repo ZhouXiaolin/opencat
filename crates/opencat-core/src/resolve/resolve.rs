@@ -79,6 +79,36 @@ impl ResolveReuse<'_> {
     }
 }
 
+fn child_context<'a>(
+    cx: &'a mut ResolveContext<'_>,
+    script_frame_ctx: &'a ScriptFrameCtx,
+    inherited_style: &'a InheritedStyle,
+) -> ResolveContext<'a> {
+    ResolveContext {
+        frame_ctx: cx.frame_ctx,
+        script_frame_ctx,
+        ids: &mut *cx.ids,
+        inherited_style,
+        assets: &mut *cx.assets,
+        script_runtime: &mut *cx.script_runtime,
+        mutation_stack: &mut *cx.mutation_stack,
+        html_build: cx.html_build.clone(),
+        reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
+    }
+}
+
+fn with_script_scope<T>(
+    pushed: bool,
+    cx: &mut ResolveContext<'_>,
+    f: impl FnOnce(&mut ResolveContext<'_>) -> T,
+) -> T {
+    let result = f(&mut *cx);
+    if pushed {
+        cx.mutation_stack.pop();
+    }
+    result
+}
+
 // OC_FRAME_TIMING=1 时的纯插桩：script 相位内部子段累计（微秒）。未开启时
 // 零写入，frame 路径经 take_script_timings 消费并清零。
 thread_local! {
@@ -531,11 +561,7 @@ fn hidden_clip_placeholder(cx: &mut ResolveContext<'_>) -> ElementNode {
     ElementNode {
         id: cx.ids.alloc(),
         kind: ElementKind::Div(ElementDiv),
-        style: compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        ),
+        style: computed_style(&style, cx),
         children: Arc::new(Vec::new()),
         draw_slot: ElementDrawSlot::default(),
         fingerprints: Default::default(),
@@ -575,14 +601,10 @@ fn resolve_frame_state_as_children(
 
 fn resolve_timeline(timeline: &TimelineNode, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
     let pushed = push_script_scope_for_visible_subtree(timeline, timeline.style_ref(), cx)?;
-    let result = (|| {
+    with_script_scope(pushed, cx, |cx| {
         let mut style = cln(timeline.style_ref());
         let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let computed = compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        );
+        let computed = computed_style(&style, cx);
         let inherited_style = InheritedStyle::for_child(&computed).with_vars(vars);
         // A timeline's segments are placed on its OWN clock. A top-level
         // timeline starts at composition zero; one nested inside a scene starts
@@ -602,18 +624,7 @@ fn resolve_timeline(timeline: &TimelineNode, cx: &mut ResolveContext<'_>) -> Res
             }),
             FrameState::Scene { .. } => None,
         };
-        let mut child_cx = ResolveContext {
-            frame_ctx: cx.frame_ctx,
-            script_frame_ctx: cx.script_frame_ctx,
-            ids: &mut *cx.ids,
-            inherited_style: &inherited_style,
-            assets: &mut *cx.assets,
-
-            script_runtime: &mut *cx.script_runtime,
-            mutation_stack: &mut *cx.mutation_stack,
-            html_build: cx.html_build.clone(),
-            reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
-        };
+        let mut child_cx = child_context(cx, cx.script_frame_ctx, &inherited_style);
         let children = resolve_frame_state_as_children(&frame_state, &mut child_cx)?;
 
         Ok(ElementNode {
@@ -624,11 +635,7 @@ fn resolve_timeline(timeline: &TimelineNode, cx: &mut ResolveContext<'_>) -> Res
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
-    })();
-    if pushed {
-        cx.mutation_stack.pop();
-    }
-    result
+    })
 }
 
 fn resolve_with_script_frame_ctx(
@@ -636,18 +643,7 @@ fn resolve_with_script_frame_ctx(
     script_frame_ctx: &ScriptFrameCtx,
     cx: &mut ResolveContext<'_>,
 ) -> Result<ElementNode> {
-    let mut child_cx = ResolveContext {
-        frame_ctx: cx.frame_ctx,
-        script_frame_ctx,
-        ids: &mut *cx.ids,
-        inherited_style: cx.inherited_style,
-        assets: &mut *cx.assets,
-
-        script_runtime: &mut *cx.script_runtime,
-        mutation_stack: &mut *cx.mutation_stack,
-        html_build: cx.html_build.clone(),
-        reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
-    };
+    let mut child_cx = child_context(cx, script_frame_ctx, cx.inherited_style);
     resolve_node_optional(node, &mut child_cx)
         .map(|opt| opt.unwrap_or_else(|| empty_root_div(&mut child_cx)))
 }
@@ -765,11 +761,7 @@ fn empty_root_div(cx: &mut ResolveContext<'_>) -> ElementNode {
     ElementNode {
         id: cx.ids.alloc(),
         kind: ElementKind::Div(ElementDiv),
-        style: compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        ),
+        style: computed_style(&style, cx),
         children: Arc::new(Vec::new()),
         draw_slot: ElementDrawSlot::default(),
         fingerprints: Default::default(),
@@ -792,18 +784,14 @@ fn timing_for_script_frame_ctx(
 
 fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
     let pushed = push_script_scope_for_visible_subtree(div, div.style_ref(), cx)?;
-    let result = (|| {
+    with_script_scope(pushed, cx, |cx| {
         let mut style = cln(div.style_ref());
         ensure!(
             !style.id.is_empty(),
             "node id is required for div nodes before rendering"
         );
         let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let mut computed = compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        );
+        let mut computed = computed_style(&style, cx);
         let inherited_style = timed(&IHS_US, || {
             InheritedStyle::for_child(&computed).with_vars(vars)
         });
@@ -825,18 +813,7 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
         } else {
             timed(&CHD_US, || {
                 for child in div.children_ref().iter() {
-                    let mut child_cx = ResolveContext {
-                        frame_ctx: cx.frame_ctx,
-                        script_frame_ctx: cx.script_frame_ctx,
-                        ids: &mut *cx.ids,
-                        inherited_style: &inherited_style,
-                        assets: &mut *cx.assets,
-
-                        script_runtime: &mut *cx.script_runtime,
-                        mutation_stack: &mut *cx.mutation_stack,
-                        html_build: cx.html_build.clone(),
-                        reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
-                    };
+                    let mut child_cx = child_context(cx, cx.script_frame_ctx, &inherited_style);
                     if let Some(child) = resolve_node_optional(child, &mut child_cx)? {
                         children.push(child);
                     }
@@ -922,11 +899,7 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         }))
-    })();
-    if pushed {
-        cx.mutation_stack.pop();
-    }
-    result
+    })
 }
 
 fn size_inline_flow_child(child: &mut ElementNode) {
@@ -1058,18 +1031,7 @@ fn resolve_override_children(
     let mut children = Vec::with_capacity(built.len());
     for node in built.iter() {
         let Some(node) = node else { continue };
-        let mut child_cx = ResolveContext {
-            frame_ctx: cx.frame_ctx,
-            script_frame_ctx: cx.script_frame_ctx,
-            ids: &mut *cx.ids,
-            inherited_style,
-            assets: &mut *cx.assets,
-
-            script_runtime: &mut *cx.script_runtime,
-            mutation_stack: &mut *cx.mutation_stack,
-            html_build: cx.html_build.clone(),
-            reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
-        };
+        let mut child_cx = child_context(cx, cx.script_frame_ctx, inherited_style);
         if let Some(child) = resolve_node_optional(node, &mut child_cx)? {
             children.push(child);
         }
@@ -1159,18 +1121,14 @@ fn build_override_nodes(
 
 fn resolve_text(text: &Text, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
     let pushed = push_script_scope_for_visible_subtree(text, text.style_ref(), cx)?;
-    let result = (|| {
+    with_script_scope(pushed, cx, |cx| {
         let mut style = cln(text.style_ref());
         ensure!(
             !style.id.is_empty(),
             "node id is required for text nodes before rendering"
         );
         apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let computed = compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        );
+        let computed = computed_style(&style, cx);
 
         // 脚本写入的文本按浏览器 textContent 语义原样保留：打字机语料
         // （figma act9 的 t1 尾空格）证明它是行内兄弟的词间距，裁掉会粘连。
@@ -1224,11 +1182,7 @@ fn resolve_text(text: &Text, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
             draw_slot,
             fingerprints: Default::default(),
         })
-    })();
-    if pushed {
-        cx.mutation_stack.pop();
-    }
-    result
+    })
 }
 
 /// flex/grid 容器上自有文本的匿名 item 样式：剥掉容器/定位/尺寸/边距/
@@ -1306,18 +1260,14 @@ fn anonymous_text_item(computed: &ComputedStyle) -> ComputedStyle {
 
 fn resolve_canvas(canvas: &Canvas, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
     let pushed = push_script_scope_for_visible_subtree(canvas, canvas.style_ref(), cx)?;
-    let result = (|| {
+    with_script_scope(pushed, cx, |cx| {
         let mut style = cln(canvas.style_ref());
         ensure!(
             !style.id.is_empty(),
             "node id is required for canvas nodes before rendering"
         );
         let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let computed = compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        );
+        let computed = computed_style(&style, cx);
 
         for asset in canvas.assets_ref() {
             let target = timed(&AST_US, || cx.assets.resolve_image(&asset.source))?;
@@ -1385,11 +1335,7 @@ fn resolve_canvas(canvas: &Canvas, cx: &mut ResolveContext<'_>) -> Result<Elemen
             draw_slot: ElementDrawSlot::default(),
             fingerprints: Default::default(),
         })
-    })();
-    if pushed {
-        cx.mutation_stack.pop();
-    }
-    result
+    })
 }
 
 fn resolve_hidden_children(
@@ -1403,18 +1349,7 @@ fn resolve_hidden_children(
     }
     let mut children = Vec::with_capacity(hidden.len());
     for child in hidden {
-        let mut child_cx = ResolveContext {
-            frame_ctx: cx.frame_ctx,
-            script_frame_ctx: cx.script_frame_ctx,
-            ids: &mut *cx.ids,
-            inherited_style,
-            assets: &mut *cx.assets,
-
-            script_runtime: &mut *cx.script_runtime,
-            mutation_stack: &mut *cx.mutation_stack,
-            html_build: cx.html_build.clone(),
-            reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
-        };
+        let mut child_cx = child_context(cx, cx.script_frame_ctx, inherited_style);
         if let Some(child_node) = resolve_node_optional(child, &mut child_cx)? {
             children.push(child_node);
         }
@@ -1424,18 +1359,14 @@ fn resolve_hidden_children(
 
 fn resolve_video(video: &Video, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
     let pushed = push_script_scope_for_visible_subtree(video, video.style_ref(), cx)?;
-    let result = (|| {
+    with_script_scope(pushed, cx, |cx| {
         let mut style = cln(video.style_ref());
         ensure!(
             !style.id.is_empty(),
             "node id is required for video nodes before rendering"
         );
         let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let computed = compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        );
+        let computed = computed_style(&style, cx);
         let inherited_style = InheritedStyle::for_child(&computed).with_vars(vars);
 
         let locator = match video.source() {
@@ -1471,18 +1402,7 @@ fn resolve_video(video: &Video, cx: &mut ResolveContext<'_>) -> Result<ElementNo
 
         let mut children = Vec::new();
         for child in video.children_ref() {
-            let mut child_cx = ResolveContext {
-                frame_ctx: cx.frame_ctx,
-                script_frame_ctx: cx.script_frame_ctx,
-                ids: &mut *cx.ids,
-                inherited_style: &inherited_style,
-                assets: &mut *cx.assets,
-
-                script_runtime: &mut *cx.script_runtime,
-                mutation_stack: &mut *cx.mutation_stack,
-                html_build: cx.html_build.clone(),
-                reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
-                };
+            let mut child_cx = child_context(cx, cx.script_frame_ctx, &inherited_style);
             if let Some(child) = resolve_node_optional(child, &mut child_cx)? {
                 children.push(child);
             }
@@ -1505,27 +1425,19 @@ fn resolve_video(video: &Video, cx: &mut ResolveContext<'_>) -> Result<ElementNo
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
-    })();
-    if pushed {
-        cx.mutation_stack.pop();
-    }
-    result
+    })
 }
 
 fn resolve_image(image: &Image, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
     let pushed = push_script_scope_for_visible_subtree(image, image.style_ref(), cx)?;
-    let result = (|| {
+    with_script_scope(pushed, cx, |cx| {
         let mut style = cln(image.style_ref());
         ensure!(
             !style.id.is_empty(),
             "node id is required for image nodes before rendering"
         );
         apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let computed = compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        );
+        let computed = computed_style(&style, cx);
 
         let asset_id = timed(&AST_US, || cx.assets.resolve_image(image.source()))?;
         let (width, height) = timed(&AST_US, || cx.assets.dimensions(&asset_id));
@@ -1544,27 +1456,19 @@ fn resolve_image(image: &Image, cx: &mut ResolveContext<'_>) -> Result<ElementNo
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
-    })();
-    if pushed {
-        cx.mutation_stack.pop();
-    }
-    result
+    })
 }
 
 fn resolve_lottie(lottie: &Lottie, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
     let pushed = push_script_scope_for_visible_subtree(lottie, lottie.style_ref(), cx)?;
-    let result = (|| {
+    with_script_scope(pushed, cx, |cx| {
         let mut style = cln(lottie.style_ref());
         ensure!(
             !style.id.is_empty(),
             "node id is required for lottie nodes before rendering"
         );
         apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let computed = compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        );
+        let computed = computed_style(&style, cx);
 
         // Bundle identity is source-based: same locator → same bundle.
         let bundle_id = timed(&AST_US, || cx.assets.resolve_lottie(lottie.source()))?;
@@ -1597,16 +1501,12 @@ fn resolve_lottie(lottie: &Lottie, cx: &mut ResolveContext<'_>) -> Result<Elemen
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
-    })();
-    if pushed {
-        cx.mutation_stack.pop();
-    }
-    result
+    })
 }
 
 fn resolve_path(path: &Path, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
     let pushed = push_script_scope_for_visible_subtree(path, path.style_ref(), cx)?;
-    let result = (|| {
+    with_script_scope(pushed, cx, |cx| {
         let mut style = cln(path.style_ref());
         ensure!(
             !style.id.is_empty(),
@@ -1614,11 +1514,7 @@ fn resolve_path(path: &Path, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
         );
         ensure!(!path.data().is_empty(), "path data must not be empty");
         apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let computed = compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        );
+        let computed = computed_style(&style, cx);
 
         let (path_data, view_box) = timed(&AST_US, || {
             Ok::<_, anyhow::Error>(if let Some(svg_path) = &computed.visual.svg_path {
@@ -1653,11 +1549,7 @@ fn resolve_path(path: &Path, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
-    })();
-    if pushed {
-        cx.mutation_stack.pop();
-    }
-    result
+    })
 }
 
 /// 内联 svg 派生结果的备忘录：resolve 每帧对同一 markup 重复做
@@ -1766,18 +1658,14 @@ fn svg_inline_derived(
 
 fn resolve_svg(svg: &Svg, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
     let pushed = push_script_scope_for_visible_subtree(svg, svg.style_ref(), cx)?;
-    let result = (|| {
+    with_script_scope(pushed, cx, |cx| {
         let mut style = cln(svg.style_ref());
         ensure!(
             !style.id.is_empty(),
             "node id is required for svg nodes before rendering"
         );
         apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let computed = compute_style(
-            &style,
-            cx.inherited_style,
-            script_display_unlocked(&style, cx),
-        );
+        let computed = computed_style(&style, cx);
         // 脚本改过内部元素属性的 html inline svg：本帧重序列化的 markup
         // 覆盖提取期快照（html_std_api.js svgWriteAttr → `svg_set_markup`）。
         let markup_override = timed(&MUT_US, || {
@@ -1841,11 +1729,7 @@ fn resolve_svg(svg: &Svg, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
             draw_slot: draw_slot_for(&style.id, cx.mutation_stack),
             fingerprints: Default::default(),
         })
-    })();
-    if pushed {
-        cx.mutation_stack.pop();
-    }
-    result
+    })
 }
 
 /// 页面 CSS 落在内联 `<svg>` 元素上的绘制属性（fill/stroke 系）与 `color`
@@ -2389,6 +2273,14 @@ fn compute_style(
     display_unlock: bool,
 ) -> ComputedStyle {
     timed(&STY_US, || compute_style_inner(style, inherited_style, display_unlock))
+}
+
+fn computed_style(style: &NodeStyle, cx: &ResolveContext<'_>) -> ComputedStyle {
+    compute_style(
+        style,
+        cx.inherited_style,
+        script_display_unlocked(style, cx),
+    )
 }
 
 fn compute_style_inner(

@@ -15,6 +15,22 @@ pub struct PaintSpec {
     pub path_effect: Option<PathEffectSpec>,
 }
 
+impl PaintSpec {
+    pub fn fill_aa(fill: FillSpec) -> Self {
+        PaintSpec {
+            fill,
+            style: PaintStyle::Fill,
+            stroke: None,
+            anti_alias: true,
+            blend_mode: BlendMode::SrcOver,
+            image_filter: None,
+            color_filter: None,
+            mask_filter: None,
+            path_effect: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum FillSpec {
     Solid([f32; 4]),

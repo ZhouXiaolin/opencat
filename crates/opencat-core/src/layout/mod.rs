@@ -756,14 +756,7 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
             },
             min_size: taffy::geometry::Size {
                 width: TaffyLPA::auto(),
-                height: layout.min_height.map_or_else(TaffyLPA::auto, |v| match v {
-                    crate::style::LengthPercentageAuto::Auto => TaffyLPA::auto(),
-                    crate::style::LengthPercentageAuto::Length(px) => TaffyLPA::length(px),
-                    crate::style::LengthPercentageAuto::Percent(pct) => {
-                        let resolved = if pct < 0.0 { 1.0 } else { pct };
-                        TaffyLPA::percent(resolved)
-                    }
-                }),
+                height: resolve_min_dimension(layout.min_height),
             },
             size: match layout.position {
                 Position::Absolute => taffy::geometry::Size {
@@ -1635,22 +1628,8 @@ fn base_style(element: &ElementNode) -> Style {
             .map(resolve_dimension_value)
             .unwrap_or(Dimension::auto()),
         min_size: taffy::geometry::Size {
-            width: layout.min_width.map_or_else(TaffyLPA::auto, |v| match v {
-                crate::style::LengthPercentageAuto::Auto => TaffyLPA::auto(),
-                crate::style::LengthPercentageAuto::Length(px) => TaffyLPA::length(px),
-                crate::style::LengthPercentageAuto::Percent(pct) => {
-                    let resolved = if pct < 0.0 { 1.0 } else { pct };
-                    TaffyLPA::percent(resolved)
-                }
-            }),
-            height: layout.min_height.map_or_else(TaffyLPA::auto, |v| match v {
-                crate::style::LengthPercentageAuto::Auto => TaffyLPA::auto(),
-                crate::style::LengthPercentageAuto::Length(px) => TaffyLPA::length(px),
-                crate::style::LengthPercentageAuto::Percent(pct) => {
-                    let resolved = if pct < 0.0 { 1.0 } else { pct };
-                    TaffyLPA::percent(resolved)
-                }
-            }),
+            width: resolve_min_dimension(layout.min_width),
+            height: resolve_min_dimension(layout.min_height),
         },
         flex_grow: layout.flex_grow,
         align_self: layout.align_self.map(map_align),
@@ -1664,6 +1643,17 @@ fn base_style(element: &ElementNode) -> Style {
         style.flex_shrink = flex_shrink;
     }
     style
+}
+
+fn resolve_min_dimension(value: Option<LengthPercentageAuto>) -> TaffyLPA {
+    match value.unwrap_or(LengthPercentageAuto::Auto) {
+        LengthPercentageAuto::Auto => TaffyLPA::auto(),
+        LengthPercentageAuto::Length(px) => TaffyLPA::length(px),
+        LengthPercentageAuto::Percent(pct) => {
+            let resolved = if pct < 0.0 { 1.0 } else { pct };
+            TaffyLPA::percent(resolved)
+        }
+    }
 }
 
 fn resolve_length_percentage_auto(

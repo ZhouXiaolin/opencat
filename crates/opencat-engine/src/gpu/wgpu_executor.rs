@@ -2806,20 +2806,8 @@ fn normalize_abstract_literal_calls(code: &str) -> String {
     let comment = wgsl_comment_mask(bytes);
     let mut cuts: Vec<(usize, usize, &'static str)> = Vec::new();
     let mut i = 0usize;
-    while i < bytes.len() {
-        if comment[i] || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
-            i += 1;
-            continue;
-        }
-        if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
-            i += 1;
-            continue;
-        }
-        let s = i;
-        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-            i += 1;
-        }
-        if matches!(&code[s..i], "if" | "for" | "while" | "switch" | "return" | "loop") {
+    while let Some((_, name)) = next_wgsl_ident(code, bytes, &comment, &mut i) {
+        if matches!(name, "if" | "for" | "while" | "switch" | "return" | "loop") {
             continue;
         }
         let mut j = i;
@@ -2972,6 +2960,30 @@ fn trim_span(bytes: &[u8], a: usize, b: usize) -> (usize, usize) {
         e -= 1;
     }
     (s, e)
+}
+
+fn next_wgsl_ident<'a>(
+    code: &'a str,
+    bytes: &[u8],
+    comment: &[bool],
+    i: &mut usize,
+) -> Option<(usize, &'a str)> {
+    while *i < bytes.len() {
+        if comment[*i] || !(bytes[*i].is_ascii_alphabetic() || bytes[*i] == b'_') {
+            *i += 1;
+            continue;
+        }
+        if *i > 0 && (bytes[*i - 1].is_ascii_alphanumeric() || bytes[*i - 1] == b'_') {
+            *i += 1;
+            continue;
+        }
+        let s = *i;
+        while *i < bytes.len() && (bytes[*i].is_ascii_alphanumeric() || bytes[*i] == b'_') {
+            *i += 1;
+        }
+        return Some((s, &code[s..*i]));
+    }
+    None
 }
 
 fn wgsl_comment_mask(bytes: &[u8]) -> Vec<bool> {
@@ -3196,20 +3208,8 @@ fn collect_wgsl_fn_defs(
 ) -> Option<Vec<WgslFnDef>> {
     let mut out = Vec::new();
     let mut i = 0usize;
-    while i < bytes.len() {
-        if comment[i] || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
-            i += 1;
-            continue;
-        }
-        if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
-            i += 1;
-            continue;
-        }
-        let s = i;
-        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-            i += 1;
-        }
-        if &code[s..i] != "fn" {
+    while let Some((s, name)) = next_wgsl_ident(code, bytes, comment, &mut i) {
+        if name != "fn" {
             continue;
         }
         let mut j = i;
@@ -3364,20 +3364,7 @@ impl<'a> StoragePtrSpec<'a> {
         let comment = wgsl_comment_mask(bytes);
         let mut cuts: Vec<(usize, usize, String)> = Vec::new();
         let mut i = 0usize;
-        while i < bytes.len() {
-            if comment[i] || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
-                i += 1;
-                continue;
-            }
-            if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
-                i += 1;
-                continue;
-            }
-            let s = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let name = &text[s..i];
+        while let Some((s, name)) = next_wgsl_ident(text, bytes, &comment, &mut i) {
             if !self.ptr_names.contains(&name) {
                 continue;
             }
@@ -3545,20 +3532,7 @@ impl<'a> StoragePtrSpec<'a> {
         let comment = wgsl_comment_mask(bytes);
         let mut call_cuts: Vec<(usize, usize, String)> = Vec::new();
         let mut i = 0usize;
-        while i < bytes.len() {
-            if comment[i] || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
-                i += 1;
-                continue;
-            }
-            if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
-                i += 1;
-                continue;
-            }
-            let s = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let name = &code[s..i];
+        while let Some((s, name)) = next_wgsl_ident(code, bytes, &comment, &mut i) {
             let is_ptr = self.ptr_names.contains(&name);
             let mut j = i;
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {

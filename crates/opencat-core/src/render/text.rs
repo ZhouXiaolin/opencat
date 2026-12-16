@@ -162,20 +162,6 @@ fn build_glyph_path_placed(
     }
 }
 
-fn glyph_paint(fill: FillSpec) -> PaintSpec {
-    PaintSpec {
-        fill,
-        style: PaintStyle::Fill,
-        stroke: None,
-        anti_alias: true,
-        blend_mode: BlendMode::SrcOver,
-        image_filter: None,
-        color_filter: None,
-        mask_filter: None,
-        path_effect: None,
-    }
-}
-
 /// Center-stroke glyph paint for CSS `-webkit-text-stroke`. Webkit paints the
 /// stroke UNDER the fill (the caller emits stroke paints before fill paints),
 /// so the fill keeps full coverage and the visible outline is `width/2` wide.
@@ -262,7 +248,7 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
         let builder = &mut ctx.builder;
         text_fill_specs(item, &raster.lines)
             .into_iter()
-            .map(|fill| builder.intern_paint(glyph_paint(fill)))
+            .map(|fill| builder.intern_paint(PaintSpec::fill_aa(fill)))
             .collect::<Vec<_>>()
     };
 
@@ -556,17 +542,7 @@ fn render_text_with_unit_overrides(
             .as_ref()
             .map(super::color_token_to_rgba)
             .unwrap_or(base_rgba);
-        let unit_paint = PaintSpec {
-            fill: FillSpec::Solid(unit_rgba),
-            style: PaintStyle::Fill,
-            stroke: None,
-            anti_alias: true,
-            blend_mode: BlendMode::SrcOver,
-            image_filter: None,
-            color_filter: None,
-            mask_filter: None,
-            path_effect: None,
-        };
+        let unit_paint = PaintSpec::fill_aa(FillSpec::Solid(unit_rgba));
 
         let mut min_x: f32 = f32::INFINITY;
         let mut min_y: f32 = f32::INFINITY;
@@ -691,17 +667,7 @@ fn render_text_with_unit_overrides(
         });
 
         if opacity < 1.0 {
-            let alpha_paint = PaintSpec {
-                fill: FillSpec::Solid([1.0, 1.0, 1.0, opacity]),
-                style: PaintStyle::Fill,
-                stroke: None,
-                anti_alias: true,
-                blend_mode: BlendMode::SrcOver,
-                image_filter: None,
-                color_filter: None,
-                mask_filter: None,
-                path_effect: None,
-            };
+            let alpha_paint = PaintSpec::fill_aa(FillSpec::Solid([1.0, 1.0, 1.0, opacity]));
             let alpha_id = builder.intern_paint(alpha_paint);
             let bw = (max_x - min_x).ceil().max(1.0);
             let bh = (max_y - min_y).ceil().max(1.0);

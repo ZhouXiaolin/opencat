@@ -390,6 +390,12 @@ impl GpuStreamExecutor {
             .map(|(_, _, h)| *h)
     }
 
+    fn client_bound_texture(&self, target: u16, label: &str) -> Result<glow::NativeTexture> {
+        self.bound_texture(target as u32)
+            .and_then(|th| self.obj_textures.get(&th).copied())
+            .ok_or_else(|| anyhow!("{label} 无客户端绑定纹理"))
+    }
+
     /// 客户端视角的当前 buffer 绑定（ARRAY 全局；ELEMENT 归 VAO 账本）。
     fn bound_buffer(&self, target: u32) -> Option<u32> {
         if target == glow::ARRAY_BUFFER {
@@ -1561,15 +1567,8 @@ impl<'a> Replay<'a> {
                                 "       texImage2D {w}x{h} has_data={has_data} range={range}"
                             );
                         }
-                        let mut data = if has_data != 0 {
-                            Some(self.range_bytes(range)?.to_vec())
-                        } else {
-                            None
-                        };
-                        let tex = ex
-                            .bound_texture(target as u32)
-                            .and_then(|th| ex.obj_textures.get(&th).copied())
-                            .ok_or_else(|| anyhow!("TEX_IMAGE_2D 无客户端绑定纹理"))?;
+                        let mut data = self.texture_bytes(has_data, range)?;
+                        let tex = ex.client_bound_texture(target, "TEX_IMAGE_2D")?;
                         if ex.unpack_flip_y {
                             if let Some(bytes) = data.as_mut() {
                                 flip_rows_vertical(bytes, h);
@@ -1803,15 +1802,8 @@ impl<'a> Replay<'a> {
                         let ty = rd_u16(self.ops, &mut p);
                         let has_data = rd_u8(self.ops, &mut p);
                         let range = rd_u32(self.ops, &mut p);
-                        let data = if has_data != 0 {
-                            Some(self.range_bytes(range)?.to_vec())
-                        } else {
-                            None
-                        };
-                        let tex = ex
-                            .bound_texture(target as u32)
-                            .and_then(|th| ex.obj_textures.get(&th).copied())
-                            .ok_or_else(|| anyhow!("TEX_IMAGE_3D 无客户端绑定纹理"))?;
+                        let data = self.texture_bytes(has_data, range)?;
+                        let tex = ex.client_bound_texture(target, "TEX_IMAGE_3D")?;
                         gl.bind_texture(target as u32, Some(tex));
                         gl.tex_image_3d(
                             target as u32,
@@ -1837,15 +1829,8 @@ impl<'a> Replay<'a> {
                         let ty = rd_u16(self.ops, &mut p);
                         let has_data = rd_u8(self.ops, &mut p);
                         let range = rd_u32(self.ops, &mut p);
-                        let mut data = if has_data != 0 {
-                            Some(self.range_bytes(range)?.to_vec())
-                        } else {
-                            None
-                        };
-                        let tex = ex
-                            .bound_texture(target as u32)
-                            .and_then(|th| ex.obj_textures.get(&th).copied())
-                            .ok_or_else(|| anyhow!("TEX_SUB_IMAGE_2D 无客户端绑定纹理"))?;
+                        let mut data = self.texture_bytes(has_data, range)?;
+                        let tex = ex.client_bound_texture(target, "TEX_SUB_IMAGE_2D")?;
                         // 子区写入改了槽内容：下一次整图上传不能再按旧键跳过。
                         if let Some(th) = ex.bound_texture(target as u32) {
                             ex.texture_cache.remove(&(th, target as u32, level));
@@ -2000,15 +1985,8 @@ impl<'a> Replay<'a> {
                         let ty = rd_u16(self.ops, &mut p);
                         let has_data = rd_u8(self.ops, &mut p);
                         let range = rd_u32(self.ops, &mut p);
-                        let data = if has_data != 0 {
-                            Some(self.range_bytes(range)?.to_vec())
-                        } else {
-                            None
-                        };
-                        let tex = ex
-                            .bound_texture(target as u32)
-                            .and_then(|th| ex.obj_textures.get(&th).copied())
-                            .ok_or_else(|| anyhow!("TEX_SUB_IMAGE_3D 无客户端绑定纹理"))?;
+                        let data = self.texture_bytes(has_data, range)?;
+                        let tex = ex.client_bound_texture(target, "TEX_SUB_IMAGE_3D")?;
                         gl.bind_texture(target as u32, Some(tex));
                         gl.tex_sub_image_3d(
                             target as u32,
@@ -2419,6 +2397,14 @@ impl<'a> Replay<'a> {
             .get(range as usize)
             .ok_or_else(|| anyhow!("gpu stream: 坏 range {range}"))?;
         Ok(&self.bytes[r.start as usize..(r.start + r.len) as usize])
+    }
+
+    fn texture_bytes(&self, has_data: u8, range: u32) -> Result<Option<Vec<u8>>> {
+        if has_data != 0 {
+            Ok(Some(self.range_bytes(range)?.to_vec()))
+        } else {
+            Ok(None)
+        }
     }
 
     /// 调试：range 内的 UTF-8 文本（uniform/attrib 名）。

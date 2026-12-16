@@ -74,7 +74,7 @@ impl PreviewPresenter {
         width: i32,
         height: i32,
     ) -> Result<Self> {
-        let inner = unsafe { platform::Presenter::new(window, width, height) }?;
+        let inner = platform::Presenter::new(window, width, height)?;
         Ok(Self {
             inner,
             textures: crate::gpu::TextureRegistry::new(),
@@ -98,7 +98,7 @@ impl PreviewPresenter {
 
         let render = pipeline.render_frame(frame_index)?;
         let mut draw = render.draw;
-        let mut media_plan = render.media;
+        let media_plan = render.media;
 
         // 本帧引用的 GPU 纹理凭据：合成后归还。
         let gpu_tokens: Vec<TextureId> = media_plan

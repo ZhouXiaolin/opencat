@@ -9,7 +9,6 @@
 //! engine resource owner ([`EngineLoader`]) so render/audio code can reach the
 //! cached bytes for the current [`FrameMediaPlan`] without going through core.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 

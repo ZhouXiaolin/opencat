@@ -1626,11 +1626,11 @@ impl std::hash::Hash for Transform {
     }
 }
 
-/// CSS `transform-origin` — the anchor point a node's transforms pivot around.
-///
-/// This is a **static** style property, not an animation channel: a script's
-/// `scaleY(...)`/`scale(...)` reads it to know where to pin the node. Defaults to
-/// the box centre (`50% 50%`), matching `apply_transform`'s historical behaviour.
+// CSS `transform-origin` — the anchor point a node's transforms pivot around.
+//
+// This is a **static** style property, not an animation channel: a script's
+// `scaleY(...)`/`scale(...)` reads it to know where to pin the node. Defaults to
+// the box centre (`50% 50%`), matching `apply_transform`'s historical behaviour.
 crate::fp_struct! {
     @impl_hash [Apply]
     #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

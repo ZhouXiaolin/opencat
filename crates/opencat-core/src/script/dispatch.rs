@@ -51,12 +51,15 @@ pub fn dispatch_binding(store: &mut MutationStore, name: &str, args: &[Value]) -
         (node $rec:ident $id:ident $bn:ident
             ($id_param:ident : &str $(, $p:ident : $t:ty)*) $($body:tt)*) => {{
             if name == stringify!($bn) {
+                #[allow(unused_variables)]
                 let $rec = &mut *store as &mut dyn MutationRecorder;
+                #[allow(unused_variables)]
                 let $id_param: &str = args.get(0)
                     .and_then(Value::as_str)
                     .ok_or_else(|| anyhow!("{}: missing arg 0 (id: &str)", stringify!($bn)))?;
                 let mut __idx: usize = 1;
                 $(
+                    #[allow(unused_variables)]
                     let $p: $t = serde_json::from_value(
                         args.get(__idx).cloned().unwrap_or(Value::Null),
                     )

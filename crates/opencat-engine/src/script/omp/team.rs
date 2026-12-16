@@ -16,11 +16,11 @@ use rayon::prelude::*;
 
 use super::protocol::{Bundle, FrameEnv, JsWorker, RowOut, SharedBuf};
 
-/// 池线程 → 引擎实例。实例与线程一一绑定（V8 OwnedIsolate 是 !Send，
-/// QuickJS Runtime 同样线程亲和），所以只能放 thread-local。
-///
-/// worker 从槽里`take` 出来跑、跑完放回：行内 panic 时槽为空而不是
-/// 「已借出」，下一个任务自建新实例（等价旧版 catch_unwind 丢弃该行）。
+// 池线程 → 引擎实例。实例与线程一一绑定（V8 OwnedIsolate 是 !Send，
+// QuickJS Runtime 同样线程亲和），所以只能放 thread-local。
+//
+// worker 从槽里`take` 出来跑、跑完放回：行内 panic 时槽为空而不是
+// 「已借出」，下一个任务自建新实例（等价旧版 catch_unwind 丢弃该行）。
 thread_local! {
     static WORKER: RefCell<Option<Box<dyn JsWorker>>> = const { RefCell::new(None) };
 }

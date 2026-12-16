@@ -9,7 +9,6 @@ use skia_safe::{Canvas, Image, ImageInfo, Paint, PathBuilder, Rect, RuntimeEffec
 #[cfg(target_os = "linux")]
 use skia_safe::skottie::Animation;
 use std::collections::HashMap;
-use std::path::Path;
 
 /// Cached Lottie animation handle. A `()` placeholder keeps the cache field
 /// (and the replay match arm that reads it) compiling when Skottie is off.

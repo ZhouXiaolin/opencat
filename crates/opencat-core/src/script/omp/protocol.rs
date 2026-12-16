@@ -219,7 +219,7 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
         .clone();
     let mut kinds = Vec::with_capacity(args.len());
     let mut params = Vec::with_capacity(args.len());
-    for (k, name) in args.iter().enumerate() {
+    for name in args.iter() {
         let name = name.as_str().ok_or("args item not a string")?;
         let kind = match captures.get(name).and_then(|v| v.as_str()) {
             Some("array") => SlotKind::Array,
@@ -251,7 +251,7 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
         .and_then(|v| v.as_object())
         .ok_or("fns missing")?;
     let mut fn_src = String::new();
-    for (name, src) in fns {
+    for (_, src) in fns {
         let src = src.as_str().ok_or("fn src not a string")?;
         fn_src.push_str(src);
         fn_src.push('\n');

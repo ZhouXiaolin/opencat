@@ -65,7 +65,7 @@ struct ResolveContext<'a> {
     reuse: Option<ResolveReuse<'a>>,
 }
 
-pub(crate) struct ResolveReuse<'a> {
+pub struct ResolveReuse<'a> {
     pub prev_by_id: &'a HashMap<String, Vec<&'a crate::resolve::tree::ElementNode>>,
     pub dirty: &'a mut std::collections::HashSet<String>,
 }
@@ -578,7 +578,7 @@ fn resolve_timeline(timeline: &TimelineNode, cx: &mut ResolveContext<'_>) -> Res
     let result = (|| {
         let mut style = cln(timeline.style_ref());
         let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let mut computed = compute_style(
+        let computed = compute_style(
             &style,
             cx.inherited_style,
             script_display_unlocked(&style, cx),
@@ -1431,7 +1431,7 @@ fn resolve_video(video: &Video, cx: &mut ResolveContext<'_>) -> Result<ElementNo
             "node id is required for video nodes before rendering"
         );
         let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
-        let mut computed = compute_style(
+        let computed = compute_style(
             &style,
             cx.inherited_style,
             script_display_unlocked(&style, cx),

@@ -811,7 +811,7 @@ pub fn parse_html_prefixed_excluded(
     // 插 / ::after 尾插，声明走 inline style 通道）——下游 JSON/JSONL/
     // dom/布局/渲染全链按普通 Div 对待，零改动。
     let pseudo_rules = extract_pseudo_rules(&css_text);
-    let mut root = root.map(|r| apply_pseudo_rules(r, &pseudo_rules));
+    let root = root.map(|r| apply_pseudo_rules(r, &pseudo_rules));
 
     Ok(HtmlDocument {
         meta,
@@ -2071,7 +2071,6 @@ pub(crate) fn inject_markup_paint(
         let class = attr("class").unwrap_or("").to_string();
 
         if tag_lower != "style" && tag_lower != "script" {
-            let classes: ahash::HashSet<&str> = class.split_whitespace().collect();
             let ancestor_nodes: Vec<SelectorNode<'_>> = ancestors
                 .iter()
                 .map(|(t, i, c, a)| SelectorNode {

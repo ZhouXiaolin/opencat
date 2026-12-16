@@ -805,7 +805,6 @@ fn attr_value_matches(
                 actual.contains(value)
             }
         }
-        _ => false,
     }
 }
 

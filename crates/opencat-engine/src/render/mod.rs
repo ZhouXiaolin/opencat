@@ -61,13 +61,8 @@ pub struct EncodingConfig {
     pub format: OutputFormat,
 }
 
-/// Render one pipeline frame to RGBA (CPU raster path).
-///
-/// `surface_w/h` is the surface + `read_pixels` size (MP4 may pass even-aligned
-/// dims). Creates a fresh surface per call (acceptable cost for the offline path).
-/// Generated Skia images are cached by [`GeneratedImageId`] across frames.
-/// CPU 合成路径的 GPU 流执行底座（懒建，线程本地——GL 上下文非线程安全；
-/// wgpu 设备同槽常驻，避免逐帧重建 adapter/device）。
+// CPU 合成路径的 GPU 流执行底座（懒建，线程本地——GL 上下文非线程安全；
+// wgpu 设备同槽常驻，避免逐帧重建 adapter/device）。
 thread_local! {
     static CPU_GL: std::cell::RefCell<
         Option<(

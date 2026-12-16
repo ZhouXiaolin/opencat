@@ -19,12 +19,11 @@ use skia_safe::{AlphaType, ColorType, Data, ImageInfo, surfaces};
 use opencat_core::ir::GeneratedImageId;
 use opencat_core::ir::draw_frame::DrawOpFrame;
 use opencat_core::ir::draw_op::DrawOp;
-use opencat_core::ir::draw_types::{BytesRangeId, ImageRef};
+use opencat_core::ir::draw_types::ImageRef;
 
 use crate::media::video::MediaContext;
 use crate::render::executor::EngineDrawExecutor;
 use crate::render::executor::EnginePreparedFrameMedia;
-use crate::render::executor::replay::replay_frame;
 
 /// 离屏光栅化错误（engine 绑定层转成 JS 异常文案）。
 pub type OffscreenError = String;

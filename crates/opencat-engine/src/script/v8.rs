@@ -115,7 +115,7 @@ fn v8_to_json(scope: &mut PinScope<'_, '_>, v: Local<Value>) -> anyhow::Result<J
 /// worker 侧（v8_team `rebuild_shared`）按描述符从 `env.shared` 重建真
 /// TypedArray。detach/短拷等异常 → Err = 调用点回落 [`v8_to_json`] 老路。
 fn omp_ta_shared(
-    scope: &mut PinScope<'_, '_>,
+    _scope: &mut PinScope<'_, '_>,
     v: Local<Value>,
     shared: &mut Vec<SharedBuf>,
 ) -> Result<JsonValue, ()> {
@@ -691,7 +691,7 @@ fn raster_canvas(
     let Some(canvas) = store.canvas_commands(&id).cloned() else {
         unreachable!("canvas_commands vanished between empty check and clone");
     };
-    let (width, height, rgba) = match crate::script::offscreen::rasterize_canvas_commands(
+    let (_width, _height, rgba) = match crate::script::offscreen::rasterize_canvas_commands(
         &canvas, w as f32, h as f32, &mut store,
     ) {
         Ok(result) => result,
@@ -726,7 +726,7 @@ fn raster_canvas(
 fn offscreen_canvas_reset(
     scope: &mut PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, Value>,
+    rv: v8::ReturnValue<'_, Value>,
 ) {
     let _ = rv;
     let Some(state) = native_state(scope) else {
@@ -913,7 +913,7 @@ fn video_frame(
         .map(|n| n.value())
         .unwrap_or(0.0);
     let decoded = {
-        let Ok(mut store) = state.store.lock() else {
+        let Ok(store) = state.store.lock() else {
             throw(scope, "video.frame: store lock poisoned");
             return;
         };
@@ -949,7 +949,7 @@ fn image_decode(
     let copied = v8::ArrayBufferView::copy_contents(&bytes_v8, &mut bytes);
     bytes.truncate(copied);
     let decoded = {
-        let Ok(mut store) = state.store.lock() else {
+        let Ok(store) = state.store.lock() else {
             throw(scope, "image.decode: store lock poisoned");
             return;
         };

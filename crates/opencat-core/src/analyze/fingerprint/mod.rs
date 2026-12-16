@@ -121,14 +121,20 @@ fn compute_node_fingerprints(node: &mut DisplayNode) {
         child_snapshots.push(child.snapshot_fingerprint);
     }
 
-    node.paint_fingerprint = subtree_paint_fingerprint(node, &child_paints);
-    node.snapshot_fingerprint = subtree_snapshot_fingerprint(node, &child_snapshots);
+    let recorded = DisplayRecordedFingerprint::from_display_node(node);
+    node.paint_fingerprint = subtree_paint_fingerprint(node, &child_paints, recorded);
+    node.snapshot_fingerprint = subtree_snapshot_fingerprint(node, &child_snapshots, recorded);
 }
 
 /// 子树 paint 指纹：自身 recorded paint + 各子节点 paint 指纹（声明序）。
-fn subtree_paint_fingerprint(node: &DisplayNode, child_paints: &[Option<u64>]) -> Option<u64> {
+fn subtree_paint_fingerprint(
+    node: &DisplayNode,
+    child_paints: &[Option<u64>],
+    recorded: DisplayRecordedFingerprint,
+) -> Option<u64> {
     let mut hasher = new_hasher();
-    hash_node_recorded_paint(node, &mut hasher);
+    node.input_fingerprints.paint_input_subtree.hash(&mut hasher);
+    recorded.hash(&mut hasher);
     node.children.len().hash(&mut hasher);
     for child_fp in child_paints {
         child_fp.unwrap_or(0).hash(&mut hasher);
@@ -142,9 +148,11 @@ fn subtree_paint_fingerprint(node: &DisplayNode, child_paints: &[Option<u64>]) -
 fn subtree_snapshot_fingerprint(
     node: &DisplayNode,
     child_snapshots: &[Option<SubtreeSnapshotFingerprint>],
+    recorded: DisplayRecordedFingerprint,
 ) -> Option<SubtreeSnapshotFingerprint> {
     let mut hasher = new_hasher();
-    hash_node_recorded_paint(node, &mut hasher);
+    node.input_fingerprints.paint_input_subtree.hash(&mut hasher);
+    recorded.hash(&mut hasher);
     node.children.len().hash(&mut hasher);
     for child_fp in child_snapshots {
         child_fp
@@ -153,11 +161,6 @@ fn subtree_snapshot_fingerprint(
             .hash(&mut hasher);
     }
     Some(SubtreeSnapshotFingerprint(hasher.finish()))
-}
-
-fn hash_node_recorded_paint<H: Hasher>(node: &DisplayNode, hasher: &mut H) {
-    node.input_fingerprints.paint_input_subtree.hash(hasher);
-    DisplayRecordedFingerprint::from_display_node(node).hash(hasher);
 }
 
 pub(super) fn hash_hidden_child_display_node<H: Hasher>(

@@ -1519,13 +1519,7 @@ impl MutationStore {
         height: u32,
         rgba: std::sync::Arc<[u8]>,
     ) {
-        self.generated.push(crate::ir::FrameGeneratedImage {
-            id,
-            width,
-            height,
-            rgba,
-            gpu: None,
-        });
+        self.push_generated_image(id, width, height, rgba);
         self.record_draw_op(
             node_id,
             crate::ir::draw_op::DrawOp::Image {
@@ -1535,6 +1529,22 @@ impl MutationStore {
                 paint: None,
             },
         );
+    }
+
+    fn push_generated_image(
+        &mut self,
+        id: crate::ir::GeneratedImageId,
+        width: u32,
+        height: u32,
+        rgba: std::sync::Arc<[u8]>,
+    ) {
+        self.generated.push(crate::ir::FrameGeneratedImage {
+            id,
+            width,
+            height,
+            rgba,
+            gpu: None,
+        });
     }
 
     /// Record a stream placeholder: the draw op (z-order contract) plus a
@@ -1597,13 +1607,7 @@ impl MutationStore {
         height: u32,
         rgba: std::sync::Arc<[u8]>,
     ) {
-        self.generated.push(crate::ir::FrameGeneratedImage {
-            id,
-            width,
-            height,
-            rgba,
-            gpu: None,
-        });
+        self.push_generated_image(id, width, height, rgba);
     }
 
     /// 离屏 canvas `putImageData`：像素注册（同 record 契约）+ 一个带
@@ -1620,13 +1624,7 @@ impl MutationStore {
         height: u32,
         rgba: std::sync::Arc<[u8]>,
     ) {
-        self.generated.push(crate::ir::FrameGeneratedImage {
-            id,
-            width,
-            height,
-            rgba: rgba.clone(),
-            gpu: None,
-        });
+        self.push_generated_image(id, width, height, rgba.clone());
         self.record_canvas_op(
             node_id,
             crate::script::canvas_op::CanvasOp::PutImage {

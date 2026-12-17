@@ -404,6 +404,8 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
                 );
             }
         }
+        self.ctx
+            .eval("if (globalThis.__ocSweepRegistries) globalThis.__ocSweepRegistries();")?;
         // SVG-subtree capture: SVG-family chart renderers (g-svg) paint no
         // pixels — their output is an `<svg>` subtree under the container,
         // built in promise continuations. The shadow-DOM layer marks such

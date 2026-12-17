@@ -475,6 +475,7 @@ impl GpuStreamExecutor {
         section: &GpuSection,
         plan: &mut FrameMediaPlan,
         textures: Option<&crate::gpu::TextureRegistry>,
+        discard: bool,
     ) -> Result<Vec<StreamOutput>> {
         let mut outputs = Vec::new();
         // 本帧交付账本重开：上一帧的 pending 只有在该帧输出被 recycle 时
@@ -501,7 +502,7 @@ impl GpuStreamExecutor {
             if let Some(pr) = self.probe.as_mut() {
                 pr.cur = StreamBuckets::default();
             }
-            let out = self.execute_stream(gl, stream, plan, textures);
+            let out = self.execute_stream(gl, stream, plan, textures, discard);
             let updated = std::mem::replace(&mut self.client, saved);
             self.clients.insert(key, updated);
             let out = out?;
@@ -559,6 +560,7 @@ impl GpuStreamExecutor {
         stream: &GpuStream,
         plan: &mut FrameMediaPlan,
         textures: Option<&crate::gpu::TextureRegistry>,
+        discard: bool,
     ) -> Result<Vec<StreamOutput>> {
         let ops = &stream.ops.ops;
         let bytes: &[u8] = &stream.ops.bytes;
@@ -825,34 +827,39 @@ impl GpuStreamExecutor {
                 destroy_metal_gl_output(gl, m_tex, m_fbo, m_image);
                 return Ok(outputs);
             }
-            let t_rb = self.probe.as_ref().map(|_| std::time::Instant::now());
-            let mut flip_ns = self.probe.as_ref().map(|_| 0u64);
-            let rgba = readback_sync(
-                gl,
-                out_fbo,
-                stream.width,
-                stream.height,
-                flip_ns.as_mut(),
-            )?;
-            if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_rb) {
-                pr.cur.readback.0 += t0.elapsed().as_nanos() as u64;
-                pr.cur.readback.1 += 1;
-                if let Some(f) = flip_ns {
-                    pr.cur.flip.0 += f;
-                    pr.cur.flip.1 += 1;
+            if discard {
+                entry.rgba = Arc::from(Vec::new());
+                entry.gpu = None;
+            } else {
+                let t_rb = self.probe.as_ref().map(|_| std::time::Instant::now());
+                let mut flip_ns = self.probe.as_ref().map(|_| 0u64);
+                let rgba = readback_sync(
+                    gl,
+                    out_fbo,
+                    stream.width,
+                    stream.height,
+                    flip_ns.as_mut(),
+                )?;
+                if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_rb) {
+                    pr.cur.readback.0 += t0.elapsed().as_nanos() as u64;
+                    pr.cur.readback.1 += 1;
+                    if let Some(f) = flip_ns {
+                        pr.cur.flip.0 += f;
+                        pr.cur.flip.1 += 1;
+                    }
                 }
+                // 调试：与 GPU 管线同格式 dump，供两端字节级对比。
+                if let Some(dir) = opencat_core::env::value("OC_DUMP_STREAM_OUTPUT") {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::fs::write(
+                        std::path::Path::new(&dir)
+                            .join(format!("f{}-{}.rgba", stream.image_id.0, stream.target_id)),
+                        &rgba,
+                    );
+                }
+                entry.rgba = Arc::from(rgba);
+                entry.gpu = None;
             }
-            // 调试：与 GPU 管线同格式 dump，供两端字节级对比。
-            if let Some(dir) = opencat_core::env::value("OC_DUMP_STREAM_OUTPUT") {
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = std::fs::write(
-                    std::path::Path::new(&dir)
-                        .join(format!("f{}-{}.rgba", stream.image_id.0, stream.target_id)),
-                    &rgba,
-                );
-            }
-            entry.rgba = Arc::from(rgba);
-            entry.gpu = None;
             // 像素已读回，输出直接归还复用池。
             self.out_pool.insert(
                 stream.target_id.clone(),

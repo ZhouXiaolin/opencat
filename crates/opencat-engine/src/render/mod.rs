@@ -83,6 +83,7 @@ pub fn release_gl_sessions() {
 pub(crate) fn cpu_execute_gpu_streams(
     media_plan: &mut opencat_core::ir::media_plan::FrameMediaPlan,
     section: &opencat_core::ir::GpuSection,
+    discard: bool,
 ) -> Result<()> {
     CPU_GL.with(|cell| -> Result<()> {
         let mut slot = cell.borrow_mut();
@@ -112,6 +113,7 @@ pub(crate) fn cpu_execute_gpu_streams(
             section,
             media_plan,
             None,
+            discard,
         )?;
         Ok(())
     })
@@ -121,8 +123,9 @@ pub(crate) fn cpu_execute_gpu_streams(
 pub(crate) fn cpu_execute_gpu_streams(
     media_plan: &mut opencat_core::ir::media_plan::FrameMediaPlan,
     section: &opencat_core::ir::GpuSection,
+    discard: bool,
 ) -> Result<()> {
-    cpu_execute_gpu_streams_inner(media_plan, section, None)
+    cpu_execute_gpu_streams_inner(media_plan, section, None, discard)
 }
 
 #[cfg(target_os = "macos")]
@@ -130,6 +133,7 @@ fn cpu_execute_gpu_streams_inner(
     media_plan: &mut opencat_core::ir::media_plan::FrameMediaPlan,
     section: &opencat_core::ir::GpuSection,
     metal: Option<&mut crate::gpu::metal::MetalStreamSink>,
+    discard: bool,
 ) -> Result<()> {
     CPU_GL.with(|cell| -> Result<()> {
         let mut slot = cell.borrow_mut();
@@ -165,6 +169,7 @@ fn cpu_execute_gpu_streams_inner(
             section,
             media_plan,
             None,
+            discard,
         );
         wgpu_executor.set_metal_sink(None);
         if let Some(executor) = executor.as_mut() {
@@ -193,6 +198,7 @@ fn execute_streams_by_backend(
     gpu: &opencat_core::ir::GpuSection,
     plan: &mut opencat_core::ir::media_plan::FrameMediaPlan,
     textures: Option<&crate::gpu::TextureRegistry>,
+    discard: bool,
 ) -> Result<Vec<crate::gpu::stream_executor::StreamOutput>> {
     let timing = opencat_core::env::flag("OC_FRAME_TIMING");
     let mut wgpu_ms = 0.0f64;
@@ -235,7 +241,7 @@ fn execute_streams_by_backend(
     let gpu_executor = gpu_executor
         .ok_or_else(|| anyhow!("WebGL2 stream requires a GL executor"))?;
     let tg = timing.then(std::time::Instant::now);
-    let outputs = gpu_executor.execute(&gl, gl_section, plan, textures)?;
+    let outputs = gpu_executor.execute(&gl, gl_section, plan, textures, discard)?;
     if let Some(tg) = tg {
         let gl_ms = tg.elapsed().as_secs_f64() * 1e3;
         if let Some(rep) = gpu_executor.take_gpu_report(gl_ms, wgpu_ms, gpu.streams.len()) {
@@ -406,6 +412,7 @@ impl VkRenderSession {
                 gpu,
                 &mut media_plan,
                 self.zero_copy.then_some(&self.textures),
+                false,
             )?;
             // 共享 VkQueue 没有跨 API 隐式顺序。ANGLE 的命令完成前
             // Skia 不能采样导出纹理。无共享 device 时执行器已经同步回读。
@@ -581,7 +588,7 @@ impl MetalRenderSession {
             if let Some(dir) = opencat_core::env::value("OC_DUMP_GPU_STREAM") {
                 dump_gpu_streams(std::path::Path::new(&dir), gpu, label);
             }
-            cpu_execute_gpu_streams_inner(&mut media_plan, gpu, Some(&mut self.metal_out))?;
+            cpu_execute_gpu_streams_inner(&mut media_plan, gpu, Some(&mut self.metal_out), false)?;
         }
         {
             executor.gpu_ctx = Some(skia as *mut _);
@@ -711,7 +718,7 @@ pub fn render_from_source_with_base(
                     if let Some(dir) = opencat_core::env::value("OC_DUMP_GPU_STREAM") {
                         dump_gpu_streams(std::path::Path::new(&dir), gpu, i);
                     }
-                    cpu_execute_gpu_streams(&mut render.media, gpu)?;
+                    cpu_execute_gpu_streams(&mut render.media, gpu, false)?;
                 }
                 let rgba = target.execute(FrameJob {
                     render,
@@ -946,7 +953,7 @@ pub fn render_single_frame_from_source_with_base(
         if let Some(dir) = opencat_core::env::value("OC_DUMP_GPU_STREAM") {
             dump_gpu_streams(std::path::Path::new(&dir), gpu, frame_index);
         }
-        cpu_execute_gpu_streams(&mut render.media, gpu)?;
+        cpu_execute_gpu_streams(&mut render.media, gpu, false)?;
     }
     let exec_result = target.execute(FrameJob {
         render,
@@ -1157,7 +1164,7 @@ mod backend_dispatch_tests {
         let section = GpuSection { streams: vec![stream] };
 
         let outputs =
-            execute_streams_by_backend(None, None, &mut wgpu_executor, &section, &mut plan, None)
+            execute_streams_by_backend(None, None, &mut wgpu_executor, &section, &mut plan, None, false)
                 .expect("webgpu-only frame must execute without a GL session");
         assert!(outputs.is_empty(), "WebGPU has no GL output handles");
         let entry = &plan.generated_images[0];
@@ -1230,6 +1237,7 @@ mod backend_dispatch_tests {
             &section,
             &mut plan,
             None,
+            false,
         )
         .expect("WebGL clear must execute through CPU readback");
         assert!(outputs.is_empty(), "readback path has no GL output handles");
@@ -1250,6 +1258,7 @@ mod backend_dispatch_tests {
             &section,
             &mut plan,
             Some(&textures),
+            false,
         )
         .expect("WebGL clear must execute through zero-copy publication");
         let token = {
@@ -1323,6 +1332,7 @@ mod backend_dispatch_tests {
             &section,
             &mut plan,
             None,
+            false,
         )
         .expect("mixed frame must execute on both executors");
 

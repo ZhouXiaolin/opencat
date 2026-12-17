@@ -478,9 +478,11 @@ impl StreamRunner {
                                 if let Some(dir) = opencat_core::env::value("OC_DUMP_GPU_STREAM") {
                                     super::dump_gpu_streams(std::path::Path::new(&dir), &gpu, label);
                                 }
-                                if let Err(e) =
-                                    super::cpu_execute_gpu_streams(&mut rf.media, &gpu)
-                                {
+                                if let Err(e) = super::cpu_execute_gpu_streams(
+                                    &mut rf.media,
+                                    &gpu,
+                                    kind == FrameKind::Warmup,
+                                ) {
                                     *err_slot.lock().unwrap() =
                                         Some(format!("f{label}: gpu 流段: {e:#}"));
                                     break;
@@ -554,6 +556,9 @@ impl StreamRunner {
                                 }
                                 prev_busy_from = Some(t_out);
                                 w_frames += 1;
+                            }
+                            if kind == FrameKind::Warmup && !target.consumes_gpu_streams() {
+                                continue;
                             }
                             let job = FrameJob {
                                 render: rf,

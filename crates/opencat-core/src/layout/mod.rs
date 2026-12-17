@@ -153,6 +153,7 @@ impl LayoutSession {
                 height: frame_ctx.height as f32,
             };
             let mut fixes = Vec::new();
+            let _ml_cache = crate::text::ml_cache_begin();
             // 诊断计时挂 debug 开关：std Instant 在 wasm32 平台 panic（无
             // 时间源），不能无条件取墙钟。
             let layout_debug = crate::env::is("OC_LAYOUT_DEBUG", "1");
@@ -1315,7 +1316,15 @@ fn inline_formatting_pass(
                         style,
                         nowrap,
                     } => {
-                        let w = crate::text::measure_line(text, style, font_db).width;
+                        let w = crate::text::measure_line_at(
+                            text.as_ptr() as usize,
+                            0,
+                            text.len(),
+                            text,
+                            style,
+                            font_db,
+                        )
+                        .width;
                         if *nowrap {
                             min_c = min_c.max(w);
                         } else {
@@ -1503,7 +1512,14 @@ fn atomic_baseline(
     }
     match &element.kind {
         ElementKind::Text(text) => {
-            let m = crate::text::measure_line(&text.text, &text.text_style, font_db);
+            let m = crate::text::measure_line_at(
+                text.text.as_ptr() as usize,
+                0,
+                text.text.len(),
+                &text.text,
+                &text.text_style,
+                font_db,
+            );
             // 自身折行的文本取末行：行数按盒高折算。
             let lines = (node.rect.height / m.line_height).floor().max(1.0);
             Some((lines - 1.0) * m.line_height + m.baseline)

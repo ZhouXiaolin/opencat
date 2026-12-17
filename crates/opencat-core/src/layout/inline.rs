@@ -12,7 +12,7 @@ use hashbrown::HashMap;
 use unicode_linebreak::BreakOpportunity;
 
 use crate::style::{ComputedTextStyle, TextAlign, VerticalAlign};
-use crate::text::{LineMeasure, compute_line_x_shift, measure_line};
+use crate::text::{LineMeasure, compute_line_x_shift, measure_line_at};
 
 /// 断行容差：分段量宽与整段量宽的舍入差不应把恰好放下的内容挤到下一行。
 const FIT_EPSILON: f32 = 0.5;
@@ -103,7 +103,16 @@ impl Measurer<'_, '_> {
         *self
             .cache
             .entry((item, range.start, range.end))
-            .or_insert_with(|| measure_line(&text[range], style, font_db))
+            .or_insert_with(|| {
+                measure_line_at(
+                    text.as_ptr() as usize,
+                    range.start,
+                    range.end,
+                    &text[range],
+                    style,
+                    font_db,
+                )
+            })
     }
 
     /// 片段放在行尾时的占宽：可折叠尾空格悬挂。
@@ -152,7 +161,7 @@ pub(crate) fn layout_inline(
     let segments = segments(items, &mut m);
     let lines = fill_lines(&segments, wrap_width);
 
-    let strut_m = measure_line("x", strut, font_db);
+    let strut_m = measure_line_at("x".as_ptr() as usize, 0, 1, "x", strut, font_db);
     let mut placements: Vec<Placement> = items
         .iter()
         .map(|item| match item {

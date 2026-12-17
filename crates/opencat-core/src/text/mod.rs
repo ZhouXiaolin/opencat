@@ -654,6 +654,48 @@ pub struct LineMeasure {
     pub line_height: f32,
 }
 
+thread_local! {
+    static ML_CACHE_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ML_CACHE: std::cell::RefCell<HashMap<(usize, usize, usize), (usize, LineMeasure)>> =
+        std::cell::RefCell::default();
+}
+
+pub(crate) struct MlCacheScope;
+
+impl Drop for MlCacheScope {
+    fn drop(&mut self) {
+        ML_CACHE_ON.with(|c| c.set(false));
+    }
+}
+
+pub(crate) fn ml_cache_begin() -> MlCacheScope {
+    ML_CACHE.with(|c| c.borrow_mut().clear());
+    ML_CACHE_ON.with(|c| c.set(true));
+    MlCacheScope
+}
+
+pub(crate) fn measure_line_at(
+    base: usize,
+    start: usize,
+    end: usize,
+    text: &str,
+    style: &ComputedTextStyle,
+    font_db: &fontdb::Database,
+) -> LineMeasure {
+    if !ML_CACHE_ON.with(|c| c.get()) {
+        return measure_line(text, style, font_db);
+    }
+    let sp = style as *const ComputedTextStyle as usize;
+    if let Some((osp, lm)) = ML_CACHE.with(|c| c.borrow().get(&(base, start, end)).copied())
+        && osp == sp
+    {
+        return lm;
+    }
+    let out = measure_line(text, style, font_db);
+    ML_CACHE.with(|c| c.borrow_mut().insert((base, start, end), (sp, out)));
+    out
+}
+
 /// 量单行文本的前进宽与行盒基线（不折行，不设宽度下限）。
 pub fn measure_line(
     text: &str,

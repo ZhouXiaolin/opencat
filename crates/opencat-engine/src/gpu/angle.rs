@@ -51,10 +51,6 @@ const EGL_PLATFORM_ANGLE_TYPE_ANGLE: i32 = 0x3203;
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE: i32 = 0x3209;
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_HARDWARE_ANGLE: i32 = 0x320A;
 const EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE: i32 = 0x3450;
-const EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE: i32 = 0x3489;
-// `EGL_ANGLE_metal_texture_client_buffer`：eglCreateImageKHR 的 target，
-// 把 id<MTLTexture> 包成 EGLImage（ANGLE Metal backend）。
-const EGL_METAL_TEXTURE_ANGLE: u32 = 0x34A7;
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE: i32 = 0x3487;
 const EGL_SURFACE_TYPE: i32 = 0x3033;
 const EGL_PBUFFER_BIT: i32 = 0x0001;
@@ -319,27 +315,6 @@ fn discover_angle_dir() -> Option<std::path::PathBuf> {
 }
 
 fn load_egl() -> std::result::Result<Egl, String> {
-    /// 取 `eglQueryDisplayAttrib`（EGL 1.5 核心函数）。
-    ///
-    /// ANGLE 的 `EGL_ANGLE_device_vulkan` 用它取 Vulkan 句柄；部分构建
-    /// 只导出 `eglQueryDisplayAttribKHR` 别名。两个都取不到时返回
-    /// `None`——此时拿不到 ANGLE 的 Vulkan 句柄（但 ANGLE 本身仍可用）。
-    unsafe fn resolve_opt_query_display_attrib(
-        get_proc: unsafe extern "system" fn(*const c_char) -> *const c_void,
-    ) -> Option<unsafe extern "system" fn(Display, i32, *mut c_void) -> u32> {
-        let core = unsafe { get_proc(c"eglQueryDisplayAttrib".as_ptr().cast()) };
-        let khr = unsafe { get_proc(c"eglQueryDisplayAttribKHR".as_ptr().cast()) };
-        let sym = if core.is_null() { khr } else { core };
-        if sym.is_null() {
-            return None;
-        }
-        Some(unsafe {
-            std::mem::transmute::<
-                *const c_void,
-                unsafe extern "system" fn(Display, i32, *mut c_void) -> u32,
-            >(sym)
-        })
-    }
     /// 从动态加载的 libEGL 模块导出表取符号（Windows：无 libc dlsym）。
     /// `module == 0`（无模块句柄）返回 `None`。
     #[cfg(target_os = "windows")]

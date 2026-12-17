@@ -102,7 +102,7 @@ pub struct PatternCullStats {
 /// `viewport` = 合成视口 (width, height)（composition 单位）。返回统计；
 /// `OC_PATTERN_CULL=0` 时整体直通（AB 统一关闭 knob，默认启用）。
 pub fn cull_pattern_tiles(frame: &mut DrawOpFrame, viewport: (i32, i32)) -> PatternCullStats {
-    if std::env::var_os("OC_PATTERN_CULL").is_some_and(|v| v == *"0") {
+    if crate::env::is("OC_PATTERN_CULL", "0") {
         return PatternCullStats::default();
     }
     cull_frame_inner(frame, viewport)

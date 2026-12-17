@@ -13,7 +13,8 @@ use crate::parse::transition::{SlideDirection, TransitionKind, WipeDirection};
 use crate::render::builder::DrawOpBuilder;
 use crate::style::{BorderRadius, Transform};
 
-use super::{RenderCtx, RenderError};
+use super::items::push_rrect_path_ops;
+use super::{RenderCtx, RenderError, display_rect_to_rect4};
 
 // ── Display Item dispatch ──────────────────────────────────────────────
 
@@ -75,15 +76,6 @@ fn render_display_item_direct(ctx: &mut RenderCtx, item: &DisplayItem) -> Result
 }
 
 // ── Display Tree render ───────────────────────────────────────────────
-
-fn display_rect_to_rect4(r: DisplayRect) -> Rect4 {
-    Rect4 {
-        x: r.x,
-        y: r.y,
-        width: r.width,
-        height: r.height,
-    }
-}
 
 pub(crate) struct BackdropLayerState {
     pub(crate) uses_layer: bool,
@@ -210,17 +202,8 @@ pub(crate) fn save_composite_layer(
             // applies to the subtree. Nest a content layer so both run, in the
             // CSS order (backdrop first, then the element's own filter).
             if let Some(image_filter) = css_filter_image.cloned() {
-                let paint = PaintSpec {
-                    fill: FillSpec::Solid([1.0, 1.0, 1.0, 1.0]),
-                    style: PaintStyle::Fill,
-                    stroke: None,
-                    anti_alias: true,
-                    blend_mode: BlendMode::SrcOver,
-                    image_filter: Some(image_filter),
-                    color_filter: None,
-                    mask_filter: None,
-                    path_effect: None,
-                };
+                let mut paint = PaintSpec::fill_aa(FillSpec::Solid([1.0, 1.0, 1.0, 1.0]));
+                paint.image_filter = Some(image_filter);
                 let paint_id = builder.intern_paint(paint);
                 builder.push(DrawOp::SaveLayer {
                     bounds: layer_bounds,
@@ -231,17 +214,9 @@ pub(crate) fn save_composite_layer(
                 has_content_layer = true;
             }
         } else if let Some(image_filter) = css_filter_image.cloned() {
-            let paint = PaintSpec {
-                fill: FillSpec::Solid([1.0, 1.0, 1.0, 1.0]),
-                style: PaintStyle::Fill,
-                stroke: None,
-                anti_alias: true,
-                blend_mode,
-                image_filter: Some(image_filter),
-                color_filter: None,
-                mask_filter: None,
-                path_effect: None,
-            };
+            let mut paint = PaintSpec::fill_aa(FillSpec::Solid([1.0, 1.0, 1.0, 1.0]));
+            paint.blend_mode = blend_mode;
+            paint.image_filter = Some(image_filter);
             let paint_id = builder.intern_paint(paint);
             builder.push(DrawOp::SaveLayer {
                 bounds: layer_bounds,
@@ -250,17 +225,8 @@ pub(crate) fn save_composite_layer(
                 backdrop: false,
             });
         } else if uses_blend {
-            let paint = PaintSpec {
-                fill: FillSpec::Solid([1.0, 1.0, 1.0, 1.0]),
-                style: PaintStyle::Fill,
-                stroke: None,
-                anti_alias: true,
-                blend_mode,
-                image_filter: None,
-                color_filter: None,
-                mask_filter: None,
-                path_effect: None,
-            };
+            let mut paint = PaintSpec::fill_aa(FillSpec::Solid([1.0, 1.0, 1.0, 1.0]));
+            paint.blend_mode = blend_mode;
             let paint_id = builder.intern_paint(paint);
             builder.push(DrawOp::SaveLayer {
                 bounds: layer_bounds,
@@ -372,6 +338,7 @@ pub(crate) struct NodeCompositeParams<'a> {
     backdrop_bounds: DisplayRect,
     isolate_subtree: bool,
     subtree_blend: bool,
+    backdrop_root: bool,
 }
 
 impl<'a> NodeCompositeParams<'a> {
@@ -411,6 +378,7 @@ impl<'a> NodeCompositeParams<'a> {
             backdrop_bounds: node.transform.bounds,
             isolate_subtree: node.isolate,
             subtree_blend: node.subtree_has_blend,
+            backdrop_root: node.backdrop_root,
         }
     }
 }
@@ -422,10 +390,10 @@ pub(crate) struct NodeCompositeFrame {
     layer_state: BackdropLayerState,
     mask_paint: Option<PaintId>,
     mask_rect: Option<Rect4>,
+    backdrop_root: bool,
 }
 
 /// Open a node's composite frame: `Save` → transform → composite layer →
-/// mask layer.
 pub(crate) fn begin_node_composite(
     builder: &mut DrawOpBuilder,
     params: &NodeCompositeParams<'_>,
@@ -456,16 +424,23 @@ pub(crate) fn begin_node_composite(
             backdrop: false,
         });
     }
+    if params.backdrop_root {
+        builder.push(DrawOp::BackdropRootStart);
+    }
     NodeCompositeFrame {
         layer_state,
         mask_paint,
         mask_rect,
+        backdrop_root: params.backdrop_root,
     }
 }
 
 /// Close a node's composite frame: mask `Restore` + DstIn rect → backdrop
 /// restore → outer `Restore`. The exact reverse of [`begin_node_composite`].
 pub(crate) fn finish_node_composite(builder: &mut DrawOpBuilder, frame: &NodeCompositeFrame) {
+    if frame.backdrop_root {
+        builder.push(DrawOp::BackdropRootEnd);
+    }
     if let (Some(paint), Some(rect)) = (frame.mask_paint, frame.mask_rect) {
         builder.push(DrawOp::Restore);
         builder.push(DrawOp::Rect { rect, paint });
@@ -988,48 +963,7 @@ pub(crate) fn clip_bounds_with_radius(
 
     builder.push(DrawOp::BeginPath);
     if has_radius {
-        let x = rect.x;
-        let y = rect.y;
-        let x1 = x + rect.width;
-        let y1 = y + rect.height;
-        builder.push(DrawOp::Path(PathOp::MoveTo { x: x + tl, y }));
-        builder.push(DrawOp::Path(PathOp::LineTo { x: x1 - tr, y }));
-        if tr > 0.0 {
-            builder.push(DrawOp::Path(PathOp::QuadTo {
-                cx: x1,
-                cy: y,
-                x: x1,
-                y: y + tr,
-            }));
-        }
-        builder.push(DrawOp::Path(PathOp::LineTo { x: x1, y: y1 - br }));
-        if br > 0.0 {
-            builder.push(DrawOp::Path(PathOp::QuadTo {
-                cx: x1,
-                cy: y1,
-                x: x1 - br,
-                y: y1,
-            }));
-        }
-        builder.push(DrawOp::Path(PathOp::LineTo { x: x + bl, y: y1 }));
-        if bl > 0.0 {
-            builder.push(DrawOp::Path(PathOp::QuadTo {
-                cx: x,
-                cy: y1,
-                x,
-                y: y1 - bl,
-            }));
-        }
-        builder.push(DrawOp::Path(PathOp::LineTo { x, y: y + tl }));
-        if tl > 0.0 {
-            builder.push(DrawOp::Path(PathOp::QuadTo {
-                cx: x,
-                cy: y,
-                x: x + tl,
-                y,
-            }));
-        }
-        builder.push(DrawOp::Path(PathOp::Close));
+        push_rrect_path_ops(builder, rect, tl, tr, br, bl);
     } else {
         builder.push(DrawOp::Path(PathOp::AddRect {
             x: rect.x,

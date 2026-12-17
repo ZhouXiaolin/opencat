@@ -467,7 +467,8 @@ export class GlStreamExecutor {
           const pid = rdU32(ops, p); p += 4; // lazy compile at USE
           break;
         }
-        case GLOP.PROGRAM_CREATE: {
+        case GLOP.PROGRAM_CREATE:
+        case GLOP.PROGRAM_DELETE: {
           // Handle sequences replay from zero every frame on the html path:
           // the same pid may be a different program next frame.
           const pid = rdU32(ops, p); p += 4;
@@ -501,13 +502,6 @@ export class GlStreamExecutor {
             t.client.curProgramKey = key;
             gl.useProgram(entry.program);
           }
-          break;
-        }
-        case GLOP.PROGRAM_DELETE: {
-          const pid = rdU32(ops, p); p += 4;
-          t.programShaders.delete(pid);
-          t.programKeyByPid.delete(pid);
-          t.programAttribBinds.delete(pid);
           break;
         }
         case GLOP.BUFFER_CREATE: {

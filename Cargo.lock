@@ -3508,7 +3508,6 @@ dependencies = [
  "kurbo",
  "lightningcss",
  "log",
- "miniz_oxide 0.9.1",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",

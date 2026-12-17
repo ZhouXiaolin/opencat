@@ -191,8 +191,8 @@ impl GpuStreamExecutor {
 
     fn metal_handoff_allowed(&self) -> bool {
         self.metal_sink.is_some()
-            && std::env::var_os("OC_FORCE_CPU_STREAM").is_none()
-            && std::env::var_os("OC_DUMP_STREAM_OUTPUT").is_none()
+            && !opencat_core::env::flag("OC_FORCE_CPU_STREAM")
+            && !opencat_core::env::flag("OC_DUMP_STREAM_OUTPUT")
     }
 
     fn create_metal_gl_output(
@@ -485,7 +485,7 @@ impl GpuStreamExecutor {
             // 调用反而会踩掉 Skia 的状态缓存，直接早退。
             return Ok(outputs);
         }
-        self.probe = if std::env::var_os("OC_FRAME_TIMING").is_some() {
+        self.probe = if opencat_core::env::flag("OC_FRAME_TIMING") {
             Some(GpuProbe::default())
         } else {
             None
@@ -626,13 +626,13 @@ impl GpuStreamExecutor {
             gl.scissor(sc[0], sc[1], sc[2], sc[3]);
         }
 
-        let trace = std::env::var("OC_TRACE_GL")
+        let trace = opencat_core::env::value("OC_TRACE_GL")
             .map(|v| v == stream.target_id)
             .unwrap_or(false);
         if trace {
             eprintln!("[gl] ===== stream {}", stream.target_id);
         }
-        if std::env::var_os("OC_DEBUG_CLEAN_STATE").is_some() {
+        if opencat_core::env::flag("OC_DEBUG_CLEAN_STATE") {
             unsafe {
                 gl.disable(glow::CULL_FACE);
                 gl.disable(glow::DEPTH_TEST);
@@ -654,7 +654,7 @@ impl GpuStreamExecutor {
         if let (Some(pr), Some(bp)) = (self.probe.as_mut(), r.probe.take()) {
             pr.cur.merge(&bp);
         }
-        if std::env::var_os("OC_DETACH_FBO").is_some() {
+        if opencat_core::env::flag("OC_DETACH_FBO") {
             unsafe {
                 gl.bind_framebuffer(
                     glow::FRAMEBUFFER,
@@ -672,7 +672,7 @@ impl GpuStreamExecutor {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             }
         }
-        if std::env::var_os("OC_DEBUG_FILL_RED").is_some() {
+        if opencat_core::env::flag("OC_DEBUG_FILL_RED") {
             unsafe {
                 gl.bind_framebuffer(
                     glow::FRAMEBUFFER,
@@ -726,7 +726,7 @@ impl GpuStreamExecutor {
         };
 
         let mut outputs = Vec::new();
-        let textures = textures.filter(|_| std::env::var_os("OC_FORCE_CPU_STREAM").is_none());
+        let textures = textures.filter(|_| !opencat_core::env::flag("OC_FORCE_CPU_STREAM"));
         if let Some(textures) = textures {
             // 纹理登记到共享表；GL 资源的回收由调用方在合成完成后做
             // （outputs 携带尺寸——调用方 [`GpuStreamExecutor::recycle`]
@@ -734,7 +734,7 @@ impl GpuStreamExecutor {
             let native = crate::gpu::NativeTexture::from_raw(out_tex.raw());
             let token = textures.publish(native, Box::new(()));
             entry.rgba = Arc::from(Vec::new());
-            if std::env::var_os("OC_TRACE_DRAW").is_some() {
+            if opencat_core::env::flag("OC_TRACE_DRAW") {
                 eprintln!(
                     "[stream] 回填 {:?} {}x{} token={}",
                     entry.id,
@@ -753,7 +753,7 @@ impl GpuStreamExecutor {
                 height: stream.height,
             });
             // 调试：dump 流输出纹理字节（与 CPU readback 路径对比用）。
-            if let Some(dir) = std::env::var_os("OC_DUMP_STREAM_OUTPUT") {
+            if let Some(dir) = opencat_core::env::value("OC_DUMP_STREAM_OUTPUT") {
                 let rgba =
                     readback_sync(gl, out_fbo, stream.width, stream.height, None)?;
                 let _ = std::fs::create_dir_all(&dir);
@@ -766,7 +766,7 @@ impl GpuStreamExecutor {
         } else {
             #[cfg(target_os = "macos")]
             if let Some(b) = metal_backing {
-                let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                let timing = opencat_core::env::flag("OC_FRAME_TIMING");
                 use foreign_types::ForeignType;
                 let sink: &mut crate::gpu::metal::MetalStreamSink =
                     unsafe { &mut *self.metal_sink.unwrap() };
@@ -843,7 +843,7 @@ impl GpuStreamExecutor {
                 }
             }
             // 调试：与 GPU 管线同格式 dump，供两端字节级对比。
-            if let Some(dir) = std::env::var_os("OC_DUMP_STREAM_OUTPUT") {
+            if let Some(dir) = opencat_core::env::value("OC_DUMP_STREAM_OUTPUT") {
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = std::fs::write(
                     std::path::Path::new(&dir)
@@ -2630,7 +2630,7 @@ fn compile_program_entry(
     unsafe {
         // 调试：`OC_DEBUG_FS=1` 时把片元着色器换成纯红，用来区分「几何/绘制
         // 通路坏了」与「shader 输出黑」。
-        let fs_src = if std::env::var_os("OC_DEBUG_FS").is_some() {
+        let fs_src = if opencat_core::env::flag("OC_DEBUG_FS") {
             if fs_src.starts_with("#version 300") {
                 "#version 300 es\nprecision mediump float;\nout vec4 ocDebugColor;\nvoid main(){ ocDebugColor = vec4(1.0, 0.0, 0.0, 1.0); }"
             } else {

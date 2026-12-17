@@ -1394,6 +1394,15 @@
             emit(streamId, GLOP.TEX_PARAM_F, e.done(GLOP.TEX_PARAM_F));
         };
 
+        function encodeTexData(e, bytes) {
+            if (bytes) {
+                var range = intern(streamId, bytes);
+                e.u8(1).u32(range);
+            } else {
+                e.u8(0).u32(0);
+            }
+        }
+
         self.texImage2D = function (target, level, internalformat, width, height, border, format, type, pixels) {
 
             // WebGL2 六参重载 (target, level, internalformat, format, type,
@@ -1441,12 +1450,7 @@
             }
             var e = new Encoder(24);
             e.u16(target).u8(level).i32(internalformat).u32(width).u32(height).u16(format).u16(type);
-            if (bytes) {
-                var range = intern(streamId, bytes);
-                e.u8(1).u32(range);
-            } else {
-                e.u8(0).u32(0);
-            }
+            encodeTexData(e, bytes);
             emit(streamId, GLOP.TEX_IMAGE_2D, e.done(GLOP.TEX_IMAGE_2D));
         };
 
@@ -1480,12 +1484,7 @@
             }
             var e = new Encoder(28);
             e.u16(target).u8(level).i32(x).i32(y).u32(width).u32(height).u16(format).u16(type);
-            if (bytes) {
-                var range = intern(streamId, bytes);
-                e.u8(1).u32(range);
-            } else {
-                e.u8(0).u32(0);
-            }
+            encodeTexData(e, bytes);
             emit(streamId, GLOP.TEX_SUB_IMAGE_2D, e.done(GLOP.TEX_SUB_IMAGE_2D));
         };
         // WebGLState 的 empty 3D/array 纹理与 DataTexture3D 走这里；探测
@@ -1494,12 +1493,7 @@
             var bytes = typedBytes(pixels);
             var e = new Encoder(28);
             e.u16(target).u8(level).i32(internalformat).u32(width).u32(height).u32(depth).u16(format).u16(type);
-            if (bytes) {
-                var range = intern(streamId, bytes);
-                e.u8(1).u32(range);
-            } else {
-                e.u8(0).u32(0);
-            }
+            encodeTexData(e, bytes);
             emit(streamId, GLOP.TEX_IMAGE_3D, e.done(GLOP.TEX_IMAGE_3D));
         };
 
@@ -1517,12 +1511,7 @@
             var bytes = typedBytes(pixels);
             var e = new Encoder(36);
             e.u16(target).u8(level).i32(x).i32(y).i32(z).u32(width).u32(height).u32(depth).u16(format).u16(type);
-            if (bytes) {
-                var range = intern(streamId, bytes);
-                e.u8(1).u32(range);
-            } else {
-                e.u8(0).u32(0);
-            }
+            encodeTexData(e, bytes);
             emit(streamId, GLOP.TEX_SUB_IMAGE_3D, e.done(GLOP.TEX_SUB_IMAGE_3D));
         };
         self.compressedTexImage2D = function () {

@@ -1415,7 +1415,7 @@ fn omp_take(
     // 降级——上行已校验对象性，这里的失败路径只为防御（false = fallback
     // 复跑原循环）。
     let apply_t0 =
-        (std::env::var("OC_OMP_TRACE").ok().as_deref() == Some("1")).then(std::time::Instant::now);
+        opencat_core::env::is("OC_OMP_TRACE", "1").then(std::time::Instant::now);
     if taken {
         let mut targets: Vec<OmpApplyTarget<'_>> = Vec::with_capacity(n_args);
         for i in 0..n_args as i32 {

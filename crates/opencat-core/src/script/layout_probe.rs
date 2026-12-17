@@ -67,6 +67,7 @@ struct ProbeScope {
     source_ids: std::collections::HashSet<String>,
     clip_flips: Vec<u32>,
     cache: RefCell<Option<(u64, HashMap<String, AbsBox>)>>,
+    layout_fp_cache: RefCell<HashMap<(u64, u64), HashMap<String, AbsBox>>>,
     scope_key: (String, usize),
     shape_sig: u64,
     varying: bool,
@@ -105,6 +106,65 @@ fn diff_mutations(prev: &StyleMutations, next: &StyleMutations) -> Option<Vec<St
         }
     }
     if keys.is_empty() { None } else { Some(keys) }
+}
+
+fn delta_paint_only(prev: &StyleMutations, next: &StyleMutations, key: &str) -> bool {
+    if prev.child_overrides.get(key) != next.child_overrides.get(key) {
+        return false;
+    }
+    if prev.canvas_mutations.get(key) != next.canvas_mutations.get(key) {
+        return false;
+    }
+    let p = prev.mutations.get(key).cloned().unwrap_or_default();
+    let n = next.mutations.get(key).cloned().unwrap_or_default();
+    p.position == n.position
+        && p.inset_left == n.inset_left
+        && p.inset_top == n.inset_top
+        && p.inset_right == n.inset_right
+        && p.inset_bottom == n.inset_bottom
+        && p.inset_left_pct == n.inset_left_pct
+        && p.inset_top_pct == n.inset_top_pct
+        && p.inset_right_pct == n.inset_right_pct
+        && p.inset_bottom_pct == n.inset_bottom_pct
+        && p.width == n.width
+        && p.height == n.height
+        && p.width_pct == n.width_pct
+        && p.height_pct == n.height_pct
+        && p.width_auto == n.width_auto
+        && p.padding == n.padding
+        && p.padding_left == n.padding_left
+        && p.padding_top == n.padding_top
+        && p.padding_right == n.padding_right
+        && p.padding_bottom == n.padding_bottom
+        && p.margin == n.margin
+        && p.margin_left == n.margin_left
+        && p.margin_top == n.margin_top
+        && p.margin_right == n.margin_right
+        && p.margin_bottom == n.margin_bottom
+        && p.flex_direction == n.flex_direction
+        && p.justify_content == n.justify_content
+        && p.align_items == n.align_items
+        && p.gap == n.gap
+        && p.flex_grow == n.flex_grow
+        && p.display_none == n.display_none
+        && p.z_index == n.z_index
+        && p.border_width == n.border_width
+        && p.border_top_width == n.border_top_width
+        && p.border_right_width == n.border_right_width
+        && p.border_bottom_width == n.border_bottom_width
+        && p.border_left_width == n.border_left_width
+        && p.border_style == n.border_style
+        && p.text_px == n.text_px
+        && p.font_family == n.font_family
+        && p.font_stack == n.font_stack
+        && p.font_weight == n.font_weight
+        && p.letter_spacing == n.letter_spacing
+        && p.text_align == n.text_align
+        && p.line_height == n.line_height
+        && p.white_space_nowrap == n.white_space_nowrap
+        && p.text_content == n.text_content
+        && p.svg_path == n.svg_path
+        && p.custom_props == n.custom_props
 }
 
 fn build_element_parents(root: &crate::resolve::tree::ElementNode) -> HashMap<String, String> {
@@ -454,6 +514,7 @@ pub(crate) fn with_scope<R>(
         source_ids,
         clip_flips,
         cache: RefCell::new(None),
+        layout_fp_cache: RefCell::new(HashMap::new()),
         scope_key,
         shape_sig,
         varying: subtree_frame_varying(node),
@@ -483,8 +544,9 @@ pub(crate) fn box_for(id: &str, store: &MutationStore) -> Option<AbsBox> {
         .as_ref()
         .is_some_and(|(cached, _)| *cached == key);
     if !fresh {
-        let ts = std::env::var_os("OC_FRAME_TIMING").is_some().then(std::time::Instant::now);
-        let boxes = measure(&scope, store.style_snapshot())?;
+        let ts = crate::env::flag("OC_FRAME_TIMING").then(std::time::Instant::now);
+        let snap = store.style_snapshot();
+        let boxes = measure(&scope, snap)?;
         if let Some(t) = ts {
             crate::resolve::resolve::add_script_meas(t.elapsed());
         }
@@ -547,9 +609,7 @@ fn collect(
 
 /// Resolve the scope's subtree with `mutations` replayed and lay it out.
 fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<String, AbsBox>> {
-    let reuse_on = std::env::var_os("OC_PROBE_REUSE")
-        .map(|v| v != "0")
-        .unwrap_or(true);
+    let reuse_on = !crate::env::is("OC_PROBE_REUSE", "0");
     let frame = scope.frame_ctx.frame;
     let entry = CROSS.with(|cross| cross.borrow_mut().remove(&scope.scope_key));
     let guards_ok = reuse_on
@@ -561,6 +621,47 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
                         && !clip_flip_in_span(&scope.clip_flips, e.frame, frame)))
                 && html_build_same_source(&e.html_build, scope.html_build.as_ref())
         });
+    let diff = if guards_ok {
+        diff_mutations(
+            &entry.as_ref().expect("guards_ok implies entry").mutations,
+            &mutations,
+        )
+    } else {
+        None
+    };
+    if guards_ok && scope.cache.borrow().as_ref().is_some() {
+        let e = entry.as_ref().expect("guards_ok implies entry");
+        let paint_only = match &diff {
+            None => true,
+            Some(keys) => keys.iter().all(|key| {
+                match key_reuse_class(
+                    key,
+                    &e.parents,
+                    e.element.style.id.as_str(),
+                    &scope.source_ids,
+                ) {
+                    KeyReuse::Fallback => false,
+                    KeyReuse::ForeignNoise => true,
+                    KeyReuse::Trace => delta_paint_only(&e.mutations, &mutations, key),
+                }
+            }),
+        };
+        if paint_only {
+            let cached = scope
+                .cache
+                .borrow()
+                .as_ref()
+                .expect("cache presence checked above")
+                .1
+                .clone();
+            CROSS.with(|cross| {
+                cross
+                    .borrow_mut()
+                    .insert(scope.scope_key.clone(), entry.unwrap())
+            });
+            return Some(cached);
+        }
+    }
     let rebuilt = if !guards_ok {
         let snapshot = mutations.clone();
         let element = resolve_scope(scope, mutations, None)?;
@@ -568,7 +669,7 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
         Some((element, snapshot, parents))
     } else {
         let e = entry.unwrap();
-        match diff_mutations(&e.mutations, &mutations) {
+        match diff {
             None => Some((e.element, e.mutations, e.parents)),
             Some(keys) => {
                 let mut fallback = false;
@@ -612,17 +713,27 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
         }
     };
     let (element, snapshot, parents) = rebuilt?;
-    let fonts = crate::text::script_font_db();
-    let provider = crate::text::DefaultFontProvider::from_arc(fonts);
-    let (tree, _) = SESSION
-        .with(|session| {
-            session
-                .borrow_mut()
-                .compute_layout_with_provider(&element, &scope.frame_ctx, &provider)
-        })
-        .ok()?;
-    let mut out = HashMap::default();
-    collect(&tree.root, (0.0, 0.0), &mut out);
+    let fp_key = (
+        element.fingerprints.structure_subtree,
+        element.fingerprints.layout_input_subtree,
+    );
+    let out = if let Some(cached) = scope.layout_fp_cache.borrow().get(&fp_key).cloned() {
+        cached
+    } else {
+        let fonts = crate::text::script_font_db();
+        let provider = crate::text::DefaultFontProvider::from_arc(fonts);
+        let (tree, _) = SESSION
+            .with(|session| {
+                session
+                    .borrow_mut()
+                    .compute_layout_with_provider(&element, &scope.frame_ctx, &provider)
+            })
+            .ok()?;
+        let mut out = HashMap::default();
+        collect(&tree.root, (0.0, 0.0), &mut out);
+        scope.layout_fp_cache.borrow_mut().insert(fp_key, out.clone());
+        out
+    };
     CROSS.with(|cross| {
         cross.borrow_mut().insert(
             scope.scope_key.clone(),

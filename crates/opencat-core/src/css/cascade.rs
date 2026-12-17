@@ -82,50 +82,7 @@ pub fn match_rules_ctx(
     tag: &str,
     ctx: &SelectorContext<'_>,
 ) -> Vec<AppliedDeclaration> {
-    let classes: ahash::HashSet<&str> = class_name.split_whitespace().collect();
-    let mut out: Vec<AppliedDeclaration> = Vec::new();
-    for rule in &sheet.rules {
-        if rule
-            .selectors
-            .iter()
-            .all(|sel| selector_has_marker(sel) || !selector_matches(sel, &classes, element_id, tag, ctx))
-        {
-            continue;
-        }
-        let specificity = rule
-            .selectors
-            .iter()
-            .map(|sel| sel.specificity())
-            .max()
-            .unwrap_or(0);
-        for property in &rule.declarations {
-            out.push(AppliedDeclaration {
-                property: property.clone(),
-                important: false,
-                layer: rule.layer,
-                specificity,
-                order: rule.order,
-            });
-        }
-        for property in &rule.important {
-            out.push(AppliedDeclaration {
-                property: property.clone(),
-                important: true,
-                layer: rule.layer,
-                specificity,
-                order: rule.order,
-            });
-        }
-    }
-    out.sort_by(|a, b| {
-        (a.important, a.layer, a.specificity, a.order).cmp(&(
-            b.important,
-            b.layer,
-            b.specificity,
-            b.order,
-        ))
-    });
-    sort_and_dedup(out)
+    match_rules_inner(sheet, class_name, element_id, tag, ctx, false)
 }
 
 pub fn match_marker_rules(
@@ -135,13 +92,24 @@ pub fn match_marker_rules(
     tag: &str,
     ctx: &SelectorContext<'_>,
 ) -> Vec<AppliedDeclaration> {
+    match_rules_inner(sheet, class_name, element_id, tag, ctx, true)
+}
+
+fn match_rules_inner(
+    sheet: &CssStylesheet,
+    class_name: &str,
+    element_id: &str,
+    tag: &str,
+    ctx: &SelectorContext<'_>,
+    want_marker: bool,
+) -> Vec<AppliedDeclaration> {
     let classes: ahash::HashSet<&str> = class_name.split_whitespace().collect();
     let mut out: Vec<AppliedDeclaration> = Vec::new();
     for rule in &sheet.rules {
         if rule
             .selectors
             .iter()
-            .all(|sel| !selector_has_marker(sel) || !selector_matches(sel, &classes, element_id, tag, ctx))
+            .all(|sel| selector_has_marker(sel) != want_marker || !selector_matches(sel, &classes, element_id, tag, ctx))
         {
             continue;
         }
@@ -291,6 +259,19 @@ fn selector_matches(
     match_chain(&compounds, &combinators, 0, 0, &subject, ctx)
 }
 
+macro_rules! sibling_subject_info {
+    ($info:ident, $prev:ident) => {
+        let classes: ahash::HashSet<&str> = $prev.classes.split_whitespace().collect();
+        let $info = SubjectInfo {
+            tags: vec![$prev.tag],
+            id: $prev.id,
+            classes: &classes,
+            attrs: $prev.attrs,
+            is_root: false,
+        };
+    };
+}
+
 /// 右到左递归。`depth` = 当前 compound 的目标距 subject 的层数：
 /// 0 = subject 本身，d ≥ 1 = ancestors[d-1]。后代组合器在祖先链上回溯，
 /// 子组合器严格走父层；兄弟组合器只在 subject 层生效（祖先级兄弟链不
@@ -323,14 +304,7 @@ fn match_chain(
         Combinator::NextSibling => {
             depth == 0
                 && ctx.prev_siblings.first().is_some_and(|prev| {
-                    let classes: ahash::HashSet<&str> = prev.classes.split_whitespace().collect();
-                    let info = SubjectInfo {
-                        tags: vec![prev.tag],
-                        id: prev.id,
-                        classes: &classes,
-                        attrs: prev.attrs,
-                        is_root: false,
-                    };
+                    sibling_subject_info!(info, prev);
                     compound_matches_parts(&compounds[idx + 1], &info, None, ctx)
                         && idx + 1 == compounds.len() - 1
                 })
@@ -338,14 +312,7 @@ fn match_chain(
         Combinator::LaterSibling => {
             depth == 0
                 && ctx.prev_siblings.iter().any(|prev| {
-                    let classes: ahash::HashSet<&str> = prev.classes.split_whitespace().collect();
-                    let info = SubjectInfo {
-                        tags: vec![prev.tag],
-                        id: prev.id,
-                        classes: &classes,
-                        attrs: prev.attrs,
-                        is_root: false,
-                    };
+                    sibling_subject_info!(info, prev);
                     compound_matches_parts(&compounds[idx + 1], &info, None, ctx)
                         && idx + 1 == compounds.len() - 1
                 })
@@ -506,15 +473,8 @@ fn sequence_matches(
                     return false;
                 }
                 let hit = ctx.prev_siblings.first().is_some_and(|prev| {
-                    let classes: ahash::HashSet<&str> = prev.classes.split_whitespace().collect();
-                    let prev_info = SubjectInfo {
-                        tags: vec![prev.tag],
-                        id: prev.id,
-                        classes: &classes,
-                        attrs: prev.attrs,
-                        is_root: false,
-                    };
-                    compound_matches_parts(compounds[idx + 1].as_slice(), &prev_info, None, ctx)
+                    sibling_subject_info!(info, prev);
+                    compound_matches_parts(compounds[idx + 1].as_slice(), &info, None, ctx)
                 });
                 if !hit {
                     return false;
@@ -525,15 +485,8 @@ fn sequence_matches(
                     return false;
                 }
                 let hit = ctx.prev_siblings.iter().any(|prev| {
-                    let classes: ahash::HashSet<&str> = prev.classes.split_whitespace().collect();
-                    let prev_info = SubjectInfo {
-                        tags: vec![prev.tag],
-                        id: prev.id,
-                        classes: &classes,
-                        attrs: prev.attrs,
-                        is_root: false,
-                    };
-                    compound_matches_parts(compounds[idx + 1].as_slice(), &prev_info, None, ctx)
+                    sibling_subject_info!(info, prev);
+                    compound_matches_parts(compounds[idx + 1].as_slice(), &info, None, ctx)
                 });
                 if !hit {
                     return false;

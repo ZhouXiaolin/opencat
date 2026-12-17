@@ -22,7 +22,7 @@ taffy = { version = "0.14.0", default-features = false, features = [
     "float_layout",
     "content_size",
 ] }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 ahash = "0.8"
 hashbrown = "0.17"
@@ -46,11 +46,6 @@ woff2 = { path = "../../vendor/woff2" }
 swash = "0.2"
 # removed: imagesize, nom-exif — host-owned probing (issue #40)
 log = "0.4"
-# Raw-deflate codec for the optional compressed OCIR transport variant
-# (`ir::draw_encoding::compress_ir_envelope`). The browser decodes the matching
-# stream with `DecompressionStream('deflate-raw')`, so we emit raw deflate
-# (no zlib/gzip wrapper). Already in the tree transitively via `image`.
-miniz_oxide = "0.9"
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
 oxc_ast_visit.workspace = true

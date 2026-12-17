@@ -7,6 +7,7 @@ pub mod fp;
 pub mod canvas;
 pub mod css;
 pub(crate) mod display;
+pub mod env;
 pub mod fonts;
 pub mod frame_ctx;
 pub mod geom;

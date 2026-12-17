@@ -1599,6 +1599,27 @@ fn parent_font_px(ctx: &DomContext<'_>) -> Option<f32> {
         .then(|| ctx.font_px.last().copied().unwrap_or(16.0))
 }
 
+fn declared_content_box(
+    style: &NodeStyle,
+    parent: (f32, f32),
+    horizontal: Option<f32>,
+    vertical: Option<f32>,
+) -> (f32, f32) {
+    let width = style
+        .width
+        .or_else(|| style.width_percent.map(|p| p * parent.0))
+        .or(horizontal)
+        .unwrap_or(parent.0);
+    let height = style
+        .height
+        .or_else(|| style.height_percent.map(|p| p * parent.1))
+        .or(vertical)
+        .unwrap_or(parent.1);
+    let padding_x = style.padding_left.unwrap_or(0.0) + style.padding_right.unwrap_or(0.0);
+    let padding_y = style.padding_top.unwrap_or(0.0) + style.padding_bottom.unwrap_or(0.0);
+    ((width - padding_x).max(0.0), (height - padding_y).max(0.0))
+}
+
 /// 尺寸查询容器在解析期可确定的内容盒尺寸。声明的宽高直接取用；绝对定位
 /// 且四边 inset 确定时按父内容盒减去 inset 与 padding 折算。其他布局形态
 /// 回退到父查询容器尺寸（CSS 容器单位对 auto 尺寸依赖布局结果，语料只用
@@ -1615,19 +1636,7 @@ fn container_declared_size(style: &NodeStyle, parent: (f32, f32)) -> (f32, f32) 
     let vertical = inset(style.inset_top, parent.1)
         .zip(inset(style.inset_bottom, parent.1))
         .map(|(top, bottom)| (parent.1 - top - bottom).max(0.0));
-    let width = style
-        .width
-        .or_else(|| style.width_percent.map(|p| p * parent.0))
-        .or(horizontal)
-        .unwrap_or(parent.0);
-    let height = style
-        .height
-        .or_else(|| style.height_percent.map(|p| p * parent.1))
-        .or(vertical)
-        .unwrap_or(parent.1);
-    let padding_x = style.padding_left.unwrap_or(0.0) + style.padding_right.unwrap_or(0.0);
-    let padding_y = style.padding_top.unwrap_or(0.0) + style.padding_bottom.unwrap_or(0.0);
-    ((width - padding_x).max(0.0), (height - padding_y).max(0.0))
+    declared_content_box(style, parent, horizontal, vertical)
 }
 
 /// 子元素绝对定位 inset 的包含块：本元素声明的内容盒。auto 尺寸沿用父盒。
@@ -1646,19 +1655,7 @@ fn container_child_box(style: &NodeStyle, parent: (f32, f32)) -> (f32, f32) {
         ) => Some((parent.1 - top - bottom).max(0.0)),
         _ => None,
     };
-    let width = style
-        .width
-        .or_else(|| style.width_percent.map(|p| p * parent.0))
-        .or(horizontal)
-        .unwrap_or(parent.0);
-    let height = style
-        .height
-        .or_else(|| style.height_percent.map(|p| p * parent.1))
-        .or(vertical)
-        .unwrap_or(parent.1);
-    let padding_x = style.padding_left.unwrap_or(0.0) + style.padding_right.unwrap_or(0.0);
-    let padding_y = style.padding_top.unwrap_or(0.0) + style.padding_bottom.unwrap_or(0.0);
-    ((width - padding_x).max(0.0), (height - padding_y).max(0.0))
+    declared_content_box(style, parent, horizontal, vertical)
 }
 
 fn attach_driver(style: &mut NodeStyle, el_id: &str, ctx: &DomContext<'_>) -> anyhow::Result<()> {
@@ -1668,6 +1665,21 @@ fn attach_driver(style: &mut NodeStyle, el_id: &str, ctx: &DomContext<'_>) -> an
         style.script_driver = Some(std::sync::Arc::new(driver));
     }
     Ok(())
+}
+
+fn element_style(
+    id: &str,
+    tag: &str,
+    class: &Option<String>,
+    inline_style: &Option<String>,
+    attrs: &[(String, String)],
+    ctx: &DomContext<'_>,
+) -> anyhow::Result<NodeStyle> {
+    let mut style = resolve_style_for(
+        id, tag, class.as_deref(), inline_style.as_deref(), attrs, ctx.self_slot, ctx,
+    );
+    attach_driver(&mut style, id, ctx)?;
+    Ok(style)
 }
 
 /// DOM 元素 → Node（含子树递归）。逻辑与旧 builder.build_node_inner 一致，
@@ -1982,16 +1994,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             attrs,
             ..
         } => {
-            let mut style = resolve_style_for(
-                &id,
-                "canvas",
-                class.as_deref(),
-                inline_style.as_deref(),
-                &attrs,
-                ctx.self_slot,
-                ctx,
-            );
-            attach_driver(&mut style, &id, ctx)?;
+            let mut style = element_style(&id, "canvas", &class, &inline_style, &attrs, ctx)?;
             // canvas 的 width/height 属性是固有尺寸（CSS 未给尺寸时生效），
             // 与浏览器一致：属性只提供默认盒，CSS 的 width/height 优先。
             if width.is_some() || height.is_some() {
@@ -2045,16 +2048,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             attrs,
             ..
         } => {
-            let mut style = resolve_style_for(
-                &id,
-                "image",
-                class.as_deref(),
-                inline_style.as_deref(),
-                &attrs,
-                ctx.self_slot,
-                ctx,
-            );
-            attach_driver(&mut style, &id, ctx)?;
+            let style = element_style(&id, "image", &class, &inline_style, &attrs, ctx)?;
             let source = parse_image_source(path, url, query, query_count, aspect_ratio)?;
             let mut image_node = image();
             image_node = match source {
@@ -2094,15 +2088,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             attrs,
             ..
         } => {
-            let mut style = resolve_style_for(
-                &id,
-                "video",
-                class.as_deref(),
-                inline_style.as_deref(),
-                &attrs,
-                ctx.self_slot,
-                ctx,
-            );
+            let mut style = element_style(&id, "video", &class, &inline_style, &attrs, ctx)?;
             // 计时媒体同是 clip：窗外隐藏（timeline 的 act4 根级视频 21.0–26.7s
             // 窗外仍盖在 act5 之上）。
             if ctx.html_frontend {
@@ -2110,7 +2096,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 style.clip_duration = data_duration;
                 timed_clip_visible(&mut style, ctx);
             }
-            attach_driver(&mut style, &id, ctx)?;
             let source = match url {
                 Some(u) => VideoSource::Url(u),
                 None => VideoSource::Path(path.unwrap_or_default()),
@@ -2152,16 +2137,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             attrs,
             ..
         } => {
-            let mut style = resolve_style_for(
-                &id,
-                "div",
-                class.as_deref(),
-                inline_style.as_deref(),
-                &attrs,
-                ctx.self_slot,
-                ctx,
-            );
-            attach_driver(&mut style, &id, ctx)?;
+            let style = element_style(&id, "div", &class, &inline_style, &attrs, ctx)?;
             let source = match (path, url) {
                 (Some(p), None) => crate::parse::primitives::LottieSource::Path(p),
                 (None, Some(u)) => crate::parse::primitives::LottieSource::Url(u),
@@ -2189,16 +2165,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             attrs,
             ..
         } => {
-            let mut style = resolve_style_for(
-                &id,
-                "path",
-                class.as_deref(),
-                inline_style.as_deref(),
-                &attrs,
-                ctx.self_slot,
-                ctx,
-            );
-            attach_driver(&mut style, &id, ctx)?;
+            let style = element_style(&id, "path", &class, &inline_style, &attrs, ctx)?;
             let view_box = view_box.as_deref().map(parse_view_box_attr).transpose()?;
             let mut path_node = path(d);
             if let Some(vb) = view_box {
@@ -2221,16 +2188,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
         } => {
             // 选择器按 svg 标签匹配（`#cursor svg { width: 100% }` 这类后代
             // 类型选择器）；按 div 匹配会让 svg 的 CSS 尺寸整条落空。
-            let mut style = resolve_style_for(
-                &id,
-                "svg",
-                class.as_deref(),
-                inline_style.as_deref(),
-                &attrs,
-                ctx.self_slot,
-                ctx,
-            );
-            attach_driver(&mut style, &id, ctx)?;
+            let style = element_style(&id, "svg", &class, &inline_style, &attrs, ctx)?;
             // 内联 markup 不落盘、无文件语义：src 仅在文件模式参与 base_dir 解析。
             let resolved_src = if inline.is_some() {
                 PathBuf::new()
@@ -2282,16 +2240,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             attrs,
             ..
         } => {
-            let mut style = resolve_style_for(
-                &id,
-                "div",
-                class.as_deref(),
-                inline_style.as_deref(),
-                &attrs,
-                ctx.self_slot,
-                ctx,
-            );
-            attach_driver(&mut style, &id, ctx)?;
+            let style = element_style(&id, "div", &class, &inline_style, &attrs, ctx)?;
 
             // 子元素分流：场景 vs transition（保持文档顺序）。
             let mut scenes: Vec<DomElement> = Vec::new();

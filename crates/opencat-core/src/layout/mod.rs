@@ -155,7 +155,7 @@ impl LayoutSession {
             let mut fixes = Vec::new();
             // 诊断计时挂 debug 开关：std Instant 在 wasm32 平台 panic（无
             // 时间源），不能无条件取墙钟。
-            let layout_debug = std::env::var("OC_LAYOUT_DEBUG").as_deref() == Ok("1");
+            let layout_debug = crate::env::is("OC_LAYOUT_DEBUG", "1");
             let solve_started = layout_debug.then(std::time::Instant::now);
             // 热启动预置：上帧收敛的 AbsSizeFix 定长先行写入，首趟 want 即
             // 与现值一致、不再登记 fix——稳态帧单趟收敛（原本逐帧 2–4 趟）。
@@ -205,7 +205,7 @@ impl LayoutSession {
                     if let Some(height) = fix.height {
                         style.size.height = Dimension::length(height);
                     }
-                    if std::env::var("OC_LAYOUT_DEBUG").as_deref() == Ok("2") {
+                    if crate::env::is("OC_LAYOUT_DEBUG", "2") {
                         let l = self.taffy.layout(fix.node).map(|l| l.size).ok();
                         eprintln!(
                             "[apply] node={:?} set=({:?},{:?}) style_h={:?} min_h={:?} aspect={:?} laid={:?}",
@@ -1114,7 +1114,7 @@ fn build_layout_tree_at(
                 pb_y,
             );
             if width.is_some() || height.is_some() {
-                if std::env::var("OC_LAYOUT_DEBUG").as_deref() == Ok("2") {
+                if crate::env::is("OC_LAYOUT_DEBUG", "2") {
                     eprintln!(
                         "[fix] abs-static id={} width={:?} height={:?} cur={:?}",
                         element_child.style.id,
@@ -1339,7 +1339,7 @@ fn inline_formatting_pass(
         }
     }
 
-    if std::env::var("OC_LAYOUT_DEBUG").as_deref() == Ok("3") {
+    if crate::env::is("OC_LAYOUT_DEBUG", "3") {
         let desc: Vec<String> = items
             .iter()
             .zip(&ordered)
@@ -1447,7 +1447,7 @@ fn inline_formatting_pass(
             } else {
                 height
             };
-            if std::env::var("OC_LAYOUT_DEBUG").as_deref() == Ok("2") {
+            if crate::env::is("OC_LAYOUT_DEBUG", "2") {
                 eprintln!(
                     "[fix] inline-height id={} width={width_fix:?} h_bb={height} rect_h={} d={height_diff} size={size} padb=({top},{bottom})",
                     element.style.id, rect.height,
@@ -1460,7 +1460,7 @@ fn inline_formatting_pass(
             });
         }
     } else if let Some(width) = width_fix {
-        if std::env::var("OC_LAYOUT_DEBUG").as_deref() == Ok("2") {
+        if crate::env::is("OC_LAYOUT_DEBUG", "2") {
             eprintln!("[fix] inline-width id={} width={width:?}", element.style.id);
         }
         fixes.push(AbsSizeFix {

@@ -468,7 +468,7 @@ impl WgpuStreamExecutor {
                 }))
                 .map_err(|e| adapter_pick_error(&instance, backends, e))?;
             let info = adapter.get_info();
-            if std::env::var_os("OC_FRAME_TIMING").is_some() {
+            if opencat_core::env::flag("OC_FRAME_TIMING") {
                 static WGPU_LOGGED: std::sync::Once = std::sync::Once::new();
                 WGPU_LOGGED.call_once(|| {
                     eprintln!(
@@ -631,10 +631,10 @@ fn metal_handoff(
     sink: &mut MetalStreamSink,
 ) -> std::result::Result<u64, String> {
     let outcome: std::result::Result<u64, String> = (|| {
-        if std::env::var_os("OC_FORCE_CPU_STREAM").is_some() {
+        if opencat_core::env::flag("OC_FORCE_CPU_STREAM") {
             return Err("oc-force-cpu-stream".to_string());
         }
-        if std::env::var_os("OC_DUMP_STREAM_OUTPUT").is_some() {
+        if opencat_core::env::flag("OC_DUMP_STREAM_OUTPUT") {
             return Err("oc-dump-stream-output".to_string());
         }
         if alpha > 1 {
@@ -689,7 +689,7 @@ fn metal_handoff(
             Box::new(out_tex.clone()),
         )
     })();
-    if std::env::var_os("OC_FRAME_TIMING").is_some() {
+    if opencat_core::env::flag("OC_FRAME_TIMING") {
         static HANDOFF_LOGGED: std::sync::Once = std::sync::Once::new();
         HANDOFF_LOGGED.call_once(|| match &outcome {
             Ok(token) => eprintln!(
@@ -749,7 +749,7 @@ fn execute_stream(
     let ops = &stream.ops.ops;
     let bytes: &[u8] = &stream.ops.bytes;
     let ranges = &stream.ops.byte_ranges;
-    if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+    if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
         eprintln!(
             "[wgpu-dump] stream '{}' {}x{} ops={} bytes={} ranges={}",
             stream.target_id,
@@ -802,7 +802,7 @@ fn execute_stream(
                 .to_vec()
         };
         i += payload.len();
-        if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+        if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
             eprintln!(
                 "[wgpu-dump] op@{} opcode={} payload={:02x?}",
                 i - 1 - payload.len(),
@@ -841,7 +841,7 @@ fn execute_stream(
             }
             W::CANVAS_GET_CURRENT_TEXTURE => {
                 let h = u32(&payload, 0)?;
-                if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+                if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                     eprintln!("[wg-copy] insert canvas tex {h}");
                 }
                 frame.out_handle = Some(h);
@@ -1068,7 +1068,7 @@ fn execute_stream(
                 let handle = u32(&payload, 0)?;
                 let r = u32(&payload, 4)? as usize;
                 let raw = std::str::from_utf8(range(bytes, ranges, r)?)?;
-                if let Some(dir) = std::env::var_os("OC_DUMP_WGPU_STREAM") {
+                if let Some(dir) = opencat_core::env::value("OC_DUMP_WGPU_STREAM") {
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = std::fs::write(
                         std::path::Path::new(&dir).join(format!("shader-{handle}.wgsl")),
@@ -1090,7 +1090,7 @@ fn execute_stream(
                 let handle = u32(&payload, 0)?;
                 let r = u32(&payload, 4)? as usize;
                 let v: Value = json_at(r, bytes, ranges)?;
-                if let Some(dir) = std::env::var_os("OC_DUMP_WGPU_STREAM") {
+                if let Some(dir) = opencat_core::env::value("OC_DUMP_WGPU_STREAM") {
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = std::fs::write(
                         std::path::Path::new(&dir).join(format!("pipe-{handle}.json")),
@@ -1205,7 +1205,7 @@ fn execute_stream(
                 let offset = u64at(&payload, 4)?;
                 let r = u32(&payload, 12)? as usize;
                 let data = range(bytes, ranges, r)?;
-                if let Some(dir) = std::env::var_os("OC_DUMP_WGPU_STREAM") {
+                if let Some(dir) = opencat_core::env::value("OC_DUMP_WGPU_STREAM") {
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = std::fs::write(
                         std::path::Path::new(&dir).join(format!("buf-{buffer}.bin")),
@@ -1259,7 +1259,7 @@ fn execute_stream(
                         cmd_bufs.push(cb);
                     }
                 }
-                if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+                if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                     eprintln!("[wg-enc] submit {} cmd_bufs", cmd_bufs.len());
                 }
                 rt.queue.submit(cmd_bufs);
@@ -1359,7 +1359,7 @@ fn execute_stream(
     }
 
     // ── 回填：CPU readback → entry.rgba（gpu=None）────────────────────
-    if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+    if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
         eprintln!("[wg-copy] readback out_texture");
     }
     // ── fake-resolve 帧尾直通：G2 的 t2t copy（pass 画 offscreen→画布
@@ -1434,7 +1434,7 @@ fn execute_stream(
         }
     }
     let rgba = readback_rgba(rt, res, &out_tex)?;
-    if let Some(dir) = std::env::var_os("OC_DUMP_STREAM_OUTPUT") {
+    if let Some(dir) = opencat_core::env::value("OC_DUMP_STREAM_OUTPUT") {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(
             std::path::Path::new(&dir)
@@ -1483,7 +1483,7 @@ fn finish_encoder(
     let Some(seg_ids) = frame.encoders.remove(&enc) else {
         return Ok(None);
     };
-    if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+    if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
         eprintln!("[wg-enc] finish enc={enc} segs={seg_ids:?}");
     }
     let name = format!("opencat-enc-{enc}");
@@ -1498,7 +1498,7 @@ fn finish_encoder(
             SegKind::Copy => {
                 // encoder 级拷贝段：命令直接打 encoder（纹理拷贝的描述符
                 // 在流字节里，重放时带上下文重解析）。
-                if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+                if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                     eprintln!("[wg-enc] enc={enc} copy-seg {} cmds", seg.cmds.len());
                 }
                 for (op, p) in &seg.cmds {
@@ -1597,7 +1597,7 @@ fn apply_compute_pass_cmd(
         }
         W::PASS_SET_BIND_GROUP | W::PASS_SET_BIND_GROUP_DYNAMIC => {
             let (idx, bg) = (u32(p, 4)?, u32(p, 8)?);
-            if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+            if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                 eprintln!(
                     "[wg-cpass] setBG idx={idx} bg={bg} desc={:?}",
                     res.bind_group_desc.get(&bg)
@@ -1617,7 +1617,7 @@ fn apply_compute_pass_cmd(
         // {pass, x(4), y(8), z(12)}
         W::PASS_DISPATCH_WORKGROUPS => {
             let (x, y, z) = (u32(p, 4)?, u32(p, 8)?, u32(p, 12)?);
-            if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+            if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                 eprintln!(
                     "[wg-cpass] dispatch pp={:?} {}x{}x{}",
                     cur_pipeline, x, y, z
@@ -1687,7 +1687,7 @@ fn apply_encoder_copy(
             };
             match opcode {
                 W::ENC_COPY_TEXTURE_TO_TEXTURE => {
-                    if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+                    if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                         let dsth = h_of(dst_v.get("texture").unwrap())?;
                         eprintln!(
                             "[wg-copy] t2t src={} dst={dsth} dst_usage={:?} size={:?}",
@@ -1762,7 +1762,7 @@ fn apply_pass_cmd(
         }
         W::PASS_SET_BIND_GROUP | W::PASS_SET_BIND_GROUP_DYNAMIC => {
             let (idx, bg) = (u32(p, 4)?, u32(p, 8)?);
-            if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+            if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                 eprintln!(
                     "[wg-pass] setBG idx={idx} bg={bg} desc={:?}",
                     res.bind_group_desc.get(&bg)
@@ -1783,7 +1783,7 @@ fn apply_pass_cmd(
             }
         }
         W::PASS_SET_VERTEX_BUFFER => {
-            if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+            if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                 eprintln!(
                     "[wg-pass] setVB slot={} buf={} off={}",
                     u32(p, 4)?,
@@ -1838,7 +1838,7 @@ fn apply_pass_cmd(
         }
         // {pass, vertices(4), instances(8), first_vertex(12), first_instance(16)}
         W::PASS_DRAW => {
-            if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+            if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                 eprintln!(
                     "[wg-pass] draw pp={:?} vc={} ic={} fv={} fi={}",
                     cur_pipeline,
@@ -1860,7 +1860,7 @@ fn apply_pass_cmd(
         }
         // {pass, indices(4), instances(8), first_index(12), base_vertex: i32(16), first_instance(20)}
         W::PASS_DRAW_INDEXED => {
-            if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+            if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                 eprintln!(
                     "[wg-pass] drawIdx pp={:?} idx={} ic={} fi0={} bv={} fi={}",
                     cur_pipeline,
@@ -2283,7 +2283,7 @@ impl WgpuResources {
                     .unwrap_or(u32::MAX);
                     if let Some(vs_code) = self.shader_codes.get(&vs_handle) {
                         let _hit = Self::fragment_inputs_missing_vertex_outputs(code, vs_code);
-                        if std::env::var_os("OC_DUMP_WGPU_STREAM").is_some() {
+                        if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                             eprintln!("[wg-cov] fs={fs_handle} vs={vs_handle} hit={_hit}");
                         }
                         if _hit {

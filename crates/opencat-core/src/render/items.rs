@@ -155,16 +155,30 @@ pub(crate) fn spread_radius(radius: &BorderRadius, spread: f32) -> BorderRadius 
 }
 
 fn push_rrect_path(builder: &mut DrawOpBuilder, r: Rect4, radii: Radii4) {
+    builder.push(DrawOp::BeginPath);
+    push_rrect_path_ops(
+        builder,
+        r,
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    );
+}
+
+pub(crate) fn push_rrect_path_ops(
+    builder: &mut DrawOpBuilder,
+    r: Rect4,
+    tl: f32,
+    tr: f32,
+    br: f32,
+    bl: f32,
+) {
     let x = r.x;
     let y = r.y;
     let x1 = x + r.width;
     let y1 = y + r.height;
-    let tl = radii.top_left;
-    let tr = radii.top_right;
-    let br = radii.bottom_right;
-    let bl = radii.bottom_left;
 
-    builder.push(DrawOp::BeginPath);
     builder.push(DrawOp::Path(PathOp::MoveTo { x: x + tl, y }));
     builder.push(DrawOp::Path(PathOp::LineTo { x: x1 - tr, y }));
     if tr > 0.0 {
@@ -338,8 +352,20 @@ pub fn draw_node_border(
 
     let stroke_style = border_style.unwrap_or_default();
 
-    // 四条边同色走整圈填充（抗锯齿质量最好）；分边异色只能逐边描。
-    if side_colors != [side_colors[0]; 4] {
+    // 四条边同色且 Solid 走整圈填充（抗锯齿质量最好）；否则只能逐边描。
+    if side_colors == [side_colors[0]; 4] && matches!(stroke_style, BorderStyle::Solid) {
+        draw_border_fill_ring(
+            builder,
+            rect,
+            radius,
+            top_w,
+            right_w,
+            bottom_w,
+            left_w,
+            &side_colors[0],
+            blur_sigma,
+        );
+    } else {
         draw_per_side_borders(
             builder,
             rect,
@@ -352,38 +378,31 @@ pub fn draw_node_border(
             &stroke_style,
             blur_sigma,
         );
-        return;
     }
+}
 
-    match stroke_style {
-        BorderStyle::Solid => {
-            draw_border_fill_ring(
-                builder,
-                rect,
-                radius,
-                top_w,
-                right_w,
-                bottom_w,
-                left_w,
-                &side_colors[0],
-                blur_sigma,
-            );
-        }
-        BorderStyle::Dashed | BorderStyle::Dotted => {
-            draw_per_side_borders(
-                builder,
-                rect,
-                radius,
-                top_w,
-                right_w,
-                bottom_w,
-                left_w,
-                &side_colors,
-                &stroke_style,
-                blur_sigma,
-            );
-        }
-    }
+macro_rules! draw_style_border {
+    ($builder:expr, $rect:expr, $style:expr) => {
+        draw_node_border(
+            $builder,
+            $rect,
+            &$style.border_radius,
+            $style.border_width,
+            $style.border_top_width,
+            $style.border_right_width,
+            $style.border_bottom_width,
+            $style.border_left_width,
+            $style.border_color,
+            [
+                $style.border_top_color,
+                $style.border_right_color,
+                $style.border_bottom_color,
+                $style.border_left_color,
+            ],
+            $style.border_style,
+            None,
+        )
+    };
 }
 
 fn draw_border_fill_ring(
@@ -837,25 +856,7 @@ pub fn render_rect(ctx: &mut RenderCtx, item: &RectDisplayItem) -> Result<(), Re
         draw_inset_shadow(builder, bounds, &style.border_radius, shadow);
     }
 
-    draw_node_border(
-        builder,
-        &rect,
-        &style.border_radius,
-        style.border_width,
-        style.border_top_width,
-        style.border_right_width,
-        style.border_bottom_width,
-        style.border_left_width,
-        style.border_color,
-        [
-            style.border_top_color,
-            style.border_right_color,
-            style.border_bottom_color,
-            style.border_left_color,
-        ],
-        style.border_style,
-        None,
-    );
+    draw_style_border!(builder, &rect, style);
 
     builder.push(DrawOp::Restore);
     Ok(())
@@ -1421,25 +1422,7 @@ pub fn render_bitmap(ctx: &mut RenderCtx, item: &BitmapDisplayItem) -> Result<()
         draw_inset_shadow(builder, item.bounds, &style.border_radius, shadow);
     }
 
-    draw_node_border(
-        builder,
-        &dst,
-        &style.border_radius,
-        style.border_width,
-        style.border_top_width,
-        style.border_right_width,
-        style.border_bottom_width,
-        style.border_left_width,
-        style.border_color,
-        [
-            style.border_top_color,
-            style.border_right_color,
-            style.border_bottom_color,
-            style.border_left_color,
-        ],
-        style.border_style,
-        None,
-    );
+    draw_style_border!(builder, &dst, style);
 
     builder.push(DrawOp::Restore);
     Ok(())
@@ -1511,25 +1494,7 @@ pub fn render_lottie(
         draw_inset_shadow(builder, item.bounds, &style.border_radius, shadow);
     }
 
-    draw_node_border(
-        builder,
-        &lottie_dst,
-        &style.border_radius,
-        style.border_width,
-        style.border_top_width,
-        style.border_right_width,
-        style.border_bottom_width,
-        style.border_left_width,
-        style.border_color,
-        [
-            style.border_top_color,
-            style.border_right_color,
-            style.border_bottom_color,
-            style.border_left_color,
-        ],
-        style.border_style,
-        None,
-    );
+    draw_style_border!(builder, &lottie_dst, style);
 
     builder.push(DrawOp::Restore);
     Ok(())

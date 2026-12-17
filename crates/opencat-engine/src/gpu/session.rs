@@ -38,7 +38,7 @@ impl GlSession {
                 crate::gpu::angle::load_proc(name.to_str().unwrap_or(""))
             })
         };
-        if std::env::var_os("OC_FRAME_TIMING").is_some() {
+        if opencat_core::env::flag("OC_FRAME_TIMING") {
             static GL_LOGGED: std::sync::Once = std::sync::Once::new();
             GL_LOGGED.call_once(|| {
                 if let Some((vendor, renderer, version)) = crate::gpu::angle::gl_info() {

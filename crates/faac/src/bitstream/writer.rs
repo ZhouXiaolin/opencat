@@ -9,8 +9,6 @@
 
 /// Bits per byte.
 pub const BYTE_NUMBIT: i32 = 8;
-/// Bits in an `unsigned long` on the original C side.
-pub const LONG_NUMBIT: i32 = 32;
 
 /// Helpers for converting bit counts to byte counts (matches C `bit2byte`).
 #[inline]
@@ -53,10 +51,7 @@ pub const LEN_BYTE: i32 = 8;
 
 pub const ID_SCE: u64 = 0;
 pub const ID_CPE: u64 = 1;
-pub const ID_CCE: u64 = 2;
 pub const ID_LFE: u64 = 3;
-pub const ID_DSE: u64 = 4;
-pub const ID_PCE: u64 = 5;
 pub const ID_FIL: u64 = 6;
 pub const ID_END: u64 = 7;
 
@@ -167,12 +162,6 @@ impl<'a> BitStream<'a> {
             self.put_bit(0, 1);
         }
         j
-    }
-
-    /// Count-only variant: returns how many padding bits would be added given
-    /// `bits_so_far`, without touching the stream.
-    pub fn byte_align_count(bits_so_far: i32) -> i32 {
-        (8 - (bits_so_far % 8)) % 8
     }
 }
 

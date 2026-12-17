@@ -15,16 +15,7 @@ use crate::text::{
 };
 
 use super::drop_shadow_to_image_filter;
-use super::{RenderCtx, RenderError};
-
-fn display_rect_to_rect4(r: DisplayRect) -> Rect4 {
-    Rect4 {
-        x: r.x,
-        y: r.y,
-        width: r.width,
-        height: r.height,
-    }
-}
+use super::{RenderCtx, RenderError, display_rect_to_rect4};
 
 fn display_rect_to_kurbo(r: DisplayRect) -> crate::canvas::Rect {
     crate::canvas::Rect::new(
@@ -112,6 +103,34 @@ fn text_fill_is_shader(item: &TextDisplayItem) -> bool {
     item.text_fill.is_some()
 }
 
+fn map_glyph_command(cmd: &Command, s: f32, origin_x: f32, origin_y: f32) -> PathOp {
+    let map = |p: (f32, f32)| (p.0 * s + origin_x, -p.1 * s + origin_y);
+    match cmd {
+        Command::MoveTo(p) => {
+            let (x, y) = map((p.x, p.y));
+            PathOp::MoveTo { x, y }
+        }
+        Command::LineTo(p) => {
+            let (x, y) = map((p.x, p.y));
+            PathOp::LineTo { x, y }
+        }
+        Command::QuadTo(c, p) => {
+            let (cx, cy) = map((c.x, c.y));
+            let (x, y) = map((p.x, p.y));
+            PathOp::QuadTo { cx, cy, x, y }
+        }
+        Command::CurveTo(c1, c2, p) => {
+            let (c1x, c1y) = map((c1.x, c1.y));
+            let (c2x, c2y) = map((c2.x, c2.y));
+            let (x, y) = map((p.x, p.y));
+            PathOp::CubicTo {
+                c1x, c1y, c2x, c2y, x, y,
+            }
+        }
+        Command::Close => PathOp::Close,
+    }
+}
+
 /// Glyph outline with the placement transform folded in: `(p * s + origin)`,
 /// y negated (font space is y-up). Used for gradient text so the shader sees
 /// one stable coordinate system across all glyphs.
@@ -123,38 +142,9 @@ fn build_glyph_path_placed(
     origin_y: f32,
 ) -> EncodedPath {
     let s = scale * draw_scale;
-    let map = |p: (f32, f32)| (p.0 * s + origin_x, -p.1 * s + origin_y);
     let ops = commands
         .iter()
-        .map(|cmd| match cmd {
-            Command::MoveTo(p) => {
-                let (x, y) = map((p.x, p.y));
-                PathOp::MoveTo { x, y }
-            }
-            Command::LineTo(p) => {
-                let (x, y) = map((p.x, p.y));
-                PathOp::LineTo { x, y }
-            }
-            Command::QuadTo(c, p) => {
-                let (cx, cy) = map((c.x, c.y));
-                let (x, y) = map((p.x, p.y));
-                PathOp::QuadTo { cx, cy, x, y }
-            }
-            Command::CurveTo(c1, c2, p) => {
-                let (c1x, c1y) = map((c1.x, c1.y));
-                let (c2x, c2y) = map((c2.x, c2.y));
-                let (x, y) = map((p.x, p.y));
-                PathOp::CubicTo {
-                    c1x,
-                    c1y,
-                    c2x,
-                    c2y,
-                    x,
-                    y,
-                }
-            }
-            Command::Close => PathOp::Close,
-        })
+        .map(|cmd| map_glyph_command(cmd, s, origin_x, origin_y))
         .collect();
     EncodedPath {
         fill_type: FillType::Winding,
@@ -181,41 +171,6 @@ fn glyph_stroke_paint(stroke: &TextStroke) -> PaintSpec {
         color_filter: None,
         mask_filter: None,
         path_effect: None,
-    }
-}
-
-fn build_glyph_path(commands: &[Command], scale: f32) -> EncodedPath {
-    let ops = commands
-        .iter()
-        .map(|cmd| match cmd {
-            Command::MoveTo(p) => PathOp::MoveTo {
-                x: p.x * scale,
-                y: -p.y * scale,
-            },
-            Command::LineTo(p) => PathOp::LineTo {
-                x: p.x * scale,
-                y: -p.y * scale,
-            },
-            Command::QuadTo(c, p) => PathOp::QuadTo {
-                cx: c.x * scale,
-                cy: -c.y * scale,
-                x: p.x * scale,
-                y: -p.y * scale,
-            },
-            Command::CurveTo(c1, c2, p) => PathOp::CubicTo {
-                c1x: c1.x * scale,
-                c1y: -c1.y * scale,
-                c2x: c2.x * scale,
-                c2y: -c2.y * scale,
-                x: p.x * scale,
-                y: -p.y * scale,
-            },
-            Command::Close => PathOp::Close,
-        })
-        .collect();
-    EncodedPath {
-        fill_type: FillType::Winding,
-        ops,
     }
 }
 
@@ -310,21 +265,15 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
                         let encoded =
                             build_glyph_path_placed(commands, unscale, draw_scale, abs_x, abs_y);
                         let path_id = builder.intern_path(encoded);
-                        if let Some(stroke_id) = stroke_paint_id {
+                        for paint in stroke_paint_id.into_iter().chain(paint_ids.iter().copied()) {
                             builder.push(DrawOp::DrawPath {
                                 path: path_id,
-                                paint: stroke_id,
-                            });
-                        }
-                        for &paint_id in &paint_ids {
-                            builder.push(DrawOp::DrawPath {
-                                path: path_id,
-                                paint: paint_id,
+                                paint,
                             });
                         }
                         continue;
                     }
-                    let encoded = build_glyph_path(commands, unscale);
+                    let encoded = build_glyph_path_placed(commands, unscale, 1.0, 0.0, 0.0);
                     let path_id = builder.intern_path(encoded);
                     builder.push(DrawOp::Save);
                     builder.push(DrawOp::Translate { x: abs_x, y: abs_y });
@@ -334,16 +283,10 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
                             y: draw_scale,
                         });
                     }
-                    if let Some(stroke_id) = stroke_paint_id {
+                    for paint in stroke_paint_id.into_iter().chain(paint_ids.iter().copied()) {
                         builder.push(DrawOp::DrawPath {
                             path: path_id,
-                            paint: stroke_id,
-                        });
-                    }
-                    for &paint_id in &paint_ids {
-                        builder.push(DrawOp::DrawPath {
-                            path: path_id,
-                            paint: paint_id,
+                            paint,
                         });
                     }
                     builder.push(DrawOp::Restore);
@@ -463,40 +406,9 @@ fn emit_glyph_clip(
                 continue;
             };
             let draw_scale = item.style.text_px / *upem;
+            let s = (*upem / item.style.text_px) * draw_scale;
             for command in commands {
-                let unscale = *upem / item.style.text_px;
-                let s = unscale * draw_scale;
-                let map = |p: (f32, f32)| (p.0 * s + abs_x, -p.1 * s + abs_y);
-                let op = match command {
-                    Command::MoveTo(p) => {
-                        let (x, y) = map((p.x, p.y));
-                        PathOp::MoveTo { x, y }
-                    }
-                    Command::LineTo(p) => {
-                        let (x, y) = map((p.x, p.y));
-                        PathOp::LineTo { x, y }
-                    }
-                    Command::QuadTo(c, p) => {
-                        let (cx, cy) = map((c.x, c.y));
-                        let (x, y) = map((p.x, p.y));
-                        PathOp::QuadTo { cx, cy, x, y }
-                    }
-                    Command::CurveTo(c1, c2, p) => {
-                        let (c1x, c1y) = map((c1.x, c1.y));
-                        let (c2x, c2y) = map((c2.x, c2.y));
-                        let (x, y) = map((p.x, p.y));
-                        PathOp::CubicTo {
-                            c1x,
-                            c1y,
-                            c2x,
-                            c2y,
-                            x,
-                            y,
-                        }
-                    }
-                    Command::Close => PathOp::Close,
-                };
-                builder.push(DrawOp::Path(op));
+                builder.push(DrawOp::Path(map_glyph_command(command, s, abs_x, abs_y)));
             }
         }
     }
@@ -578,7 +490,7 @@ fn render_text_with_unit_overrides(
                     GlyphData::Outline(commands, upem) => {
                         let draw_scale = item.style.text_px / *upem;
                         let unscale = *upem / item.style.text_px;
-                        let encoded = build_glyph_path(commands, unscale);
+                        let encoded = build_glyph_path_placed(commands, unscale, 1.0, 0.0, 0.0);
                         let (bx, by, bw, bh) = outline_bounds(commands, unscale);
                         let gx = abs_x + bx * draw_scale;
                         let gy = abs_y + by * draw_scale;

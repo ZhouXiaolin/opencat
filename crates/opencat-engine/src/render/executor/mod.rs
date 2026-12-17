@@ -64,6 +64,7 @@ pub struct EngineDrawExecutor {
     pub(crate) backdrop_next: usize,
     /// 预录前缀期间为真：此时 `SaveBackdropLayer` 走原始 Skia 路径且不消费槽位。
     pub(crate) backdrop_building: bool,
+    pub(crate) backdrop_skip_before: Option<usize>,
     /// svg `<mask>` 的 coverage 栈（全帧 skia Image，rgb=0、a=coverage）。
     /// MaskClip 时折算入栈；所在层 Restore 前以 DstIn blend 画回层上——
     /// 全程 canvas API 无像素拷贝。
@@ -101,6 +102,7 @@ impl EngineDrawExecutor {
             backdrop_pictures: Vec::new(),
             backdrop_next: 0,
             backdrop_building: false,
+            backdrop_skip_before: None,
             mask_stack: Vec::new(),
             layer_marks: Vec::new(),
             mask_replay: 0,
@@ -144,6 +146,7 @@ impl EngineDrawExecutor {
         self.mask_stack.clear();
         self.layer_marks.clear();
         self.mask_replay = 0;
+        self.backdrop_skip_before = None;
         self.probe_stack.clear();
         self.probe_popped = None;
         self.probe_window = None;

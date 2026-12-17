@@ -6,8 +6,8 @@ use crate::script::ScriptTextSource;
 use crate::script::mutations::{CanvasMutations, NodeStyleMutations, StyleMutations};
 use crate::script::tree::TreeOverlay;
 use crate::script::{
-    align_items_from_name, flex_direction_from_name, justify_content_from_name,
-    object_fit_from_name, position_from_name, text_align_from_name,
+    align_items_from_name, blend_mode_from_name, flex_direction_from_name,
+    justify_content_from_name, object_fit_from_name, position_from_name, text_align_from_name,
 };
 use crate::style::{
     BorderStyle, ClipPath, CssFilter, CssFilterKind, FontWeight, NodeStyle, Transform,
@@ -267,7 +267,7 @@ fn clip_path_from_value(value: &serde_json::Value) -> Option<Option<ClipPath>> {
 /// `read_style_value`/`write_style_value` 的属性名→字段映射只在这一层。
 #[derive(Default)]
 struct StyleStore {
-    styles: HashMap<String, NodeStyleMutations>,
+    styles: HashMap<String, std::sync::Arc<NodeStyleMutations>>,
     /// Base-style values keyed by (node_id, property_name), set once before
     /// scripts run. Not cleared during reset_for_frame so read_style_value
     /// always sees Tailwind/className defaults. Stores JSON values (f32, string, etc.)
@@ -667,7 +667,8 @@ impl StyleStore {
             }
             _ => None,
         };
-        let entry = self.styles.entry(id.to_string()).or_default();
+        let entry =
+            std::sync::Arc::make_mut(self.styles.entry(id.to_string()).or_default());
         // 自定义属性（`--x`）：原文入表，resolve 期挂上变量继承链重算 var()。
         if property.starts_with("--") {
             let text = match &value {
@@ -746,6 +747,40 @@ impl StyleStore {
                     entry.transform_css = Some(s.to_string());
                 }
             }
+            "perspective" => match value.as_str() {
+                Some(s) if s.trim().is_empty() || s.trim().eq_ignore_ascii_case("none") => {
+                    entry.perspective = None;
+                }
+                _ => {
+                    if let Some(v) = num_from_value(&value) {
+                        entry.perspective = Some(v);
+                    }
+                }
+            },
+            "transformStyle" | "transform-style" => {
+                if let Some(s) = value.as_str() {
+                    let s = s.trim();
+                    if s.is_empty() {
+                        entry.transform_style_preserve_3d = None;
+                    } else if s.eq_ignore_ascii_case("preserve-3d") {
+                        entry.transform_style_preserve_3d = Some(true);
+                    } else if s.eq_ignore_ascii_case("flat") {
+                        entry.transform_style_preserve_3d = Some(false);
+                    }
+                }
+            }
+            "backfaceVisibility" | "backface-visibility" => {
+                if let Some(s) = value.as_str() {
+                    let s = s.trim();
+                    if s.is_empty() {
+                        entry.backface_visibility_hidden = None;
+                    } else if s.eq_ignore_ascii_case("hidden") {
+                        entry.backface_visibility_hidden = Some(true);
+                    } else if s.eq_ignore_ascii_case("visible") {
+                        entry.backface_visibility_hidden = Some(false);
+                    }
+                }
+            }
             "left" => {
                 entry.inset_left_pct = pct_from_value(&value);
                 entry.inset_left = entry
@@ -777,6 +812,53 @@ impl StyleStore {
                     .is_none()
                     .then(|| num_from_value(&value))
                     .flatten();
+            }
+            "inset" => {
+                if let Some(s) = value.as_str() {
+                    let parts: Vec<&str> = s.split_whitespace().collect();
+                    if parts.is_empty() {
+                        entry.inset_left = None;
+                        entry.inset_top = None;
+                        entry.inset_right = None;
+                        entry.inset_bottom = None;
+                        entry.inset_left_pct = None;
+                        entry.inset_top_pct = None;
+                        entry.inset_right_pct = None;
+                        entry.inset_bottom_pct = None;
+                    } else if parts.len() <= 4 {
+                        let sides = match parts.len() {
+                            1 => [parts[0], parts[0], parts[0], parts[0]],
+                            2 => [parts[0], parts[1], parts[0], parts[1]],
+                            3 => [parts[0], parts[1], parts[2], parts[1]],
+                            _ => [parts[0], parts[1], parts[2], parts[3]],
+                        };
+                        let slots = [
+                            (&mut entry.inset_top, &mut entry.inset_top_pct),
+                            (&mut entry.inset_right, &mut entry.inset_right_pct),
+                            (&mut entry.inset_bottom, &mut entry.inset_bottom_pct),
+                            (&mut entry.inset_left, &mut entry.inset_left_pct),
+                        ];
+                        for ((slot, slot_pct), tok) in slots.into_iter().zip(sides) {
+                            let v = serde_json::Value::String(tok.to_string());
+                            if let Some(p) = pct_from_value(&v) {
+                                *slot_pct = Some(p);
+                                *slot = None;
+                            } else if let Some(x) = num_from_value(&v) {
+                                *slot = Some(x);
+                                *slot_pct = None;
+                            }
+                        }
+                    }
+                } else if let Some(n) = value.as_f64() {
+                    entry.inset_top = Some(n as f32);
+                    entry.inset_right = Some(n as f32);
+                    entry.inset_bottom = Some(n as f32);
+                    entry.inset_left = Some(n as f32);
+                    entry.inset_top_pct = None;
+                    entry.inset_right_pct = None;
+                    entry.inset_bottom_pct = None;
+                    entry.inset_left_pct = None;
+                }
             }
             "width" => {
                 // 长度解析不出时保持上一次写入：浏览器对无效值（GSAP 拼出
@@ -968,6 +1050,46 @@ impl StyleStore {
                     entry.border_color = color_token_from_script_string(s);
                 }
             }
+            "borderTopColor" | "border-top-color" => {
+                if let Some(s) = value.as_str() {
+                    let s = s.trim();
+                    if s.is_empty() {
+                        entry.border_top_color = None;
+                    } else if let Some(c) = color_token_from_script_string(s) {
+                        entry.border_top_color = Some(c);
+                    }
+                }
+            }
+            "borderRightColor" | "border-right-color" => {
+                if let Some(s) = value.as_str() {
+                    let s = s.trim();
+                    if s.is_empty() {
+                        entry.border_right_color = None;
+                    } else if let Some(c) = color_token_from_script_string(s) {
+                        entry.border_right_color = Some(c);
+                    }
+                }
+            }
+            "borderBottomColor" | "border-bottom-color" => {
+                if let Some(s) = value.as_str() {
+                    let s = s.trim();
+                    if s.is_empty() {
+                        entry.border_bottom_color = None;
+                    } else if let Some(c) = color_token_from_script_string(s) {
+                        entry.border_bottom_color = Some(c);
+                    }
+                }
+            }
+            "borderLeftColor" | "border-left-color" => {
+                if let Some(s) = value.as_str() {
+                    let s = s.trim();
+                    if s.is_empty() {
+                        entry.border_left_color = None;
+                    } else if let Some(c) = color_token_from_script_string(s) {
+                        entry.border_left_color = Some(c);
+                    }
+                }
+            }
 
             // ── enums ──
             "position" => {
@@ -1014,6 +1136,16 @@ impl StyleStore {
                 if let Some(s) = value.as_str() {
                     let s = s.trim().to_ascii_lowercase();
                     entry.white_space_nowrap = Some(s == "nowrap");
+                }
+            }
+            "mixBlendMode" | "mix-blend-mode" => {
+                if let Some(s) = value.as_str() {
+                    let s = s.trim();
+                    if s.is_empty() {
+                        entry.blend_mode = None;
+                    } else if let Some(mode) = blend_mode_from_name(s) {
+                        entry.blend_mode = Some(mode);
+                    }
                 }
             }
 

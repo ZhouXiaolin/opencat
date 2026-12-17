@@ -37,14 +37,6 @@ impl Encoder {
         self.encode_interleaved_samples(input, output)
     }
 
-    pub fn encode_i16_interleaved(
-        &mut self,
-        input: &[i16],
-        output: &mut Vec<u8>,
-    ) -> Result<usize, EncoderError> {
-        self.encode_interleaved_samples(input, output)
-    }
-
     fn encode_interleaved_samples<T: PcmSample>(
         &mut self,
         input: &[T],

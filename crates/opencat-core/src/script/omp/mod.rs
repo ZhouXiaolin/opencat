@@ -111,7 +111,7 @@ fn mark_route(name: &'static str, why: &str) {
         }
         *slot = Some(name);
         drop(slot);
-        if std::env::var("OC_OMP_ROUTE").ok().as_deref() == Some("0") {
+        if crate::env::is("OC_OMP_ROUTE", "0") {
             return;
         }
         eprintln!("[omp] route: {name} ({why})");
@@ -136,7 +136,7 @@ fn poison(key: &str, reason: &str) {
 /// 全部降级（毒化条目直接短路，不再重编译）。`OC_OMP_DISABLE=1` 强制
 /// 全降级（seg 对拍的 JS 腿用）。
 pub fn omp_prep(ir: &JsonValue) -> bool {
-    if std::env::var("OC_OMP_DISABLE").ok().as_deref() == Some("1") {
+    if crate::env::is("OC_OMP_DISABLE", "1") {
         mark_route("degraded", "OC_OMP_DISABLE=1");
         return false;
     }
@@ -325,7 +325,7 @@ fn take_isolate(
     };
     // 诊断计时挂 trace 开关：std Instant 在 wasm32 平台 panic（无时间源），
     // 不能无条件取墙钟。
-    let trace_omp = std::env::var("OC_OMP_TRACE").ok().as_deref() == Some("1");
+    let trace_omp = crate::env::is("OC_OMP_TRACE", "1");
     let t0 = trace_omp.then(std::time::Instant::now);
     let slots = match team.execute(bundle, &args_json, shared, Arc::from(prng), &sched) {
         Ok(s) => s,

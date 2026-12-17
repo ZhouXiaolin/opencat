@@ -94,7 +94,7 @@ pub(crate) fn evaluate_frame_layout(
         frames: composition.frames,
     };
     let script_frame_ctx = ScriptFrameCtx::global(&frame_ctx);
-    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let timing = crate::env::flag("OC_FRAME_TIMING");
     let ts_src = timing.then(std::time::Instant::now);
     let source_root = composition.root_node(&frame_ctx);
     let src = ts_src
@@ -237,9 +237,9 @@ pub fn render_frame_with_state(
     // (preview scrubbing) expire correctly instead of by call count.
     generated_images.advance_frame(frame_index as u64);
 
-    let phase_debug = std::env::var("OC_PHASE_DEBUG").as_deref() == Ok("1");
+    let phase_debug = crate::env::is("OC_PHASE_DEBUG", "1");
     let phase_started = phase_debug.then(std::time::Instant::now);
-    let timing_sub = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let timing_sub = crate::env::flag("OC_FRAME_TIMING");
     let evaluation = evaluate_frame_layout(
         composition,
         frame_index,
@@ -290,7 +290,7 @@ pub fn render_frame_with_state(
         timings.display = t.elapsed().as_secs_f64() * 1e3;
     }
     // 临时调试（OC_DBG_DISPLAY=1）：打印 display 层所有带 transform 的节点。
-    if std::env::var_os("OC_DBG_DISPLAY").is_some() {
+    if crate::env::flag("OC_DBG_DISPLAY") {
         fn dump_display(n: &crate::display::tree::DisplayNode, depth: usize) {
             if !n.transform.transforms.is_empty() {
                 eprintln!(
@@ -337,12 +337,12 @@ pub fn render_frame_with_state(
     // OC_PATTERN_CULL_STATS=1 按帧打印计数（纯诊断，不进 schema）。
     let cull_stats =
         crate::render::cull::cull_pattern_tiles(&mut frame, (frame_ctx.width, frame_ctx.height));
-    if std::env::var_os("OC_PATTERN_CULL_STATS").is_some() {
+    if crate::env::flag("OC_PATTERN_CULL_STATS") {
         eprintln!("[pattern-cull] frame={frame_index} {cull_stats:?}");
     }
     // 临时调试（OC_DBG_OPS=1：大位移统计；=2：dump 一帧的中段 op 序列；
     // =3：气泡 RRect 的全局累计位移——变换栈模拟）。
-    if let Ok(mode) = std::env::var("OC_DBG_OPS") {
+    if let Some(mode) = crate::env::value("OC_DBG_OPS") {
         match mode.as_str() {
             "3" => {
                 let mut stack: Vec<(f32, f32)> = Vec::new();
@@ -405,7 +405,7 @@ pub fn render_frame_with_state(
             phase_started.map(|t| t.elapsed().as_millis()).unwrap_or(0)
         );
     }
-    if std::env::var_os("OC_DBG_STACK").is_some() {
+    if crate::env::flag("OC_DBG_STACK") {
         debug_stack_balance(&frame.ops);
     }
     let media_plan = build_media_plan(&frame, generated_images, &video_color_matrices(catalog));

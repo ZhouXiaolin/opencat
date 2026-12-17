@@ -892,6 +892,23 @@ pub fn apply_custom_property<V: VarSource + ?Sized>(
                 style.object_position = object_position_parts(&text).map(ObjectPosition);
             }
         }
+        "will-change" => {
+            if let Some(text) = serialize_tokens(&cp.value) {
+                style.will_change_backdrop_root = text.split(',').any(|kw| {
+                    matches!(
+                        kw.trim().to_ascii_lowercase().as_str(),
+                        "opacity"
+                            | "filter"
+                            | "mask"
+                            | "mask-image"
+                            | "mask-border"
+                            | "clip-path"
+                            | "mix-blend-mode"
+                            | "backdrop-filter"
+                    )
+                });
+            }
+        }
         // `-webkit-text-stroke: <length> <color>`：webkit 专有属性，
         // lightningcss 属性表无此项（落 Custom）。描边画在填充之下（webkit
         // 绘制序），渲染端已有通路，缺的只是这里的一次搬运。语料 9 处

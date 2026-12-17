@@ -391,6 +391,9 @@ pub(crate) fn execute_draw_op(
                 paint: *paint,
             });
         }
+        DrawOp::BackdropRootStart | DrawOp::BackdropRootEnd => {
+            b.push(op.clone());
+        }
         DrawOp::Restore => {
             if let Some(ctm) = state.ctm_stack.pop() {
                 state.ctm = ctm;

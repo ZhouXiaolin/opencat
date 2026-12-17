@@ -189,7 +189,7 @@ impl CpuRenderTarget {
 
 impl RenderTarget for CpuRenderTarget {
     fn execute(&mut self, job: FrameJob<'_>) -> Result<Option<Vec<u8>>> {
-        let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+        let timing = opencat_core::env::flag("OC_FRAME_TIMING");
         let t0 = timing.then(std::time::Instant::now);
         let mut frame = job.render.draw;
         let media_plan = &job.render.media;
@@ -446,7 +446,7 @@ impl StreamRunner {
                     std::thread::Builder::new()
                     .name("oc-gpu-stage".into())
                     .spawn(move || {
-                        let sum_timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                        let sum_timing = opencat_core::env::flag("OC_FRAME_TIMING");
                         let mut busy = 0.0f64;
                         let mut idle = 0.0f64;
                         let mut n_frames = 0usize;
@@ -473,9 +473,9 @@ impl StreamRunner {
                             if execute_gpu_stage
                                 && let Some(gpu) = rf.gpu.take()
                             {
-                                let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                                let timing = opencat_core::env::flag("OC_FRAME_TIMING");
                                 let t0 = timing.then(std::time::Instant::now);
-                                if let Some(dir) = std::env::var_os("OC_DUMP_GPU_STREAM") {
+                                if let Some(dir) = opencat_core::env::value("OC_DUMP_GPU_STREAM") {
                                     super::dump_gpu_streams(std::path::Path::new(&dir), &gpu, label);
                                 }
                                 if let Err(e) =
@@ -534,7 +534,7 @@ impl StreamRunner {
                             target.set_pixel_recycle(Some(rx));
                         }
                         let mut pump = FramePump::default();
-                        let sum_timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                        let sum_timing = opencat_core::env::flag("OC_FRAME_TIMING");
                         let mut w_idle = 0.0f64;
                         let mut w_busy = 0.0f64;
                         let mut w_pxblocked = 0.0f64;

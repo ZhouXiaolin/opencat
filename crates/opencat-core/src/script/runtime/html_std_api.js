@@ -176,6 +176,10 @@
                     });
                     return true;
                 }
+                if (prop === 'innerText' || prop === 'textContent') {
+                    el.textContent = value;
+                    return true;
+                }
                 el.__styleBag[prop] = value;
                 svgStyleWrite(el, prop, value);
                 writeStyle(id(), prop, value);
@@ -510,10 +514,6 @@
         return false;
     }
     var scopeFace = null;
-    function hasLeadComb(seq) {
-        var last = seq[seq.length - 1];
-        return last.comb === '>' || last.comb === '+' || last.comb === '~';
-    }
     function absolutizeRelative(anchor, seq, leadComb) {
         var out = seq.slice();
         out[0] = { parts: out[0].parts, comb: leadComb };
@@ -2193,6 +2193,15 @@
         return face;
     }
 
+    function ocBox4(raw) {
+        return {
+            left: Number(raw.left) || 0,
+            top: Number(raw.top) || 0,
+            width: Number(raw.width) || 0,
+            height: Number(raw.height) || 0,
+        };
+    }
+
     function boxOf(el) {
         var id = el.__payload.id;
         var declaredText = el.__payload.text || '';
@@ -2200,22 +2209,12 @@
         if (typeof __read_layout_box === 'function') {
             var laid = __read_layout_box(id);
             if (laid && (Number(laid.width) > 0 || Number(laid.height) > 0)) {
-                box = {
-                    left: Number(laid.left) || 0,
-                    top: Number(laid.top) || 0,
-                    width: Number(laid.width) || 0,
-                    height: Number(laid.height) || 0,
-                };
+                box = ocBox4(laid);
             }
         }
         if (!box) {
             var raw = (typeof __read_box === 'function' && __read_box(id)) || {};
-            box = {
-                left: Number(raw.left) || 0,
-                top: Number(raw.top) || 0,
-                width: Number(raw.width) || 0,
-                height: Number(raw.height) || 0,
-            };
+            box = ocBox4(raw);
         }
         if (box.width === 0 && typeof __text_element_boxes === 'function') {
             var ownInk = (__text_element_boxes(id, []) || [])[0];
@@ -3365,12 +3364,7 @@
             if (typeof __read_layout_box === 'function') {
                 var raw = __read_layout_box(id);
                 if (raw && Number(raw.width) > 0 && Number(raw.height) > 0) {
-                    return {
-                        left: Number(raw.left) || 0,
-                        top: Number(raw.top) || 0,
-                        width: Number(raw.width) || 0,
-                        height: Number(raw.height) || 0,
-                    };
+                    return ocBox4(raw);
                 }
             }
             if (typeof __read_box === 'function') {

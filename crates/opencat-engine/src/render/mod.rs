@@ -194,7 +194,7 @@ fn execute_streams_by_backend(
     plan: &mut opencat_core::ir::media_plan::FrameMediaPlan,
     textures: Option<&crate::gpu::TextureRegistry>,
 ) -> Result<Vec<crate::gpu::stream_executor::StreamOutput>> {
-    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let timing = opencat_core::env::flag("OC_FRAME_TIMING");
     let mut wgpu_ms = 0.0f64;
     let has_webgpu = gpu
         .streams
@@ -248,7 +248,7 @@ fn execute_streams_by_backend(
 /// 调试用：dump 原始 GPU 流（诊断两链命令分歧）。全片体量过大：默认只落
 /// 前 2 帧；`OC_DUMP_GPU_STREAM_ALL=1` 全量。
 pub(crate) fn dump_gpu_streams(dir: &std::path::Path, gpu: &opencat_core::ir::GpuSection, label: u32) {
-    if label >= 2 && std::env::var_os("OC_DUMP_GPU_STREAM_ALL").is_none() {
+    if label >= 2 && !opencat_core::env::flag("OC_DUMP_GPU_STREAM_ALL") {
         return;
     }
     let _ = std::fs::create_dir_all(dir);
@@ -373,7 +373,7 @@ impl VkRenderSession {
         label: u32,
         px_recycle: Option<&std::sync::mpsc::Receiver<Vec<u8>>>,
     ) -> Result<Option<Vec<u8>>> {
-        let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+        let timing = opencat_core::env::flag("OC_FRAME_TIMING");
         let t0 = timing.then(std::time::Instant::now);
         let prev_px = self.take_prev_pixels(px_recycle)?;
         self.gl_session.make_current()?;
@@ -382,10 +382,10 @@ impl VkRenderSession {
         let mut frame = render.draw;
         let mut media_plan = render.media;
         if let Some(gpu) = render.gpu.as_ref() {
-            if let Some(dir) = std::env::var_os("OC_DUMP_GPU_STREAM") {
+            if let Some(dir) = opencat_core::env::value("OC_DUMP_GPU_STREAM") {
                 dump_gpu_streams(std::path::Path::new(&dir), gpu, label);
             }
-            if std::env::var_os("OC_TRACE_STREAMS").is_some() {
+            if opencat_core::env::flag("OC_TRACE_STREAMS") {
                 eprintln!("[streams] f{label} n={}", gpu.streams.len());
                 for s in &gpu.streams {
                     eprintln!(
@@ -578,7 +578,7 @@ impl MetalRenderSession {
         let (canvas, skia) = self.compositor.split();
         self.metal_out.arm(skia as *mut _);
         if let Some(gpu) = render.gpu.as_ref() {
-            if let Some(dir) = std::env::var_os("OC_DUMP_GPU_STREAM") {
+            if let Some(dir) = opencat_core::env::value("OC_DUMP_GPU_STREAM") {
                 dump_gpu_streams(std::path::Path::new(&dir), gpu, label);
             }
             cpu_execute_gpu_streams_inner(&mut media_plan, gpu, Some(&mut self.metal_out))?;
@@ -654,7 +654,7 @@ pub fn render_from_source_with_base(
     config: &EncodingConfig,
 ) -> Result<()> {
     let output_path = output_path.as_ref();
-    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let timing = opencat_core::env::flag("OC_FRAME_TIMING");
     let t_all = timing.then(std::time::Instant::now);
     let mut pipeline = crate::pipeline::open_engine_pipeline(input, base_dir)?;
     let info = pipeline.info().clone();
@@ -694,7 +694,7 @@ pub fn render_from_source_with_base(
             };
             let mut pump = FramePump::default();
             for &i in frames.iter().filter(|&&i| i < frame_count) {
-                let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                let timing = opencat_core::env::flag("OC_FRAME_TIMING");
                 let ts = timing.then(std::time::Instant::now);
                 let mut render = pipeline.render_frame(i)?;
                 if let Some(t) = ts {
@@ -708,7 +708,7 @@ pub fn render_from_source_with_base(
                 if !target.consumes_gpu_streams()
                     && let Some(gpu) = render.gpu.as_ref()
                 {
-                    if let Some(dir) = std::env::var_os("OC_DUMP_GPU_STREAM") {
+                    if let Some(dir) = opencat_core::env::value("OC_DUMP_GPU_STREAM") {
                         dump_gpu_streams(std::path::Path::new(&dir), gpu, i);
                     }
                     cpu_execute_gpu_streams(&mut render.media, gpu)?;
@@ -796,8 +796,7 @@ pub fn render_from_source_with_base(
             // hf-seek 等）与连续渲染不同，预热后段内各帧与整片同相位。
             // 预热帧的 script 在主线程先行产出，经通道带 Warmup 标志送达。
             if range.start > 0 {
-                let warm = pipeline.render_frame(range.start - 1)?;
-                runner.submit(range.start - 1, warm);
+                let _warm = pipeline.render_frame(range.start - 1)?;
             }
             // 首真帧先行产出：编码器首轮回调里 render(下一帧) 与 gpu 线程
             // 执行本帧重叠。没有这一步 recv 等的就是自己刚 send 的帧——
@@ -805,7 +804,7 @@ pub fn render_from_source_with_base(
             // 退化为逐帧串行（370ms/帧）；错开一帧后稳态节奏回到
             // max(script, gpu) ≈ 270ms/帧。帧序 = 双通道 FIFO，确定性不变。
             {
-                let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                let timing = opencat_core::env::flag("OC_FRAME_TIMING");
                 let ts = timing.then(std::time::Instant::now);
                 match pipeline.render_frame(range.start) {
                     Ok(rf) => {
@@ -851,7 +850,7 @@ pub fn render_from_source_with_base(
                         anyhow::bail!("script 阶段: {e:#}");
                     }
                     let produce_from = produce_ref.take().unwrap_or_else(std::time::Instant::now);
-                    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+                    let timing = opencat_core::env::flag("OC_FRAME_TIMING");
                     let mut script_ms = 0.0f64;
                     loop {
                         let submit_ahead =
@@ -943,7 +942,7 @@ pub fn render_single_frame_from_source_with_base(
     if !target.consumes_gpu_streams()
         && let Some(gpu) = render.gpu.as_ref()
     {
-        if let Some(dir) = std::env::var_os("OC_DUMP_GPU_STREAM") {
+        if let Some(dir) = opencat_core::env::value("OC_DUMP_GPU_STREAM") {
             dump_gpu_streams(std::path::Path::new(&dir), gpu, frame_index);
         }
         cpu_execute_gpu_streams(&mut render.media, gpu)?;

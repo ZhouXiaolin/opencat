@@ -377,7 +377,7 @@ pub fn tree_size(tree: &usvg::Tree) -> (f32, f32) {
 /// usvg 已把根 viewBox→viewport 的映射（含 preserveAspectRatio）编码进根
 /// group 的 `abs_transform`，所以这里只做 tree.size()→dst 的盒子缩放。
 pub fn emit_svg(builder: &mut DrawOpBuilder, tree: &usvg::Tree, dst: Rect4, clip_overflow: bool) {
-    if std::env::var("OC_SVG_TEXT_DEBUG").is_ok() {
+    if crate::env::flag("OC_SVG_TEXT_DEBUG") {
         fn walk(g: &usvg::Group, out: &mut Vec<String>) {
             for n in g.children() {
                 match n {
@@ -424,7 +424,7 @@ pub fn emit_svg(builder: &mut DrawOpBuilder, tree: &usvg::Tree, dst: Rect4, clip
     });
     render_group(builder, &mut state, tree.root());
     builder.push(DrawOp::Restore);
-    if std::env::var("OC_SVG_DEBUG").is_ok() {
+    if crate::env::flag("OC_SVG_DEBUG") {
         let ops = builder.ops_debug();
         eprintln!("[svg] emit done, {} ops total:", ops.len());
         for op in ops {
@@ -509,7 +509,7 @@ fn clip_shape_count(group: &usvg::Group) -> usize {
 
 fn render_group(builder: &mut DrawOpBuilder, state: &mut EmitState, group: &usvg::Group) {
     let outer_ts = state.ts;
-    if std::env::var("OC_SVG_DEBUG").is_ok() {
+    if crate::env::flag("OC_SVG_DEBUG") {
         eprintln!(
             "[svg] group ts={:?} isolate={} children={}",
             (
@@ -812,7 +812,7 @@ fn render_path(builder: &mut DrawOpBuilder, path: &usvg::Path) {
     if !path.is_visible() {
         return;
     }
-    if std::env::var("OC_SVG_DEBUG").is_ok() {
+    if crate::env::flag("OC_SVG_DEBUG") {
         let t = path.abs_transform();
         eprintln!(
             "[svg] path visible={} fill?={} stroke_w={:?} abs=({},{},{},{},{},{}) bounds={:?}",

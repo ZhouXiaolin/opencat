@@ -479,7 +479,3 @@ fn resete(
         max[sfb] = e[sfb];
     }
 }
-
-pub fn bloc_stat() {
-    // PRINTSTAT debug path; no-op like the default C build.
-}

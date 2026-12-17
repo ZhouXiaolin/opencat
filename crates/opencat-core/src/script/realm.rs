@@ -25,7 +25,6 @@ use crate::script::{
     driver_id_from_source,
 };
 
-
 /// Upper bound on promise-continuation drains after a driver frame. One frame
 /// of a chart rebuild resolves a handful of chained promises (fonts, the first
 /// draw, the animation clock); this only has to cover that, and stops the
@@ -42,6 +41,8 @@ pub struct ScriptRealm<C: JsContext> {
     target_registry: Option<ScriptTargetRegistry>,
     applied_targets: Option<ScriptTargetRegistry>,
     collect_cache: Option<(u64, ScriptTargetRegistry)>,
+    cache_sync: bool,
+    apply_sync: bool,
     /// 文档 base 目录（宿主 = XML 所在目录）：`GLTFGeometry` 等相对路径的
     /// join 基准——three.js `GLTFLoader` 相对 URL 对 import.meta.url 解析
     /// （参考 js:40 `new URL(prismUrl, import.meta.url)`）的 opencat 对应物。
@@ -61,6 +62,8 @@ impl<C: JsContext> ScriptRealm<C> {
             target_registry: None,
             applied_targets: None,
             collect_cache: None,
+            cache_sync: false,
+            apply_sync: false,
             document_base: None,
             pending_gpu: None,
         })
@@ -128,6 +131,7 @@ impl<C: JsContext> ScriptRealm<C> {
         if let Some(registry) = &self.target_registry {
             apply_target_registry(&self.ctx, registry)?;
             self.applied_targets = Some(registry.clone());
+            self.apply_sync = true;
         }
         if let Some(base) = &self.document_base {
             self.ctx.set_ctx_field("__documentBase", json!(base))?;
@@ -162,8 +166,10 @@ impl<C: JsContext> ScriptRealm<C> {
             .with_store_mut(|s| s.reset_for_frame(frame_ctx.current_frame, frame_ctx.fps));
         // 帧级 canvas 命令流刚被清空：context2d 的下发镜像随流作废（镜像以
         // 「流里已有该值」为前提跳过同值下发）。
-        self.ctx
-            .eval("if (globalThis.__ocContext2dNewFrame) globalThis.__ocContext2dNewFrame();")?;
+        self.ctx.eval(
+            "if (globalThis.__ocContext2dNewFrame) globalThis.__ocContext2dNewFrame();\
+             globalThis.__opencatRandomCallIndex = 0;",
+        )?;
 
         // 脚本侧 DOM 覆盖层：结构是帧级的，节点身份是 realm 级的。这里按
         // 本帧声明树重建默认子级视图（动态节点表保持不动——插件会复用
@@ -179,10 +185,6 @@ impl<C: JsContext> ScriptRealm<C> {
         // 容器查询单位（`cqw`/`cqh`）写入折 px 的视口基准（合成帧尺寸）。
         self.ctx
             .with_store_mut(|s| s.set_viewport(frame_ctx.width as f32, frame_ctx.height as f32));
-
-        // Reset the Math.random call index so each frame starts with the same
-        // random sequence at the same frame number.
-        self.ctx.eval("globalThis.__opencatRandomCallIndex = 0;")?;
 
         // Text sources are realm-scoped and reapplied every run so callers can
         // clear/register between nodes without leaking into other pipelines.
@@ -219,7 +221,9 @@ impl<C: JsContext> ScriptRealm<C> {
             json!(current_node_id.unwrap_or("")),
         )?;
 
-        if let Some(registry) = &self.target_registry {
+        if !self.apply_sync
+            && let Some(registry) = &self.target_registry
+        {
             let unchanged = self
                 .applied_targets
                 .as_ref()
@@ -228,6 +232,7 @@ impl<C: JsContext> ScriptRealm<C> {
                 apply_target_registry(&self.ctx, registry)?;
                 self.applied_targets = Some(registry.clone());
             }
+            self.apply_sync = true;
         }
 
         Ok(())
@@ -312,7 +317,7 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
                 "script_driver_fn"
             )
             .entered();
-            let ts_drv = std::env::var_os("OC_FRAME_TIMING").is_some().then(std::time::Instant::now);
+            let ts_drv = crate::env::flag("OC_FRAME_TIMING").then(std::time::Instant::now);
             self.ctx.call_global_fn(&fn_name)?;
             if let Some(t) = ts_drv {
                 crate::resolve::resolve::add_script_drv(t.elapsed());
@@ -341,7 +346,7 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
                 "script_drain_microtasks"
             )
             .entered();
-            let drain_timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+            let drain_timing = crate::env::flag("OC_FRAME_TIMING");
             let d0 = drain_timing.then(std::time::Instant::now);
             let d_hooks = d0.map(|t| t.elapsed());
             for _ in 0..MICROTASK_DRAIN_PASSES.min(3) {
@@ -436,7 +441,7 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
         // 调试：OC_TRACE_JSLOGS 时把本帧 console 面（__ocLogs）尾部倒到
         // stderr——html 通道没有 __ocStderr 绑定，console.error 只进这个
         // 数组，页面 JS 的报错/探针输出要从这里取。
-        if std::env::var_os("OC_TRACE_JSLOGS").is_some() {
+        if crate::env::flag("OC_TRACE_JSLOGS") {
             let logs = self
                 .ctx
                 .eval_json("(globalThis.__ocLogs || []).slice(-6)")?;
@@ -456,7 +461,7 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
         // the next run_frame anyway), so the per-frame deep clone of every
         // canvas DrawOp disappears here and at the resolve-side snapshot.
         let snap = self.ctx.with_store_mut(|s| s.take_mutations());
-        if std::env::var_os("OC_FRAME_TIMING").is_some() {
+        if crate::env::flag("OC_FRAME_TIMING") {
             let canvas_cmds: usize = snap
                 .canvas_mutations
                 .values()
@@ -478,15 +483,24 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
 
     fn set_target_registry(&mut self, registry: ScriptTargetRegistry) {
         self.target_registry = Some(registry);
+        self.cache_sync = false;
+        self.apply_sync = false;
     }
 
     fn ensure_target_registry(&mut self, root_key: u64) -> bool {
         match &self.collect_cache {
             Some((key, registry)) if *key == root_key => {
-                if self.target_registry.as_ref().is_none_or(|prev| !prev.targets_eq(registry)) {
+                if !self.cache_sync
+                    && self
+                        .target_registry
+                        .as_ref()
+                        .is_none_or(|prev| !prev.targets_eq(registry))
+                {
                     self.target_registry = Some(registry.clone());
                     self.applied_targets = None;
+                    self.apply_sync = false;
                 }
+                self.cache_sync = true;
                 true
             }
             _ => false,
@@ -495,6 +509,7 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
 
     fn cache_target_registry(&mut self, root_key: u64, registry: ScriptTargetRegistry) {
         self.collect_cache = Some((root_key, registry.clone()));
+        self.cache_sync = false;
     }
 
     fn take_frame_generated_images(&mut self) -> Vec<crate::ir::FrameGeneratedImage> {

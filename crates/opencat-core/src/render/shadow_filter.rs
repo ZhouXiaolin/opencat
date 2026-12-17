@@ -351,17 +351,8 @@ pub fn draw_box_shadow(
     let radii = effective_corner_radius(&rect, &sr);
 
     let (mask_filter, color) = box_shadow_to_mask_filter(shadow);
-    let paint = PaintSpec {
-        fill: FillSpec::Solid(color),
-        style: PaintStyle::Fill,
-        stroke: None,
-        anti_alias: true,
-        blend_mode: BlendMode::SrcOver,
-        image_filter: None,
-        color_filter: None,
-        mask_filter: Some(mask_filter),
-        path_effect: None,
-    };
+    let mut paint = PaintSpec::fill_aa(FillSpec::Solid(color));
+    paint.mask_filter = Some(mask_filter);
     let paint_id = builder.intern_paint(paint);
 
     // CSS css-backgrounds-3: an *outer* box-shadow is clipped to outside the
@@ -435,17 +426,8 @@ pub fn draw_inset_shadow(
     let outer = kurbo_rect(bounds.outset(reach, reach, reach, reach));
 
     let (mask_filter, color) = inset_shadow_to_mask_filter(shadow);
-    let paint = PaintSpec {
-        fill: FillSpec::Solid(color),
-        style: PaintStyle::Fill,
-        stroke: None,
-        anti_alias: true,
-        blend_mode: BlendMode::SrcOver,
-        image_filter: None,
-        color_filter: None,
-        mask_filter: Some(mask_filter),
-        path_effect: None,
-    };
+    let mut paint = PaintSpec::fill_aa(FillSpec::Solid(color));
+    paint.mask_filter = Some(mask_filter);
     let paint_id = builder.intern_paint(paint);
 
     builder.push(DrawOp::Save);

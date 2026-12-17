@@ -276,22 +276,7 @@ impl TreeSink for OpenCtHtmlSink {
             }
             NodeOrText::AppendText(text) => {
                 // 与 append 同一合并语义：前一个兄弟是文本则续写。
-                let merged = index > 0 && {
-                    let mut guard = parent.borrow_mut();
-                    match guard.children.get_mut(index - 1) {
-                        Some(prev) => {
-                            let mut prev_ref = prev.borrow_mut();
-                            match &mut prev_ref.data {
-                                SinkData::Text(slot) => {
-                                    slot.push_str(&text);
-                                    true
-                                }
-                                _ => false,
-                            }
-                        }
-                        None => false,
-                    }
-                };
+                let merged = index > 0 && merge_text_into(parent.borrow().children.get(index - 1), &text);
                 if !merged {
                     let node = Rc::new(RefCell::new(SinkNode {
                         data: SinkData::Text(text.to_string()),
@@ -346,23 +331,20 @@ impl TreeSink for OpenCtHtmlSink {
     }
 }
 
-fn append_text(parent: &Handle, text: &str) {
-    let merged = {
-        let mut guard = parent.borrow_mut();
-        match guard.children.last_mut() {
-            Some(last) => {
-                let mut last_ref = last.borrow_mut();
-                match &mut last_ref.data {
-                    SinkData::Text(slot) => {
-                        slot.push_str(text);
-                        true
-                    }
-                    _ => false,
-                }
-            }
-            None => false,
+fn merge_text_into(prev: Option<&Handle>, text: &str) -> bool {
+    let Some(prev) = prev else { return false };
+    let mut prev_ref = prev.borrow_mut();
+    match &mut prev_ref.data {
+        SinkData::Text(slot) => {
+            slot.push_str(text);
+            true
         }
-    };
+        _ => false,
+    }
+}
+
+fn append_text(parent: &Handle, text: &str) {
+    let merged = merge_text_into(parent.borrow().children.last(), text);
     if !merged {
         let node = Rc::new(RefCell::new(SinkNode {
             data: SinkData::Text(text.to_string()),

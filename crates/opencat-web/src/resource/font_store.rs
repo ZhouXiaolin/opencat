@@ -13,10 +13,6 @@ pub fn insert(id: String, bytes: Vec<u8>) {
     });
 }
 
-pub fn take_all() -> HashMap<String, Vec<u8>> {
-    FONT_BYTES.with(|store| std::mem::take(&mut *store.borrow_mut()))
-}
-
 pub fn get_manifest_bytes(
     manifest: &opencat_core::fonts::FontManifest,
 ) -> HashMap<String, Vec<u8>> {

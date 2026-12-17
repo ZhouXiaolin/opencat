@@ -1235,6 +1235,27 @@ impl std::hash::Hash for BackgroundFill {
     }
 }
 
+fn via_to_stops(from: ColorToken, via: Option<ColorToken>, to: ColorToken) -> Vec<GradientStop> {
+    let mut stops = vec![GradientStop {
+        pos: 0.0,
+        unit: StopUnit::Fraction,
+        color: from,
+    }];
+    if let Some(mid) = via {
+        stops.push(GradientStop {
+            pos: 0.5,
+            unit: StopUnit::Fraction,
+            color: mid,
+        });
+    }
+    stops.push(GradientStop {
+        pos: 1.0,
+        unit: StopUnit::Fraction,
+        color: to,
+    });
+    stops
+}
+
 impl BackgroundFill {
     /// 由 `from`/`via`/`to` 构造一个固定色标（0 / 0.5 / 1）的线性渐变。
     pub fn linear_from_via_to(
@@ -1243,37 +1264,7 @@ impl BackgroundFill {
         via: Option<ColorToken>,
         to: ColorToken,
     ) -> Self {
-        let stops = match via {
-            Some(mid) => vec![
-                GradientStop {
-                    pos: 0.0,
-                    unit: StopUnit::Fraction,
-                    color: from,
-                },
-                GradientStop {
-                    pos: 0.5,
-                    unit: StopUnit::Fraction,
-                    color: mid,
-                },
-                GradientStop {
-                    pos: 1.0,
-                    unit: StopUnit::Fraction,
-                    color: to,
-                },
-            ],
-            None => vec![
-                GradientStop {
-                    pos: 0.0,
-                    unit: StopUnit::Fraction,
-                    color: from,
-                },
-                GradientStop {
-                    pos: 1.0,
-                    unit: StopUnit::Fraction,
-                    color: to,
-                },
-            ],
-        };
+        let stops = via_to_stops(from, via, to);
         BackgroundFill::LinearGradient { direction, stops }
     }
 
@@ -1284,37 +1275,7 @@ impl BackgroundFill {
         via: Option<ColorToken>,
         to: ColorToken,
     ) -> Self {
-        let stops = match via {
-            Some(mid) => vec![
-                GradientStop {
-                    pos: 0.0,
-                    unit: StopUnit::Fraction,
-                    color: from,
-                },
-                GradientStop {
-                    pos: 0.5,
-                    unit: StopUnit::Fraction,
-                    color: mid,
-                },
-                GradientStop {
-                    pos: 1.0,
-                    unit: StopUnit::Fraction,
-                    color: to,
-                },
-            ],
-            None => vec![
-                GradientStop {
-                    pos: 0.0,
-                    unit: StopUnit::Fraction,
-                    color: from,
-                },
-                GradientStop {
-                    pos: 1.0,
-                    unit: StopUnit::Fraction,
-                    color: to,
-                },
-            ],
-        };
+        let stops = via_to_stops(from, via, to);
         BackgroundFill::RadialGradient { center, stops }
     }
 }
@@ -2136,6 +2097,7 @@ pub struct NodeStyle {
     /// CSS `backdrop-filter` 中非 blur 的算子（saturate/brightness/…）。
     /// blur 不放这里：两遍法需要 `backdrop_blur_sigma` 单独承载，放进来会被应用两次。
     pub backdrop_filter: CssFilter,
+    pub will_change_backdrop_root: bool,
     /// CSS `mask-image`：本元素及其子树合成后按它裁剪 alpha。
     pub mask_image: Option<MaskImage>,
     pub object_fit: Option<ObjectFit>,

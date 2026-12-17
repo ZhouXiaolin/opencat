@@ -50,3 +50,12 @@ pub(crate) use ctx::RenderCtx;
 pub(crate) use items::*;
 pub(crate) use shadow_filter::*;
 pub(crate) use transition::*;
+
+fn display_rect_to_rect4(r: crate::display::list::DisplayRect) -> crate::ir::draw_op::Rect4 {
+    crate::ir::draw_op::Rect4 {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+    }
+}

@@ -38,17 +38,6 @@ pub(crate) fn take_catalog() -> Option<PreparedResourceCatalog> {
     CATALOG.with(|s| s.borrow_mut().take())
 }
 
-/// Borrowed bytes for a single canonical asset id from the thread-local
-/// `BlobStore`, as an owned `Vec` (the thread-local borrow cannot escape).
-pub(crate) fn blob_bytes_owned(id: &str) -> Option<Vec<u8>> {
-    let kind = kind_from_canonical_str(id);
-    BLOB_STORE.with(|s| {
-        s.borrow()
-            .get(&AssetId::new(kind, id.to_string()))
-            .map(|arc| arc.to_vec())
-    })
-}
-
 fn font_manifest_from_source(source: &str) -> anyhow::Result<opencat_core::fonts::FontManifest> {
     // Same envelope contract as parse_source: fonts ride inside the extract.
     let trimmed = source.trim_start();

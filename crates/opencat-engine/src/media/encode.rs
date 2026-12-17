@@ -110,7 +110,7 @@ fn encode_worker(
         }
     }
 
-    let timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let timing = opencat_core::env::flag("OC_FRAME_TIMING");
     let mut enc_wait = 0.0f64;
     let mut enc_work = 0.0f64;
     let t_enc0 = std::time::Instant::now();
@@ -305,7 +305,7 @@ pub fn encode_rgba_frames(
     let mut provider_error = None;
     let mut emitted = 0u32;
     let mut next_index = 0u32;
-    let send_timing = std::env::var_os("OC_FRAME_TIMING").is_some();
+    let send_timing = opencat_core::env::flag("OC_FRAME_TIMING");
     while emitted < frame_count {
         let rgba = match frame_provider(next_index) {
             Ok(Some(rgba)) => Some(rgba),

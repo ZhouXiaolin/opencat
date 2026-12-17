@@ -102,8 +102,8 @@ fn glsl_to_sksl(
     source = replace_transition_uniforms(&source, default_params, params_types)?;
     source = replace_glsl_types(&source);
     source = source.replace("float2(1.0).xy", "float2(1.0)");
-    source = replace_swizzle(&source, "uv.xy", "uv");
-    source = replace_swizzle(&source, "p.xy", "p");
+    source = replace_token(&source, "uv.xy", "uv", is_swizzle_char, false);
+    source = replace_token(&source, "p.xy", "p", is_swizzle_char, false);
     source = inline_global_initializers(&source);
 
     if !source.contains("transition") {
@@ -207,7 +207,7 @@ fn expand_defines(input: &str) -> String {
     }
 
     for (name, value) in &simple_defines {
-        result = replace_word(&result, name, value);
+        result = replace_token(&result, name, value, is_word_char, true);
     }
 
     result
@@ -232,7 +232,7 @@ fn expand_func_macro(src: &str, name: &str, params: &[String], body: &str) -> St
                 let mut expanded = body.to_string();
                 for (pi, param) in params.iter().enumerate() {
                     if let Some(arg) = args.get(pi) {
-                        expanded = replace_word(&expanded, param, arg);
+                        expanded = replace_token(&expanded, param, arg, is_word_char, true);
                     }
                 }
                 result.push_str(&src[i..abs]);
@@ -297,7 +297,13 @@ fn split_args(s: &str) -> Vec<String> {
 
 // ── Word-based replacement ──────────────────────────────────────────────────
 
-fn replace_word(src: &str, from: &str, to: &str) -> String {
+fn replace_token(
+    src: &str,
+    from: &str,
+    to: &str,
+    is_word: fn(u8) -> bool,
+    guard_before: bool,
+) -> String {
     let mut result = String::with_capacity(src.len());
     let mut i = 0;
     let bytes = src.as_bytes();
@@ -305,8 +311,8 @@ fn replace_word(src: &str, from: &str, to: &str) -> String {
         if let Some(pos) = src[i..].find(from) {
             let abs = i + pos;
             let after = abs + from.len();
-            let before_ok = abs == 0 || !is_word_char(bytes[abs - 1]);
-            let after_ok = after >= src.len() || !is_word_char(bytes[after]);
+            let before_ok = !guard_before || abs == 0 || !is_word(bytes[abs - 1]);
+            let after_ok = after >= src.len() || !is_word(bytes[after]);
             if before_ok && after_ok {
                 result.push_str(&src[i..abs]);
                 result.push_str(to);
@@ -326,34 +332,6 @@ fn replace_word(src: &str, from: &str, to: &str) -> String {
 
 fn is_word_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
-}
-
-// ── Swizzle removal ─────────────────────────────────────────────────────────
-
-fn replace_swizzle(src: &str, swizzle: &str, replacement: &str) -> String {
-    let mut result = String::with_capacity(src.len());
-    let mut i = 0;
-    let bytes = src.as_bytes();
-    while i < src.len() {
-        if let Some(pos) = src[i..].find(swizzle) {
-            let abs = i + pos;
-            let after = abs + swizzle.len();
-            let ok = after >= src.len() || !is_swizzle_char(bytes[after]);
-            if ok {
-                result.push_str(&src[i..abs]);
-                result.push_str(replacement);
-                i = after;
-            } else {
-                let next = abs + 1;
-                result.push_str(&src[i..next]);
-                i = next;
-            }
-        } else {
-            result.push_str(&src[i..]);
-            break;
-        }
-    }
-    result
 }
 
 fn is_swizzle_char(b: u8) -> bool {
@@ -626,7 +604,7 @@ fn inline_global_initializers(input: &str) -> String {
 
     let mut result = kept.join("\n");
     for (name, expr) in hoistable.into_iter().rev() {
-        result = replace_word(&result, &name, &format!("({expr})"));
+        result = replace_token(&result, &name, &format!("({expr})"), is_word_char, true);
     }
     result
 }

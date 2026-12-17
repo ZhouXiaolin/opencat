@@ -390,7 +390,7 @@ pub fn resolve_ui_tree_with_script_cache(
     #[cfg(feature = "profile")]
     drop(_fp_span);
     // 临时调试（OC_DBG_NODE=<id>）：dump 该 face 的 resolve 产物样式。
-    if let Some(target) = std::env::var_os("OC_DBG_NODE") {
+    if let Some(target) = crate::env::value("OC_DBG_NODE") {
         fn dump_node(n: &ElementNode, target: &str, depth: usize) {
             if n.style.id == target {
                 eprintln!(
@@ -420,7 +420,7 @@ pub fn resolve_ui_tree_with_script_cache(
                 dump_node(c, target, depth + 1);
             }
         }
-        dump_node(&root, &target.to_string_lossy(), 0);
+        dump_node(&root, &target, 0);
     }
     Ok(root)
 }
@@ -835,6 +835,7 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
                     .iter()
                     .any(|child| child.style_ref().id == slot_id)
         }) && let Some(content) = text_content_from_stack(cx.mutation_stack, &slot_id)
+            .or_else(|| text_content_from_stack(cx.mutation_stack, &style.id))
         {
             children.clear();
             // 浏览器 textContent 语义：写入原文不裁空白——空 span 种子
@@ -945,15 +946,21 @@ fn shrink_inline_level_child(child: &mut ElementNode, align: crate::style::TextA
     }
 }
 
-struct RebuildMemoEntry {
+struct RebuildMemoSlot {
     ov: crate::script::mutations::ChildOverride,
     text_px: f32,
     vars: Option<crate::css::CssVars>,
     query_container: Option<(f32, f32)>,
-    build: std::sync::Weak<crate::parse::document::HtmlBuildCtx>,
     built: Arc<Vec<Option<Node>>>,
     inline_flow: bool,
 }
+
+struct RebuildMemoEntry {
+    slots: Vec<RebuildMemoSlot>,
+    build: std::sync::Weak<crate::parse::document::HtmlBuildCtx>,
+}
+
+const MEMO_SLOTS_PER_HOST: usize = 4;
 
 thread_local! {
     static REBUILD_MEMO: std::cell::RefCell<HashMap<String, RebuildMemoEntry>> =
@@ -980,18 +987,24 @@ fn rebuild_children(
     let vars = inherited_style.vars.as_ref().map(|link| link.flatten());
     let query_container = inherited_style.query_container;
     let memo_hit = REBUILD_MEMO.with(|m| {
-        m.borrow()
-            .get(host_id)
-            .filter(|e| {
-                e.build
-                    .upgrade()
-                    .is_some_and(|stored| Arc::ptr_eq(&stored, build))
-                    && e.ov == *ov
-                    && e.text_px == text_px
-                    && e.vars == vars
-                    && e.query_container == query_container
-            })
-            .map(|e| (e.built.clone(), e.inline_flow))
+        let mut m = m.borrow_mut();
+        let entry = m.get_mut(host_id)?;
+        if !entry
+            .build
+            .upgrade()
+            .is_some_and(|stored| Arc::ptr_eq(&stored, build))
+        {
+            return None;
+        }
+        let pos = entry.slots.iter().position(|e| {
+            e.ov == *ov
+                && e.text_px == text_px
+                && e.vars == vars
+                && e.query_container == query_container
+        })?;
+        let slot = entry.slots.remove(pos);
+        entry.slots.insert(0, slot);
+        Some((entry.slots[0].built.clone(), entry.slots[0].inline_flow))
     });
     let (built, inline_flow) = if let Some((built, inline_flow)) = memo_hit {
         (built, inline_flow)
@@ -1004,18 +1017,25 @@ fn rebuild_children(
             if m.len() >= 32 {
                 m.clear();
             }
-            m.insert(
-                host_id.to_string(),
-                RebuildMemoEntry {
+            let entry = m
+                .entry(host_id.to_string())
+                .or_insert_with(|| RebuildMemoEntry {
+                    slots: Vec::new(),
+                    build: std::sync::Arc::downgrade(build),
+                });
+            entry.build = std::sync::Arc::downgrade(build);
+            entry.slots.insert(
+                0,
+                RebuildMemoSlot {
                     ov: ov.clone(),
                     text_px,
                     vars,
                     query_container,
-                    build: std::sync::Arc::downgrade(build),
                     built: built.clone(),
                     inline_flow,
                 },
             );
+            entry.slots.truncate(MEMO_SLOTS_PER_HOST);
         });
         (built, inline_flow)
     };
@@ -1812,7 +1832,7 @@ fn push_script_scope(style: &NodeStyle, cx: &mut ResolveContext<'_>) -> Result<b
         return Ok(false);
     };
 
-    let ts = std::env::var_os("OC_FRAME_TIMING").is_some().then(std::time::Instant::now);
+    let ts = frame_timing_on().then(std::time::Instant::now);
     let id = timed(&INST_US, || cx.script_runtime.install(&driver.source))?;
     #[cfg(feature = "profile")]
     let _run_frame_span =
@@ -1871,7 +1891,7 @@ where
     // which measures the tree with the mutations written so far — the same
     // DOM state the browser lays out when a script reads geometry.
     if driver_wants_geometry(style) {
-        let ts = std::env::var_os("OC_FRAME_TIMING").is_some().then(std::time::Instant::now);
+        let ts = frame_timing_on().then(std::time::Instant::now);
         let out = crate::script::layout_probe::with_scope(
             &seeded,
             *cx.frame_ctx,
@@ -2391,6 +2411,15 @@ fn compute_style_inner(
             css_filter: style.css_filter.clone(),
             backdrop_blur_sigma: style.backdrop_blur_sigma,
             backdrop_filter: style.backdrop_filter.clone(),
+            backdrop_root: style.will_change_backdrop_root
+                || style.opacity.unwrap_or(1.0) < 1.0
+                || !style.css_filter.is_empty()
+                || !style.backdrop_filter.is_empty()
+                || style.mask_image.is_some()
+                || style.clip_path.is_some()
+                || style
+                    .blend_mode
+                    .is_some_and(|mode| mode != crate::canvas::paint::BlendMode::SrcOver),
             mask_image: style.mask_image.clone(),
             object_fit: style.object_fit.unwrap_or_default(),
             object_position: style.object_position,

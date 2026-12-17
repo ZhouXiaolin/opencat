@@ -192,6 +192,10 @@ pub enum DrawOp {
         paint: Option<PaintId>,
     },
 
+    BackdropRootStart,
+
+    BackdropRootEnd,
+
     /// Pop the most recent save point, restoring transforms and paint state.
     Restore,
 
@@ -542,6 +546,8 @@ impl std::hash::Hash for DrawOp {
                 }
                 paint.hash(state);
             }
+            DrawOp::BackdropRootStart => 57_u8.hash(state),
+            DrawOp::BackdropRootEnd => 58_u8.hash(state),
             DrawOp::Restore => 2_u8.hash(state),
             DrawOp::RestoreToCount { count } => {
                 3_u8.hash(state);

@@ -77,6 +77,15 @@
                     });
                     return true;
                 }
+                if (prop === 'innerText' || prop === 'textContent') {
+                    var textKids = __dom_children(id) || [];
+                    if (textKids.length) {
+                        __dom_set_text(id, String(value));
+                    } else {
+                        writeText(id, value);
+                    }
+                    return true;
+                }
                 __write_style_value(id, styleKey(prop), value);
                 return true;
             },
@@ -513,6 +522,27 @@
         return members;
     }
 
+    function elementFaceHandler(own) {
+        return {
+            get(t, prop) {
+                if (typeof prop !== 'string') return t[prop];
+                if (prop in t) return t[prop];
+                return own[prop];
+            },
+            set(t, prop, value) {
+                if (typeof prop === 'string' && prop in t) {
+                    t[prop] = value;
+                    return true;
+                }
+                own[prop] = value;
+                return true;
+            },
+            has(t, prop) {
+                return typeof prop === 'string' && (prop in t || prop in own);
+            },
+        };
+    }
+
     // ── 1. gsap target: a plain element, unknown properties undefined ──
     const targetCache = {};
     ctx.__domTarget = function(id, opts) {
@@ -536,29 +566,7 @@
         if (!targetCache[id]) {
             var own = Object.create(null);
             var members = elementMembers(id, own, ctx.__domTarget);
-            targetCache[id] = new Proxy(members, {
-                get(t, prop) {
-                    if (typeof prop !== 'string') return t[prop];
-                    if (prop in t) {
-                        var v = t[prop];
-                        return typeof v === 'function' ? v : v;
-                    }
-                    return own[prop];
-                },
-                set(t, prop, value) {
-                    if (typeof prop === 'string' && prop in t) {
-                        // Writing a real member (style.textContent…) goes
-                        // through its setter.
-                        t[prop] = value;
-                        return true;
-                    }
-                    own[prop] = value;
-                    return true;
-                },
-                has(t, prop) {
-                    return typeof prop === 'string' && (prop in t || prop in own);
-                },
-            });
+            targetCache[id] = new Proxy(members, elementFaceHandler(own));
         }
         return targetCache[id];
     };
@@ -572,24 +580,7 @@
         if (!targetCache[key]) {
             var own = Object.create(null);
             var members = elementMembers(key, own, ctx.__domTarget);
-            targetCache[key] = new Proxy(members, {
-                get(t, prop) {
-                    if (typeof prop !== 'string') return t[prop];
-                    if (prop in t) return t[prop];
-                    return own[prop];
-                },
-                set(t, prop, value) {
-                    if (typeof prop === 'string' && prop in t) {
-                        t[prop] = value;
-                        return true;
-                    }
-                    own[prop] = value;
-                    return true;
-                },
-                has(t, prop) {
-                    return typeof prop === 'string' && (prop in t || prop in own);
-                },
-            });
+            targetCache[key] = new Proxy(members, elementFaceHandler(own));
         }
         return targetCache[key];
     };

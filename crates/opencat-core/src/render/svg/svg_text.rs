@@ -104,7 +104,7 @@ pub(super) fn render_text(
     } else {
         &scoped
     };
-    if std::env::var("OC_SVG_TEXT_DEBUG").is_ok() {
+    if crate::env::flag("OC_SVG_TEXT_DEBUG") {
         let first = text
             .chunks()
             .first()

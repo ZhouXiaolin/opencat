@@ -1,5 +1,5 @@
 use super::paint::{build_gradient, build_skia_image_filter, paint_from_spec};
-use super::path::path_from_encoded;
+use super::path::{apply_path_op, path_from_encoded};
 use super::{DrawError, DrawStats};
 use super::{EngineDrawExecutor, EnginePreparedFrameMedia, TileOvalClip};
 use opencat_core::canvas::paint::{StrokeCap, StrokeJoin, StrokeSpec};
@@ -7,7 +7,7 @@ use opencat_core::ir::draw_frame::DrawOpFrame;
 use opencat_core::ir::draw_op::{DRRectSpec, Radii4};
 use opencat_core::ir::draw_op::{DrawOp, LineCap as OpLineCap, LineJoin as OpLineJoin, PointMode};
 use opencat_core::ir::draw_types::{
-    DrawOpRange, ImageRef, PathOp, RuntimeEffectChildRef, SubtreeId,
+    DrawOpRange, ImageRef, RuntimeEffectChildRef, SubtreeId,
 };
 use skia_safe::{
     AlphaType, Canvas, ColorType, CubicResampler, Data, FilterMode, Image, ImageInfo, Matrix,
@@ -513,7 +513,7 @@ fn state_bucket(op: &DrawOp) -> usize {
 }
 
 pub fn raster_op_timing_enabled() -> bool {
-    std::env::var_os("OC_FRAME_TIMING").is_some()
+    opencat_core::env::flag("OC_FRAME_TIMING")
 }
 
 pub fn log_raster_op_stats() {
@@ -797,6 +797,20 @@ fn fill_pattern_skia(
                 &ctm, &pt, tile, sx, sy, tile_w, tile_h, dims.width, dims.height,
                 (TILE_OVAL_BASE_MARGIN + fx, TILE_OVAL_BASE_MARGIN + fy),
             ) {
+                let mut clip_box = rects[0];
+                for r in &rects[1..] {
+                    clip_box.join(*r);
+                }
+                tile_canvas.clip_rect(
+                    Rect::new(
+                        clip_box.left() / sx,
+                        clip_box.top() / sy,
+                        clip_box.right() / sx,
+                        clip_box.bottom() / sy,
+                    ),
+                    skia_safe::ClipOp::Intersect,
+                    false,
+                );
                 exec.tile_oval_clip = Some(TileOvalClip {
                     rects,
                     depth: exec.mask_replay + 1,
@@ -1056,41 +1070,78 @@ fn build_backdrop_pictures(
     draw: &DrawOpFrame,
     media: &EnginePreparedFrameMedia,
 ) -> Result<Vec<Picture>, DrawError> {
-    let count = draw
-        .ops
-        .iter()
-        .filter(|op| matches!(op, DrawOp::SaveBackdropLayer { .. }))
-        .count();
-    if count == 0 {
+    let mut sbdls: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut roots: Vec<usize> = Vec::new();
+    for (i, op) in draw.ops.iter().enumerate() {
+        match op {
+            DrawOp::BackdropRootStart => roots.push(i),
+            DrawOp::BackdropRootEnd => {
+                roots.pop();
+            }
+            DrawOp::SaveBackdropLayer { .. } => sbdls.push((i, roots.last().copied())),
+            _ => {}
+        }
+    }
+    if sbdls.is_empty() {
         return Ok(Vec::new());
     }
     // 预录期间计数器停用：前缀里若再遇到更早的 backdrop 层，走原始 Skia
     // 路径（嵌套 backdrop 本就失效，不影响「层前内容」的近似）。
     exec.backdrop_building = true;
-    let mut pictures = Vec::with_capacity(count);
-    for (i, op) in draw.ops.iter().enumerate() {
-        if !matches!(op, DrawOp::SaveBackdropLayer { .. }) {
-            continue;
-        }
+    let mut pictures = Vec::with_capacity(sbdls.len());
+    for &(sbdl_idx, skip) in &sbdls {
+        exec.backdrop_skip_before = skip;
         let mut recorder = PictureRecorder::new();
         // cull 只参与 bounds 估计，op 可画出界：给一个覆盖任意合成的巨矩形。
         let rec_canvas = recorder.begin_recording(Rect::new(-1.0e6, -1.0e6, 1.0e6, 1.0e6), false);
-        replay_range(
+        let recorded = replay_range(
             exec,
             rec_canvas,
             draw,
             media,
             DrawOpRange {
                 start_op: 0,
-                op_len: i as u32,
+                op_len: sbdl_idx as u32,
             },
-        )?;
+        );
+        exec.backdrop_skip_before = None;
+        recorded?;
         pictures.push(recorder.finish_recording_as_picture(None).ok_or_else(|| {
             DrawError("backdrop 前缀录制失败（recorder 处于无效状态）".to_string())
         })?);
     }
     exec.backdrop_building = false;
     Ok(pictures)
+}
+
+fn is_painting_op(op: &DrawOp) -> bool {
+    matches!(
+        op,
+        DrawOp::FillPath
+            | DrawOp::StrokePath
+            | DrawOp::FillOvalBatch { .. }
+            | DrawOp::Clear { .. }
+            | DrawOp::Paint { .. }
+            | DrawOp::Rect { .. }
+            | DrawOp::RRect { .. }
+            | DrawOp::DRRect { .. }
+            | DrawOp::Oval { .. }
+            | DrawOp::Circle { .. }
+            | DrawOp::Arc { .. }
+            | DrawOp::Line { .. }
+            | DrawOp::Points { .. }
+            | DrawOp::DrawPath { .. }
+            | DrawOp::Image { .. }
+            | DrawOp::ImageRect { .. }
+            | DrawOp::LottieRect { .. }
+            | DrawOp::RuntimeEffect { .. }
+            | DrawOp::ReplayRange { .. }
+            | DrawOp::DrawSubtreePicture { .. }
+            | DrawOp::ReplaySubtreePicture { .. }
+            | DrawOp::FillPattern { .. }
+            | DrawOp::StrokePattern { .. }
+            | DrawOp::MaskClip { .. }
+    )
 }
 
 fn replay_range(
@@ -1109,10 +1160,14 @@ fn replay_range(
         )));
     }
 
-    let trace_draw = std::env::var_os("OC_TRACE_DRAW").is_some();
-    for op in &draw.ops[start..end] {
+    let trace_draw = opencat_core::env::flag("OC_TRACE_DRAW");
+    let skip_before = exec.backdrop_skip_before;
+    for (j, op) in draw.ops[start..end].iter().enumerate() {
         if trace_draw {
             eprintln!("[op] {op:?}");
+        }
+        if skip_before.is_some_and(|limit| start + j < limit) && is_painting_op(op) {
+            continue;
         }
         replay_op(exec, canvas, draw, media, op)?;
     }
@@ -1356,6 +1411,7 @@ fn replay_op(
         eprintln!("[op] {op:?}");
     }
     match op {
+        DrawOp::BackdropRootStart | DrawOp::BackdropRootEnd => Ok(()),
         DrawOp::Save => {
             canvas.save();
             if exec.probe_on {
@@ -1474,7 +1530,7 @@ fn replay_op(
                     if backdrop_imf.is_some() {
                         sk_paint.set_image_filter(None);
                     }
-                    if std::env::var_os("OC_NO_LAYER_FILTER").is_some() {
+                    if opencat_core::env::flag("OC_NO_LAYER_FILTER") {
                         sk_paint.set_image_filter(None);
                         sk_paint.set_blend_mode(skia_safe::BlendMode::SrcOver);
                     }
@@ -1507,7 +1563,7 @@ fn replay_op(
                     layer_rel(exec.probe_window, &canvas.local_to_device_as_3x3(), bd_rect.as_ref());
                 exec.probe_stack.push((LP_BD, probe_rel, seq, 0));
             }
-            if std::env::var_os("OC_NO_BACKDROP").is_some() {
+            if opencat_core::env::flag("OC_NO_BACKDROP") {
                 let sk_rect = bounds.map(|r| Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
                 canvas.save_layer_alpha(sk_rect, 255);
                 return Ok(());
@@ -1905,7 +1961,7 @@ fn replay_op(
         DrawOp::Rect { rect, paint: pid } => {
             let mut paint = paint_from_spec(&draw.paints[pid.0 as usize]);
             apply_global_alpha(&mut paint, exec.current_alpha);
-            if std::env::var_os("OC_TRACE_DRAW").is_some() {
+            if opencat_core::env::flag("OC_TRACE_DRAW") {
                 eprintln!(
                     "[rect] {rect:?} color={:?} shader={}",
                     paint.color4f(),
@@ -2091,7 +2147,7 @@ fn replay_op(
             y,
             paint: pid,
         } => {
-            if std::env::var_os("OC_TRACE_DRAW").is_some() {
+            if opencat_core::env::flag("OC_TRACE_DRAW") {
                 eprintln!(
                     "[draw] Image {:?} at ({x},{y}) idx={:?} alpha={} clip={:?} dims={:?} pixels={:?}",
                     image,
@@ -2118,16 +2174,16 @@ fn replay_op(
                     }
                 );
             }
-            if std::env::var_os("OC_DEBUG_DRAW_RECT").is_some() {
+            if opencat_core::env::flag("OC_DEBUG_DRAW_RECT") {
                 let mut p = Paint::default();
                 p.set_color(skia_safe::Color::RED);
                 canvas.draw_rect(Rect::new(*x, *y, *x + 1920.0, *y + 1080.0), &p);
                 return Ok(());
             }
             let skip_video = matches!(image, ImageRef::VideoFrame { .. })
-                && std::env::var_os("OC_SKIP_VIDEO").is_some();
+                && opencat_core::env::flag("OC_SKIP_VIDEO");
             let skip_static = matches!(image, ImageRef::Static { .. })
-                && std::env::var_os("OC_SKIP_STATIC").is_some();
+                && opencat_core::env::flag("OC_SKIP_STATIC");
             if skip_video || skip_static {
                 return Ok(());
             }
@@ -2161,7 +2217,7 @@ fn replay_op(
                     let mut paint = paint_from_spec(&draw.paints[pid.0 as usize]);
                     apply_global_alpha(&mut paint, exec.current_alpha);
                     canvas.draw_image(sk_image, (*x, *y), Some(&paint));
-                } else if std::env::var_os("OC_DEBUG_IMAGERECT").is_some() {
+                } else if opencat_core::env::flag("OC_DEBUG_IMAGERECT") {
                     let mut paint = Paint::default();
                     apply_global_alpha(&mut paint, exec.current_alpha);
                     let dst = Rect::new(
@@ -2215,14 +2271,14 @@ fn replay_op(
                 // Static（JS canvas drawImageRect 的像素精确语义）保持 Skia 默认。
                 // OPENCAT_IMG_SAMPLING=catmull|nearest|linear|legacy 仅供调试回退
                 // （作用于 VideoFrame 路径）。
-                let sampling = match std::env::var("OPENCAT_IMG_SAMPLING").as_deref() {
-                    Ok("catmull") => SamplingOptions {
+                let sampling = match opencat_core::env::value("OPENCAT_IMG_SAMPLING").as_deref() {
+                    Some("catmull") => SamplingOptions {
                         use_cubic: true,
                         cubic: CubicResampler::catmull_rom(),
                         ..SamplingOptions::default()
                     },
-                    Ok("nearest") => SamplingOptions::new(FilterMode::Nearest, MipmapMode::None),
-                    Ok("linear") => SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
+                    Some("nearest") => SamplingOptions::new(FilterMode::Nearest, MipmapMode::None),
+                    Some("linear") => SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
                     _ => match image {
                         ImageRef::VideoFrame { .. } => {
                             // Mitchell cubic is a *smoothing* reconstruction: on a
@@ -2449,81 +2505,9 @@ fn replay_op(
             #[cfg(not(target_os = "linux"))]
             {
                 // No native Skottie renderer (feature off); skip the op.
-                let _ = (frame, dst);
+                let _ = (bundle_id, frame, dst);
             }
             Ok(())
-        }
-    }
-}
-
-fn apply_path_op(builder: &mut PathBuilder, op: &PathOp) {
-    match *op {
-        PathOp::MoveTo { x, y } => {
-            builder.move_to((x, y));
-        }
-        PathOp::LineTo { x, y } => {
-            builder.line_to((x, y));
-        }
-        PathOp::QuadTo { cx, cy, x, y } => {
-            builder.quad_to((cx, cy), (x, y));
-        }
-        PathOp::CubicTo {
-            c1x,
-            c1y,
-            c2x,
-            c2y,
-            x,
-            y,
-        } => {
-            builder.cubic_to((c1x, c1y), (c2x, c2y), (x, y));
-        }
-        PathOp::Close => {
-            builder.close();
-        }
-        PathOp::AddRect {
-            x,
-            y,
-            width,
-            height,
-        } => {
-            builder.add_rect(Rect::new(x, y, x + width, y + height), None, None);
-        }
-        PathOp::AddRRect {
-            x,
-            y,
-            width,
-            height,
-            radius,
-        } => {
-            let r = RRect::new_rect_xy(Rect::new(x, y, x + width, y + height), radius, radius);
-            builder.add_rrect(&r, None, None);
-        }
-        PathOp::AddOval {
-            x,
-            y,
-            width,
-            height,
-        } => {
-            builder.add_oval(Rect::new(x, y, x + width, y + height), None, None);
-        }
-        PathOp::AddArc {
-            x,
-            y,
-            width,
-            height,
-            start_angle,
-            sweep_angle,
-        } => {
-            // Stream arc angles are radians (canvas semantics); Skia's
-            // arc_to takes degrees. force_move_to must stay false: a
-            // wedge's inner arc continues the contour, add_arc would
-            // split it.
-            builder.arc_to(
-                Rect::new(x, y, x + width, y + height),
-                start_angle * 180.0 / std::f32::consts::PI,
-                sweep_angle * 180.0 / std::f32::consts::PI,
-                false,
-            );
         }
     }
 }

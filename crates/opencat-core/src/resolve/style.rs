@@ -221,6 +221,7 @@ crate::fp_struct! {
         pub backdrop_blur_sigma: Option<f32> => [Apply] opt_bits,
         /// CSS `backdrop-filter` 的非 blur 算子（blur 走 `backdrop_blur_sigma`）。
         pub backdrop_filter: CssFilter => [Apply],
+        pub backdrop_root: bool => [Apply],
         /// CSS `mask-image`：本元素及其子树合成后按它裁剪 alpha。
         pub mask_image: Option<crate::style::MaskImage> => [Apply],
         pub object_fit: ObjectFit => [Paint],

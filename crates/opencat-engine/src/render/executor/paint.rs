@@ -208,6 +208,13 @@ pub(crate) fn build_gradient<'a>(
     gradient::Gradient::new(grad_colors, grad_interp)
 }
 
+fn to_color4f(colors: &[[f32; 4]]) -> Vec<skia_safe::Color4f> {
+    colors
+        .iter()
+        .map(|c| skia_safe::Color4f::from(float4_to_color(*c)))
+        .collect()
+}
+
 fn build_skia_shader(spec: &ShaderSpec) -> Option<Shader> {
     // 插值空间由 spec 声明：CSS Images 4 要求 premultiplied；
     // SVG 渐变是 unpremultiplied（Skia 默认，stop-opacity 渐变两端 α
@@ -224,10 +231,7 @@ fn build_skia_shader(spec: &ShaderSpec) -> Option<Shader> {
             interpolate_premul,
         } => {
             let matrix = local_matrix.as_ref().map(skia_matrix_from_row_major);
-            let colors4f: Vec<skia_safe::Color4f> = colors
-                .iter()
-                .map(|c| skia_safe::Color4f::from(float4_to_color(*c)))
-                .collect();
+            let colors4f = to_color4f(colors);
             let grad = build_gradient(
                 &colors4f,
                 stops.as_slice(),
@@ -251,10 +255,7 @@ fn build_skia_shader(spec: &ShaderSpec) -> Option<Shader> {
             focal,
         } => {
             let matrix = local_matrix.as_ref().map(skia_matrix_from_row_major);
-            let colors4f: Vec<skia_safe::Color4f> = colors
-                .iter()
-                .map(|c| skia_safe::Color4f::from(float4_to_color(*c)))
-                .collect();
+            let colors4f = to_color4f(colors);
             let grad = build_gradient(
                 &colors4f,
                 stops.as_slice(),
@@ -285,10 +286,7 @@ fn build_skia_shader(spec: &ShaderSpec) -> Option<Shader> {
             tile_mode,
             interpolate_premul,
         } => {
-            let colors4f: Vec<skia_safe::Color4f> = colors
-                .iter()
-                .map(|c| skia_safe::Color4f::from(float4_to_color(*c)))
-                .collect();
+            let colors4f = to_color4f(colors);
             let grad = build_gradient(
                 &colors4f,
                 stops.as_slice(),

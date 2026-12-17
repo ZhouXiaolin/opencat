@@ -1284,11 +1284,7 @@
             return enc;
         };
 
-        function makeComputePassEncoder(pid) {
-            var pass = makeStub(GPUComputePassEncoder, 'computePass', pid);
-            var t = function () { return target(); };
-            // setPipeline/setBindGroup 与 render pass 共 opcode（pass 句柄
-            // 全局唯一，执行端按段类别分派到 ComputePipeline/BindGroup）。
+        function attachPassPipelineBind(pass, t, pid) {
             pass.setPipeline = function (pipeline) {
                 emit(t(), W.PASS_SET_PIPELINE, new Encoder(8).u32(pid).u32(stubId(pipeline, 'setPipeline')).done(W.PASS_SET_PIPELINE));
             };
@@ -1302,6 +1298,14 @@
                 }
                 emit(t(), W.PASS_SET_BIND_GROUP, new Encoder(12).u32(pid).u32(index | 0).u32(stubId(bindGroup, 'setBindGroup')).done(W.PASS_SET_BIND_GROUP));
             };
+        }
+
+        function makeComputePassEncoder(pid) {
+            var pass = makeStub(GPUComputePassEncoder, 'computePass', pid);
+            var t = function () { return target(); };
+            // setPipeline/setBindGroup 与 render pass 共 opcode（pass 句柄
+            // 全局唯一，执行端按段类别分派到 ComputePipeline/BindGroup）。
+            attachPassPipelineBind(pass, t, pid);
             pass.dispatchWorkgroups = function (x, y, z) {
                 emit(t(), W.PASS_DISPATCH_WORKGROUPS, new Encoder(16).u32(pid)
                     .u32(x | 0).u32(y === undefined ? 1 : y | 0).u32(z === undefined ? 1 : z | 0).done(W.PASS_DISPATCH_WORKGROUPS));
@@ -1399,22 +1403,7 @@
         function makeRenderPassEncoder(pid) {
             var pass = makeStub(GPURenderPassEncoder, 'renderPass', pid);
             var t = function () { return target(); };
-            var p4 = new Encoder(8); // reusable? no — fresh encoders below
-            void p4;
-
-            pass.setPipeline = function (pipeline) {
-                emit(t(), W.PASS_SET_PIPELINE, new Encoder(8).u32(pid).u32(stubId(pipeline, 'setPipeline')).done(W.PASS_SET_PIPELINE));
-            };
-            pass.setBindGroup = function (index, bindGroup, dynamicOffsets) {
-                var offs = dynamicOffsets && dynamicOffsets.length ? Array.prototype.map.call(dynamicOffsets, function (v) { return v >>> 0; }) : null;
-                if (offs) {
-                    var bytes = new Encoder(16 + 4 * offs.length).u32(pid).u32(index | 0).u32(stubId(bindGroup, 'setBindGroup')).u32(offs.length);
-                    for (var i = 0; i < offs.length; i++) bytes.u32(offs[i]);
-                    emit(t(), W.PASS_SET_BIND_GROUP_DYNAMIC, bytes.done(W.PASS_SET_BIND_GROUP_DYNAMIC));
-                    return;
-                }
-                emit(t(), W.PASS_SET_BIND_GROUP, new Encoder(12).u32(pid).u32(index | 0).u32(stubId(bindGroup, 'setBindGroup')).done(W.PASS_SET_BIND_GROUP));
-            };
+            attachPassPipelineBind(pass, t, pid);
             pass.setVertexBuffer = function (slot, buffer, offset) {
                 emit(t(), W.PASS_SET_VERTEX_BUFFER, new Encoder(20).u32(pid).u32(slot | 0).u32(stubId(buffer, 'setVertexBuffer')).u64(offset || 0).done(W.PASS_SET_VERTEX_BUFFER));
             };

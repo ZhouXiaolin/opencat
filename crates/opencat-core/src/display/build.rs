@@ -606,6 +606,7 @@ fn assemble_display_node(
         } else {
             crate::render::css_filter_image_filter(&element.style.visual.backdrop_filter)
         },
+        backdrop_root: element.style.visual.backdrop_root,
         mask_image: element
             .style
             .visual
@@ -888,6 +889,7 @@ fn append_list_marker(element: &ElementNode, node: &mut DisplayNode, ordinal: u3
         css_filter_image: None,
         backdrop_blur_sigma: None,
         backdrop_filter_image: None,
+        backdrop_root: false,
         mask_image: None,
         paint_clip: None,
         clip: None,

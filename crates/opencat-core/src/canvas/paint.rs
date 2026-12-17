@@ -83,7 +83,7 @@ pub enum StrokeJoin {
     Bevel,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BlendMode {
     Clear,
     Src,

@@ -401,7 +401,7 @@ impl VideoDecoder {
             if self.decoder.receive_frame(&mut frame).is_ok() {
                 // OC_DUMP_YUV=<dir>: dump the decoder's raw luma plane so the
                 // decode stage can be compared against ffmpeg's own decode.
-                if let Ok(dir) = std::env::var("OC_DUMP_YUV") {
+                if let Some(dir) = opencat_core::env::value("OC_DUMP_YUV") {
                     let _ = std::fs::create_dir_all(&dir);
                     let (w, h) = (frame.width() as usize, frame.height() as usize);
                     let stride = frame.stride(0);
@@ -441,7 +441,7 @@ impl VideoDecoder {
             if stream.index() == self.stream_index {
                 // OC_LOG_PACKETS=1: trace demuxer output to compare against
                 // ffmpeg's own packet listing for the same file.
-                if std::env::var("OC_LOG_PACKETS").is_ok() {
+                if opencat_core::env::flag("OC_LOG_PACKETS") {
                     eprintln!(
                         "[pkt] {} tb={}/{} pts={:?} dts={:?} size={} flags={:?}",
                         self.path.display(),
@@ -494,7 +494,7 @@ impl VideoDecoder {
         let packed = Arc::new(hf_roundtrip_frame(&rgba, out_w, out_h));
         // OC_DUMP_VIDEO=<dir>: dump every scaled frame so the decode output can
         // be compared against ffmpeg's own decode of the same file.
-        if let Ok(dir) = std::env::var("OC_DUMP_VIDEO") {
+        if let Some(dir) = opencat_core::env::value("OC_DUMP_VIDEO") {
             let _ = std::fs::create_dir_all(&dir);
             let name = format!("{:.4}_{}x{}.rgba", pts_secs, out_w, out_h);
             let _ = std::fs::write(std::path::Path::new(&dir).join(name), packed.as_slice());
@@ -719,7 +719,7 @@ static DECODE_CACHE_EVICTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// 渲染收尾打印解码器缓存的开/重开/淘汰计数（`OC_VIDEO_DECODER_STATS=1`）。
 pub fn log_decode_cache_stats() {
-    if !std::env::var_os("OC_VIDEO_DECODER_STATS").is_some_and(|v| v == "1") {
+    if !opencat_core::env::is("OC_VIDEO_DECODER_STATS", "1") {
         return;
     }
     eprintln!(
@@ -1095,8 +1095,8 @@ fn pack_rgba(frame: &ffmpeg::frame::Video, width: u32, height: u32) -> Vec<u8> {
     packed
 }
 
-fn hf_env_flag(name: &str) -> bool {
-    std::env::var_os(name).is_some_and(|value| value == "1")
+fn hf_env_flag(name: &'static str) -> bool {
+    opencat_core::env::is(name, "1")
 }
 
 fn hf_roundtrip_frame(frame: &ffmpeg::frame::Video, width: u32, height: u32) -> Vec<u8> {

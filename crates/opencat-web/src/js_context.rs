@@ -17,6 +17,45 @@ use opencat_core::script::js_context::JsContext;
 use opencat_core::script::omp::protocol::{SharedBuf, SharedKind};
 use opencat_core::script::recorder::MutationStore;
 
+macro_rules! register_native {
+    ($global:expr, $natives:expr, $name:expr, $closure:ident) => {
+        let _ = js_sys::Reflect::set(
+            &$global,
+            &JsValue::from_str($name),
+            $closure.as_ref().unchecked_ref(),
+        );
+        $natives.push($closure.into_js_value());
+    };
+}
+
+macro_rules! native_seven {
+    ($global:expr, $natives:expr, $store:expr, $name:expr, $call:path) => {{
+        let store = $store;
+        let closure = Closure::wrap(
+            Box::new(
+                move |a: JsValue,
+                      b: JsValue,
+                      c: JsValue,
+                      d: JsValue,
+                      e: JsValue,
+                      f: JsValue,
+                      g: JsValue|
+                      -> JsValue {
+                    let args = js_sys::Array::new();
+                    for v in [a, b, c, d, e, f, g] {
+                        args.push(&v);
+                    }
+                    $call(&store, &args);
+                    JsValue::UNDEFINED
+                },
+            ) as Box<
+                dyn FnMut(JsValue, JsValue, JsValue, JsValue, JsValue, JsValue, JsValue) -> JsValue,
+            >,
+        );
+        register_native!($global, $natives, $name, closure);
+    }};
+}
+
 pub struct WebJsContext {
     store: Rc<RefCell<MutationStore>>,
     _dispatcher_handle: RefCell<Option<Closure<dyn FnMut(JsValue, JsValue) -> JsValue>>>,
@@ -113,65 +152,19 @@ impl JsContext for WebJsContext {
         // `crates/opencat-engine/src/js_context.rs`).
         let mut natives = self._natives_handles.borrow_mut();
 
-        let put_store = self.store.clone();
         // The runtime calls these positionally
         // (`__opencatPutImageData(nodeId, key, pixels, x, y, w, h)`), matching
         // the native V8 fast path; pack them back into one array so the
         // existing index-based readers stay shared with the JSON side.
-        let put = Closure::wrap(Box::new(
-            move |a: JsValue,
-                  b: JsValue,
-                  c: JsValue,
-                  d: JsValue,
-                  e: JsValue,
-                  f: JsValue,
-                  g: JsValue|
-                  -> JsValue {
-                let args = js_sys::Array::new();
-                for v in [a, b, c, d, e, f, g] {
-                    args.push(&v);
-                }
-                put_image_data(&put_store, &args);
-                JsValue::UNDEFINED
-            },
-        )
-            as Box<
-                dyn FnMut(JsValue, JsValue, JsValue, JsValue, JsValue, JsValue, JsValue) -> JsValue,
-            >);
-        let _ = js_sys::Reflect::set(
-            &global,
-            &JsValue::from_str("__opencatPutImageData"),
-            put.as_ref().unchecked_ref(),
-        );
-        natives.push(put.into_js_value());
+        native_seven!(global, natives, self.store.clone(), "__opencatPutImageData", put_image_data);
 
-        let native_canvas_store = self.store.clone();
-        let native_canvas = Closure::wrap(Box::new(
-            move |a: JsValue,
-                  b: JsValue,
-                  c: JsValue,
-                  d: JsValue,
-                  e: JsValue,
-                  f: JsValue,
-                  g: JsValue|
-                  -> JsValue {
-                let args = js_sys::Array::new();
-                for v in [a, b, c, d, e, f, g] {
-                    args.push(&v);
-                }
-                record_native_canvas(&native_canvas_store, &args);
-                JsValue::UNDEFINED
-            },
-        )
-            as Box<
-                dyn FnMut(JsValue, JsValue, JsValue, JsValue, JsValue, JsValue, JsValue) -> JsValue,
-            >);
-        let _ = js_sys::Reflect::set(
-            &global,
-            &JsValue::from_str("__opencatRecordNativeCanvas"),
-            native_canvas.as_ref().unchecked_ref(),
+        native_seven!(
+            global,
+            natives,
+            self.store.clone(),
+            "__opencatRecordNativeCanvas",
+            record_native_canvas
         );
-        natives.push(native_canvas.into_js_value());
 
         let read = Closure::wrap(Box::new(
             |a: JsValue, b: JsValue, c: JsValue, d: JsValue, e: JsValue, f: JsValue| -> JsValue {
@@ -186,12 +179,7 @@ impl JsContext for WebJsContext {
             as Box<
                 dyn FnMut(JsValue, JsValue, JsValue, JsValue, JsValue, JsValue) -> JsValue,
             >);
-        let _ = js_sys::Reflect::set(
-            &global,
-            &JsValue::from_str("__opencatSurfaceReadInto"),
-            read.as_ref().unchecked_ref(),
-        );
-        natives.push(read.into_js_value());
+        register_native!(global, natives, "__opencatSurfaceReadInto", read);
 
         // `__opencatRasterCanvas(id, w, h, out)` — the stub canvas realm reads
         // pixels (getImageData / probes) from canvases whose draw calls were
@@ -212,12 +200,7 @@ impl JsContext for WebJsContext {
             },
         )
             as Box<dyn FnMut(JsValue, JsValue, JsValue, JsValue) -> JsValue>);
-        let _ = js_sys::Reflect::set(
-            &global,
-            &JsValue::from_str("__opencatRasterCanvas"),
-            raster.as_ref().unchecked_ref(),
-        );
-        natives.push(raster.into_js_value());
+        register_native!(global, natives, "__opencatRasterCanvas", raster);
 
         // @omp natives（engine v8.rs 同语义）。prep = bundle 编译缓存（true
         // = 骨架可跑）；take = 循环派发——变参（`ir, ...args, skeleton`）经
@@ -226,23 +209,13 @@ impl JsContext for WebJsContext {
         let prep = Closure::wrap(Box::new(|ir: JsValue| -> JsValue {
             omp_prep_native(&ir)
         }) as Box<dyn Fn(JsValue) -> JsValue>);
-        let _ = js_sys::Reflect::set(
-            &global,
-            &JsValue::from_str("__ocOmpPrep"),
-            prep.as_ref().unchecked_ref(),
-        );
-        natives.push(prep.into_js_value());
+        register_native!(global, natives, "__ocOmpPrep", prep);
 
         let take_store = self.store.clone();
         let take = Closure::wrap(Box::new(move |args: JsValue| -> JsValue {
             omp_take_native(&take_store, &args)
         }) as Box<dyn Fn(JsValue) -> JsValue>);
-        let _ = js_sys::Reflect::set(
-            &global,
-            &JsValue::from_str("__ocOmpTakeArgs"),
-            take.as_ref().unchecked_ref(),
-        );
-        natives.push(take.into_js_value());
+        register_native!(global, natives, "__ocOmpTakeArgs", take);
         let fwd = js_sys::Function::new_with_args(
             "",
             "return globalThis.__ocOmpTakeArgs(Array.from(arguments));",
@@ -273,12 +246,7 @@ impl JsContext for WebJsContext {
                 JsValue::UNDEFINED
             },
         ) as Box<dyn FnMut(JsValue, JsValue, JsValue, JsValue) -> JsValue>);
-        let _ = js_sys::Reflect::set(
-            &global,
-            &JsValue::from_str("__ocCanvasFillOvalBatch"),
-            ovals.as_ref().unchecked_ref(),
-        );
-        natives.push(ovals.into_js_value());
+        register_native!(global, natives, "__ocCanvasFillOvalBatch", ovals);
 
         Ok(())
     }

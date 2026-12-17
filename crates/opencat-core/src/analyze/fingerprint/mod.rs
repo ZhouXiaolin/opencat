@@ -193,6 +193,7 @@ fn hash_display_node_composite<H: Hasher>(node: &DisplayNode, hasher: &mut H) {
     node.css_filter_image.hash(hasher);
     node.backdrop_blur_sigma.map(FpF32).hash(hasher);
     node.backdrop_filter_image.hash(hasher);
+    node.backdrop_root.hash(hasher);
     node.transform.transforms.hash(hasher);
     node.transform.backface_hidden.hash(hasher);
     node.transform

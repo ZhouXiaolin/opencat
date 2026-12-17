@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use lightningcss::traits::Parse;
 
+use crate::canvas::paint::BlendMode;
 use crate::style::{
     BorderRadius, BorderStyle, BoxShadow, ClipPath, ColorToken, CssFilter, DropShadow,
     FlexDirection, FontWeight, InsetShadow, JustifyContent, LengthPercentageAuto, ObjectFit,
@@ -85,6 +86,8 @@ pub struct NodeStyleMutations {
     pub visibility: Option<crate::style::Visibility>,
     /// 脚本写的 `z-index`（gsap `set(el, {zIndex})` 切场景层级）。
     pub z_index: Option<i32>,
+    #[serde(default)]
+    pub blend_mode: Option<BlendMode>,
     pub bg_color: Option<ColorToken>,
     /// 脚本按帧写入的 CSS `background` 原文（渐变/瓦片背景）。静态树只带一份
     /// 样式，动不了的背景层从这条通道进；纯色仍走 `bg_color`。
@@ -109,6 +112,10 @@ pub struct NodeStyleMutations {
     pub border_bottom_width: Option<f32>,
     pub border_left_width: Option<f32>,
     pub border_color: Option<ColorToken>,
+    pub border_top_color: Option<ColorToken>,
+    pub border_right_color: Option<ColorToken>,
+    pub border_bottom_color: Option<ColorToken>,
+    pub border_left_color: Option<ColorToken>,
     pub border_style: Option<BorderStyle>,
     pub object_fit: Option<ObjectFit>,
     pub transforms: Vec<Transform>,
@@ -119,6 +126,9 @@ pub struct NodeStyleMutations {
     /// Fractions of the node's box, same convention as the static style value.
     /// Written per frame like GSAP's origin properties; the last write wins.
     pub transform_origin: Option<crate::style::TransformOrigin>,
+    pub perspective: Option<f32>,
+    pub transform_style_preserve_3d: Option<bool>,
+    pub backface_visibility_hidden: Option<bool>,
     pub text_color: Option<ColorToken>,
     pub text_px: Option<f32>,
     pub font_family: Option<String>,
@@ -467,6 +477,9 @@ impl NodeStyleMutations {
         if let Some(v) = self.z_index {
             style.z_index = Some(v);
         }
+        if let Some(v) = self.blend_mode {
+            style.blend_mode = Some(v);
+        }
         if let Some(css) = &self.bg_image {
             let (color, layers) = crate::css::background_from_css(css);
             if let Some(c) = color {
@@ -531,6 +544,18 @@ impl NodeStyleMutations {
         if let Some(v) = self.border_color {
             style.border_color = Some(v);
         }
+        if let Some(v) = self.border_top_color {
+            style.border_top_color = Some(v);
+        }
+        if let Some(v) = self.border_right_color {
+            style.border_right_color = Some(v);
+        }
+        if let Some(v) = self.border_bottom_color {
+            style.border_bottom_color = Some(v);
+        }
+        if let Some(v) = self.border_left_color {
+            style.border_left_color = Some(v);
+        }
         if let Some(v) = self.border_style {
             style.border_style = Some(v);
         }
@@ -544,6 +569,15 @@ impl NodeStyleMutations {
         }
         if let Some(origin) = self.transform_origin {
             style.transform_origin = Some(origin);
+        }
+        if let Some(v) = self.perspective {
+            style.perspective = Some(v);
+        }
+        if let Some(v) = self.transform_style_preserve_3d {
+            style.transform_style_preserve_3d = Some(v);
+        }
+        if let Some(v) = self.backface_visibility_hidden {
+            style.backface_visibility_hidden = Some(v);
         }
         if let Some(v) = self.text_color {
             style.text_color = Some(v);
@@ -716,7 +750,7 @@ pub struct ChainNode {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StyleMutations {
-    pub mutations: HashMap<String, NodeStyleMutations>,
+    pub mutations: HashMap<String, std::sync::Arc<NodeStyleMutations>>,
     #[serde(skip)]
     pub canvas_mutations: HashMap<String, CanvasMutations>,
     #[serde(skip)]
@@ -725,7 +759,7 @@ pub struct StyleMutations {
 
 impl StyleMutations {
     pub fn get(&self, id: &str) -> Option<&NodeStyleMutations> {
-        self.mutations.get(id)
+        self.mutations.get(id).map(|m| &**m)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -816,6 +850,28 @@ pub fn line_join_from_name(name: &str) -> Option<crate::ir::draw_op::LineJoin> {
         "miter" => Some(crate::ir::draw_op::LineJoin::Miter),
         "round" => Some(crate::ir::draw_op::LineJoin::Round),
         "bevel" => Some(crate::ir::draw_op::LineJoin::Bevel),
+        _ => None,
+    }
+}
+
+pub fn blend_mode_from_name(name: &str) -> Option<BlendMode> {
+    match name.to_ascii_lowercase().as_str() {
+        "normal" | "source-over" => Some(BlendMode::SrcOver),
+        "multiply" => Some(BlendMode::Multiply),
+        "screen" => Some(BlendMode::Screen),
+        "overlay" => Some(BlendMode::Overlay),
+        "darken" => Some(BlendMode::Darken),
+        "lighten" => Some(BlendMode::Lighten),
+        "color-dodge" => Some(BlendMode::ColorDodge),
+        "color-burn" => Some(BlendMode::ColorBurn),
+        "hard-light" => Some(BlendMode::HardLight),
+        "soft-light" => Some(BlendMode::SoftLight),
+        "difference" => Some(BlendMode::Difference),
+        "exclusion" => Some(BlendMode::Exclusion),
+        "hue" => Some(BlendMode::Hue),
+        "saturation" => Some(BlendMode::Saturation),
+        "color" => Some(BlendMode::Color),
+        "luminosity" => Some(BlendMode::Luminosity),
         _ => None,
     }
 }

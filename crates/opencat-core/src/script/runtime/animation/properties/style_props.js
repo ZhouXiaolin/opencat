@@ -2,22 +2,26 @@
     var animation = globalThis.__opencatAnimation.animation;
     var copyOwn = globalThis.__opencatAnimation.copyOwn;
 
+    function applyStyleValue(target, nodeSetter, objectKey, payload) {
+        if (target.node) {
+            target.node[nodeSetter](payload);
+            return;
+        }
+        if (target.set) {
+            var values = {};
+            values[objectKey] = payload;
+            target.set(values);
+            return;
+        }
+        throw new Error('target does not accept style property `' + objectKey + '`');
+    }
+
     function makeStyleProperty(nodeSetter, objectKey, defaultValue) {
         return {
             defaultValue: defaultValue,
             interpolate: 'number',
             apply: function(target, value) {
-                if (target.node) {
-                    target.node[nodeSetter](value);
-                    return;
-                }
-                if (target.set) {
-                    var values = {};
-                    values[objectKey] = value;
-                    target.set(values);
-                    return;
-                }
-                throw new Error('target does not accept style property `' + objectKey + '`');
+                applyStyleValue(target, nodeSetter, objectKey, value);
             },
         };
     }
@@ -113,17 +117,7 @@
             apply: function(target, value) {
                 if (value == null) return;
                 var payload = typeof value === 'string' ? value : [Number(value[0]), Number(value[1])];
-                if (target.node) {
-                    target.node[nodeSetter](payload);
-                    return;
-                }
-                if (target.set) {
-                    var values = {};
-                    values[objectKey] = payload;
-                    target.set(values);
-                    return;
-                }
-                throw new Error('target does not accept style property `' + objectKey + '`');
+                applyStyleValue(target, nodeSetter, objectKey, payload);
             },
         };
     }
@@ -153,15 +147,7 @@
         },
         apply: function(target, value) {
             if (value == null) return;
-            if (target.node) {
-                target.node.transformPerspective(Number(value));
-                return;
-            }
-            if (target.set) {
-                target.set({ transformPerspective: Number(value) });
-                return;
-            }
-            throw new Error('target does not accept style property `transformPerspective`');
+            applyStyleValue(target, 'transformPerspective', 'transformPerspective', Number(value));
         },
     });
     animation.registerProperty('skewX', makeStyleProperty('skewX', 'skewX', 0));
@@ -191,15 +177,7 @@
         defaultValue: 'inset(0% 0% 0% 0%)',
         interpolate: interpolateClipPath,
         apply: function(target, value) {
-            if (target.node) {
-                target.node.clipPath(value);
-                return;
-            }
-            if (target.set) {
-                target.set({ clipPath: value });
-                return;
-            }
-            throw new Error('target does not accept style property `clipPath`');
+            applyStyleValue(target, 'clipPath', 'clipPath', value);
         },
     });
 })();

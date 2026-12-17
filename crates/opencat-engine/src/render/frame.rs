@@ -339,7 +339,7 @@ fn prepare_frame(
                         asset_id: asset_id.clone(),
                         detail: e.to_string(),
                     })?;
-                if std::env::var_os("OC_TRACE_VIDEO").is_some() {
+                if opencat_core::env::flag("OC_TRACE_VIDEO") {
                     eprintln!(
                         "[video] {asset_id} t={} target={target:?} -> {}x{} scale={scale:?} bytes={}",
                         *time_micros as f64 / 1_000_000.0,
@@ -392,7 +392,7 @@ fn prepare_frame(
                              is active (set OC_GPU_PIPELINE=0, or drop the handle)"
                             .into(),
                     })?;
-            if std::env::var_os("OC_TRACE_DRAW").is_some() {
+            if opencat_core::env::flag("OC_TRACE_DRAW") {
                 eprintln!(
                     "[import] generated {:?} {}x{} token={}",
                     entry.id, entry.width, entry.height, handle.token
@@ -405,7 +405,7 @@ fn prepare_frame(
                     id: entry.id,
                     detail: format!("GPU texture import failed: {e}"),
                 })?;
-            if std::env::var_os("OC_TRACE_DRAW").is_some() {
+            if opencat_core::env::flag("OC_TRACE_DRAW") {
                 let mut px = vec![0u8; 4 * 4];
                 let _ = &mut px;
                 eprintln!(

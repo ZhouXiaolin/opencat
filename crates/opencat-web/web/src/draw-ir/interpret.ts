@@ -52,6 +52,25 @@ type RenderEncodedDrawFrameOptions = {
   surface?: Surface;
 };
 
+function requireFrameImage(
+  image: DecodedImageRef,
+  resolve: (image: DecodedImageRef) => Image | null,
+): Image {
+  const ckImage = resolve(image);
+  if (!ckImage) {
+    const assetDesc = image.type === 'static' ? image.assetId
+      : image.type === 'video' ? `${image.assetId}@${image.timeMicros}`
+      : image.type === 'generated' ? `generated:${image.id}`
+      : `encoded:${image.byteId}`;
+    throw new MediaValidationError(
+      'image',
+      assetDesc,
+      `resolveFrameImage returned null for ${assetDesc}`,
+    );
+  }
+  return ckImage;
+}
+
 export function renderEncodedDrawFrame(
   encoded: EncodedDrawFrame,
   ckCanvas: Canvas,
@@ -112,6 +131,41 @@ export function renderEncodedDrawFrame(
   const resolveFrameImage = (image: DecodedImageRef): Image | null => (
     resolveImage(CK, image, options.surface, transientImageCache)
   );
+
+  function recordTilePicture(
+    subtree: number,
+    tile: Rect4,
+    sxT: number,
+    syT: number,
+    ptM: Float32Array,
+  ) {
+    const tileW = Math.max(1, Math.round(tile.width * sxT));
+    const tileH = Math.max(1, Math.round(tile.height * syT));
+    const recorder = new CK.PictureRecorder();
+    const tileCanvas = recorder.beginRecording(CK.XYWHRect(0, 0, tileW, tileH));
+    tileCanvas.scale(sxT, syT);
+    // pattern tile replay must not touch the shared mask layer marks
+    // (replay.rs sets mask_replay for the tile offscreen too).
+    maskReplayDepth++;
+    try { executeSubtreeOnCanvas(tileCanvas, subtree); } finally { maskReplayDepth--; }
+    const tilePicture = recorder.finishRecordingAsPicture();
+    recorder.delete();
+    const localMatrix = CK.Matrix.multiply(
+      CK.Matrix.multiply(ptM, CK.Matrix.translated(tile.x, tile.y)),
+      CK.Matrix.scaled(1 / sxT, 1 / syT),
+    );
+    // 签名是 makeShader(tmx, tmy, mode, localMatrix?, tileRect?)：
+    // localMatrix 在第 4 槽、tileRect 在第 5 槽（此前写反 → shader
+    // 恒 undefined → 点阵整段不画）。
+    const shader = tilePicture.makeShader?.(
+      CK.TileMode.Repeat,
+      CK.TileMode.Repeat,
+      CK.FilterMode.Linear,
+      localMatrix,
+      /* tileRect */ undefined,
+    );
+    return { tilePicture, shader };
+  }
 
   // 隔离重放包装（picture_exec 语义：coverage/层基准一并丢弃）——传给
   // runtime-effect child 与 DrawSubtreePicture 这类"独立 executor"路径。
@@ -352,6 +406,9 @@ export function renderEncodedDrawFrame(
           // SrcOver 兜底。
           state.blendMode = p.u8();
           break;
+        case OP.BACKDROP_ROOT_START:
+        case OP.BACKDROP_ROOT_END:
+          break;
         case OP.BEGIN_PATH: {
           // The previous builder is stale once a new BEGIN_PATH opens (any
           // snapshot taken from it owns its own memory). Free it now instead
@@ -541,31 +598,7 @@ export function renderEncodedDrawFrame(
           const [sxT, syT] = rasterizeAt
             ? [rasterizeAt[0] / tile.width, rasterizeAt[1] / tile.height]
             : [sx, sy];
-          const tileW = Math.max(1, Math.round(tile.width * sxT));
-          const tileH = Math.max(1, Math.round(tile.height * syT));
-          const recorder = new CK.PictureRecorder();
-          const tileCanvas = recorder.beginRecording(CK.XYWHRect(0, 0, tileW, tileH));
-          tileCanvas.scale(sxT, syT);
-          // pattern tile replay must not touch the shared mask layer marks
-          // (replay.rs sets mask_replay for the tile offscreen too).
-          maskReplayDepth++;
-          try { executeSubtreeOnCanvas(tileCanvas, subtree); } finally { maskReplayDepth--; }
-          const tilePicture = recorder.finishRecordingAsPicture();
-          recorder.delete();
-          const localMatrix = CK.Matrix.multiply(
-            CK.Matrix.multiply(ptM, CK.Matrix.translated(tile.x, tile.y)),
-            CK.Matrix.scaled(1 / sxT, 1 / syT),
-          );
-          // 签名是 makeShader(tmx, tmy, mode, localMatrix?, tileRect?)：
-          // localMatrix 在第 4 槽、tileRect 在第 5 槽（此前写反 → shader
-          // 恒 undefined → 点阵整段不画）。
-          const shader = tilePicture.makeShader?.(
-            CK.TileMode.Repeat,
-            CK.TileMode.Repeat,
-            CK.FilterMode.Linear,
-            localMatrix,
-            /* tileRect */ undefined,
-          );
+          const { tilePicture, shader } = recordTilePicture(subtree, tile, sxT, syT, ptM);
           if (shader) {
             const paint = dispose(new CK.Paint());
             paint.setAlphaf(opacity);
@@ -595,28 +628,7 @@ export function renderEncodedDrawFrame(
           const sx = Math.sqrt(m[0] * m[0] + m[3] * m[3]);
           const sy = Math.sqrt(m[1] * m[1] + m[4] * m[4]);
           if (!(sx > 0) || !(sy > 0) || tile.width <= 0 || tile.height <= 0 || opacity <= 0) break;
-          const tileW = Math.max(1, Math.round(tile.width * sx));
-          const tileH = Math.max(1, Math.round(tile.height * sy));
-          const recorder = new CK.PictureRecorder();
-          const tileCanvas = recorder.beginRecording(CK.XYWHRect(0, 0, tileW, tileH));
-          tileCanvas.scale(sx, sy);
-          // pattern tile replay must not touch the shared mask layer marks
-          // (replay.rs sets mask_replay for the tile offscreen too).
-          maskReplayDepth++;
-          try { executeSubtreeOnCanvas(tileCanvas, subtree); } finally { maskReplayDepth--; }
-          const tilePicture = recorder.finishRecordingAsPicture();
-          recorder.delete();
-          const localMatrix = CK.Matrix.multiply(
-            CK.Matrix.multiply(ptM, CK.Matrix.translated(tile.x, tile.y)),
-            CK.Matrix.scaled(1 / sx, 1 / sy),
-          );
-          const shader = tilePicture.makeShader?.(
-            CK.TileMode.Repeat,
-            CK.TileMode.Repeat,
-            CK.FilterMode.Linear,
-            localMatrix,
-            /* tileRect */ undefined,
-          );
+          const { tilePicture, shader } = recordTilePicture(subtree, tile, sx, sy, ptM);
           if (shader) {
             const paint = dispose(new CK.Paint());
             paint.setAlphaf(opacity);
@@ -636,18 +648,7 @@ export function renderEncodedDrawFrame(
           const x = p.f32();
           const y = p.f32();
           const paintId = p.u32();
-          const ckImage = resolveFrameImage(image);
-          if (!ckImage) {
-            const assetDesc = image.type === 'static' ? image.assetId
-              : image.type === 'video' ? `${image.assetId}@${image.timeMicros}`
-              : image.type === 'generated' ? `generated:${image.id}`
-              : `encoded:${image.byteId}`;
-            throw new MediaValidationError(
-              'image',
-              assetDesc,
-              `resolveFrameImage returned null for ${assetDesc}`,
-            );
-          }
+          const ckImage = requireFrameImage(image, resolveFrameImage);
           targetCanvas.drawImage(ckImage, x, y, paintId === NO_PAINT ? null : buildPaintById(CK, frame, paintId, dispose));
           // Streaming: generated images (emoji glyphs, GL/wgpu stream targets)
           // are one-shot per frame — drop the wrapper as soon as it is drawn.
@@ -660,18 +661,7 @@ export function renderEncodedDrawFrame(
           const src = readRect4(p);
           const dst = readRect4(p);
           const paintId = p.u32();
-          const ckImage = resolveFrameImage(image);
-          if (!ckImage) {
-            const assetDesc = image.type === 'static' ? image.assetId
-              : image.type === 'video' ? `${image.assetId}@${image.timeMicros}`
-              : image.type === 'generated' ? `generated:${image.id}`
-              : `encoded:${image.byteId}`;
-            throw new MediaValidationError(
-              'image',
-              assetDesc,
-              `resolveFrameImage returned null for ${assetDesc}`,
-            );
-          }
+          const ckImage = requireFrameImage(image, resolveFrameImage);
           const sourceRect = hasSrc ? ckRect(CK, src) : imageBounds(CK, ckImage);
           targetCanvas.drawImageRect(ckImage, sourceRect, ckRect(CK, dst), paintId === NO_PAINT ? dispose(new CK.Paint()) : buildPaintById(CK, frame, paintId, dispose));
           if (image.type === 'generated') ckImage.delete();

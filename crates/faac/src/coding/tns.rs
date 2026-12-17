@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use crate::codec::{BLOCK_LEN_LONG, BLOCK_LEN_SHORT, MAX_SHORT_WINDOWS, WindowType};
+use crate::codec::{BLOCK_LEN_SHORT, MAX_SHORT_WINDOWS, WindowType};
 
 pub const TNS_MAX_ORDER: usize = 12;
 pub const DEF_TNS_GAIN_THRESH: f64 = 1.4;
@@ -168,53 +168,6 @@ impl TnsInfo {
         }
     }
 
-    pub fn encode_filter_only(
-        &self,
-        number_of_bands: i32,
-        max_sfb: i32,
-        block_type: WindowType,
-        sfb_offset: &[i32],
-        spec: &mut [f64],
-        temp: &mut [f64],
-    ) {
-        let (number_of_windows, window_size, mut start_band, mut stop_band);
-        if block_type == WindowType::OnlyShortWindow {
-            number_of_windows = MAX_SHORT_WINDOWS;
-            window_size = BLOCK_LEN_SHORT;
-            start_band = self.tns_min_band_number_short;
-            stop_band = number_of_bands;
-            start_band = start_band.min(self.tns_max_bands_short);
-            stop_band = stop_band.min(self.tns_max_bands_short);
-        } else {
-            number_of_windows = 1;
-            window_size = BLOCK_LEN_LONG;
-            start_band = self.tns_min_band_number_long;
-            stop_band = number_of_bands;
-            start_band = start_band.min(self.tns_max_bands_long);
-            stop_band = stop_band.min(self.tns_max_bands_long);
-        }
-
-        start_band = start_band.min(max_sfb).max(0);
-        stop_band = stop_band.min(max_sfb).max(0);
-
-        for w in 0..number_of_windows {
-            let window_data = &self.window_data[w];
-            let tns_filter = &window_data.tns_filter[0];
-
-            let start_index = w * window_size + sfb_offset[start_band as usize] as usize;
-            let length =
-                (sfb_offset[stop_band as usize] - sfb_offset[start_band as usize]) as usize;
-
-            if self.tns_data_present && window_data.num_filters != 0 {
-                tns_inv_filter(
-                    length,
-                    &mut spec[start_index..start_index + length],
-                    tns_filter,
-                    temp,
-                );
-            }
-        }
-    }
 }
 
 // --- Inner kernels ------------------------------------------------------------

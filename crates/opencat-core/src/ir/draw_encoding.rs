@@ -65,7 +65,7 @@ pub const IR_MAGIC: [u8; 4] = *b"OCIR";
 ///
 /// v9 (GPU 协议面): SECTION_GPU_STREAMS (13) — WebGL2 命令流段，承载
 /// `getContext('webgl2')` 录制面的位编码命令（见 `ir::gpu_stream`）。
-pub const IR_VERSION: u32 = 9;
+pub const IR_VERSION: u32 = 10;
 
 /// Section identifiers in the OCIR directory.
 pub mod section {
@@ -188,6 +188,8 @@ pub mod opcode {
     pub const SET_STYLE_RADIAL_GRADIENT: u16 = 55;
     /// Canvas 2D `globalCompositeOperation` sticky state (u8 wire blend enum).
     pub const SET_BLEND_MODE: u16 = 56;
+    pub const BACKDROP_ROOT_START: u16 = 57;
+    pub const BACKDROP_ROOT_END: u16 = 58;
 
     /// One payload field of a v6 op: wire name + fixed byte width. Order in
     /// the slice is the wire order; `write_*` calls in `encode_op` must
@@ -211,7 +213,7 @@ pub mod opcode {
     /// `FILL_PATTERN`) remain runtime-checked by the [`OpWriter`] drop
     /// assertion (payload length per arm). `schema_gen` consumes the same
     /// table to emit the TypeScript `OPCODE_FIELDS` layout description.
-    pub const OP_FIELDS: [&[OpField]; 57] = [
+    pub const OP_FIELDS: [&[OpField]; 59] = [
         &[],                                                             // 0  SAVE
         &[f("flags", 1), f("bounds", 16), f("paint", 4), f("alpha", 4)], // 1  SAVE_LAYER
         &[],                                                             // 2  RESTORE
@@ -360,6 +362,8 @@ pub mod opcode {
             f("len", 4),
         ], // 55 SET_STYLE_RADIAL_GRADIENT
         &[f("mode", 1)],                                  // 56 SET_BLEND_MODE
+        &[],                                              // 57 BACKDROP_ROOT_START
+        &[],                                              // 58 BACKDROP_ROOT_END
     ];
 
     const fn f(name: &'static str, bytes: u16) -> OpField {
@@ -394,7 +398,7 @@ pub mod opcode {
 
     /// Highest opcode in use. v6 encoders never emit an opcode above this, so
     /// it must fit in the wire's 1-byte opcode field.
-    pub const MAX_OPCODE: u16 = SET_BLEND_MODE;
+    pub const MAX_OPCODE: u16 = BACKDROP_ROOT_END;
 
     /// Number of f32 values for each PathOp sub-opcode by its stored kind.
     /// Indexed by PATH_* value (0=MoveTo … 8=AddArc). Retained for the
@@ -2117,6 +2121,9 @@ fn encode_op(
                 write_f32(&mut w, *r);
             }
         }
+
+        DrawOp::BackdropRootStart => ocir_regular_op!(buf, opcode::BACKDROP_ROOT_START, {}),
+        DrawOp::BackdropRootEnd => ocir_regular_op!(buf, opcode::BACKDROP_ROOT_END, {}),
 
         DrawOp::Restore => ocir_regular_op!(buf, opcode::RESTORE, {}),
 

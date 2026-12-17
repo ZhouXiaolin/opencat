@@ -24,10 +24,7 @@ pub const FAAC_CFG_VERSION: i32 = 105;
 pub const MPEG2: u32 = 1;
 pub const MPEG4: u32 = 0;
 
-pub const MAIN: u32 = 1;
 pub const LOW: u32 = 2;
-pub const SSR: u32 = 3;
-pub const LTP: u32 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
@@ -38,12 +35,6 @@ pub enum InputFormat {
     F32 = 4,
 }
 
-pub const FAAC_INPUT_NULL: u32 = 0;
-pub const FAAC_INPUT_16BIT: u32 = InputFormat::I16 as u32;
-pub const FAAC_INPUT_24BIT: u32 = InputFormat::I24 as u32;
-pub const FAAC_INPUT_32BIT: u32 = InputFormat::I32 as u32;
-pub const FAAC_INPUT_FLOAT: u32 = InputFormat::F32 as u32;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(i32)]
 pub enum ShortControl {
@@ -52,19 +43,12 @@ pub enum ShortControl {
     NoLong = 2,
 }
 
-pub const SHORTCTL_NORMAL: i32 = ShortControl::Normal as i32;
-pub const SHORTCTL_NOSHORT: i32 = ShortControl::NoShort as i32;
-pub const SHORTCTL_NOLONG: i32 = ShortControl::NoLong as i32;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum StreamFormat {
     Raw = 0,
     Adts = 1,
 }
-
-pub const RAW_STREAM: u32 = StreamFormat::Raw as u32;
-pub const ADTS_STREAM: u32 = StreamFormat::Adts as u32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]

@@ -42,14 +42,4 @@ impl BlobStore {
     pub fn iter(&self) -> impl Iterator<Item = (&AssetId, &Arc<[u8]>)> {
         self.blobs.iter()
     }
-
-    /// Snapshot every `(canonical asset id, bytes)` pair into an owned map
-    /// keyed by `AssetId` string. Host uses this to pass bytes to the next
-    /// pipeline stage.
-    pub fn to_byte_map(&self) -> std::collections::HashMap<String, Vec<u8>> {
-        self.blobs
-            .iter()
-            .map(|(id, bytes)| (id.key.clone(), bytes.to_vec()))
-            .collect()
-    }
 }

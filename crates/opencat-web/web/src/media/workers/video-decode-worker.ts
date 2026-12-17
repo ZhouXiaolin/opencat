@@ -281,25 +281,7 @@ async function handleGetFrame(req: GetFrameRequest): Promise<void> {
     const backwards = !!session && !session.closed
       && targetUs < session.targetUs - CACHE_HIT_TOLERANCE_US;
     if (backwards) {
-      const previous = st.inflight ?? Promise.resolve();
-      const work = previous.catch(() => undefined).then(async () => {
-        closeRealtimeSession(st);
-        return getFrameAtTime(st, targetUs, req.quality);
-      });
-      st.inflight = work;
-      try {
-        const frame = await work;
-        if (frame) {
-          postResponse({ type: 'getFrame', id: req.id, frame }, [frame]);
-        } else {
-          postResponse({ type: 'getFrame', id: req.id, frame: null });
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        postError(req.id, message);
-      } finally {
-        if (st.inflight === work) st.inflight = null;
-      }
+      await runSerialGetFrame(st, req, targetUs);
       return;
     }
 
@@ -323,13 +305,20 @@ async function handleGetFrame(req: GetFrameRequest): Promise<void> {
     return;
   }
 
+  await runSerialGetFrame(st, req, targetUs);
+}
+
+async function runSerialGetFrame(
+  st: AssetState,
+  req: GetFrameRequest,
+  targetUs: number,
+): Promise<void> {
   const previous = st.inflight ?? Promise.resolve();
   const work = previous.catch(() => undefined).then(async () => {
     closeRealtimeSession(st);
     return getFrameAtTime(st, targetUs, req.quality);
   });
   st.inflight = work;
-
   try {
     const frame = await work;
     if (frame) {

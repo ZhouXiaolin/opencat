@@ -515,20 +515,7 @@ macro_rules! for_each_binding {
             // through `parse_color` here, then `execute_draw_op` interns the
             // flat (offset, r, g, b, a) quintuples into the canonical
             // `SetStyleLinearGradient`.
-            if offsets.len() != colors.len() {
-                return Err(anyhow::anyhow!(
-                    "addColorStop: {} offsets vs {} colors", offsets.len(), colors.len()
-                ));
-            }
-            let mut stops = Vec::with_capacity(offsets.len() * 5);
-            for (i, off) in offsets.iter().enumerate() {
-                let c = $crate::script::helpers::parse_color(&colors[i], "addColorStop")?;
-                stops.push(*off);
-                stops.push(c.r as f32);
-                stops.push(c.g as f32);
-                stops.push(c.b as f32);
-                stops.push(c.a as f32);
-            }
+            let stops = $crate::script::bindings::encode_gradient_stops(&offsets, &colors)?;
             $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::SetStyleLinearGradient {
                 stroke,
                 start: [x0, y0],
@@ -542,20 +529,7 @@ macro_rules! for_each_binding {
         ) {
             // Radial counterpart of `canvas_set_style_gradient`; same stop
             // encoding, geometry is the two circles (x0,y0,r0)/(x1,y1,r1).
-            if offsets.len() != colors.len() {
-                return Err(anyhow::anyhow!(
-                    "addColorStop: {} offsets vs {} colors", offsets.len(), colors.len()
-                ));
-            }
-            let mut stops = Vec::with_capacity(offsets.len() * 5);
-            for (i, off) in offsets.iter().enumerate() {
-                let c = $crate::script::helpers::parse_color(&colors[i], "addColorStop")?;
-                stops.push(*off);
-                stops.push(c.r as f32);
-                stops.push(c.g as f32);
-                stops.push(c.b as f32);
-                stops.push(c.a as f32);
-            }
+            let stops = $crate::script::bindings::encode_gradient_stops(&offsets, &colors)?;
             $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::SetStyleRadialGradient {
                 stroke,
                 start: [x0, y0, r0],
@@ -1246,4 +1220,19 @@ pub fn record_path_flat(
         rec.record_draw_op(id, DrawOp::Path(op));
     }
     Ok(())
+}
+
+pub(crate) fn encode_gradient_stops(
+    offsets: &[f32],
+    colors: &[String],
+) -> anyhow::Result<Vec<f32>> {
+    if offsets.len() != colors.len() {
+        anyhow::bail!("addColorStop: {} offsets vs {} colors", offsets.len(), colors.len());
+    }
+    let mut stops = Vec::with_capacity(offsets.len() * 5);
+    for (i, off) in offsets.iter().enumerate() {
+        let c = crate::script::helpers::parse_color(&colors[i], "addColorStop")?;
+        stops.extend_from_slice(&[*off, c.r as f32, c.g as f32, c.b as f32, c.a as f32]);
+    }
+    Ok(stops)
 }

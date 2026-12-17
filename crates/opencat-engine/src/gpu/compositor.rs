@@ -146,7 +146,7 @@ impl GpuCompositor {
     fn read_pixels(surface: &mut Surface, width: u32, height: u32) -> Result<Vec<u8>> {
         let mut out = vec![0u8; width as usize * height as usize * 4];
         Self::read_pixels_into(surface, &mut out, width, height)?;
-        if std::env::var_os("OC_TRACE_COMPOSITOR").is_some() {
+        if opencat_core::env::flag("OC_TRACE_COMPOSITOR") {
             let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, -1i32, -1i32);
             for y in 0..height as i32 {
                 for x in 0..width as i32 {

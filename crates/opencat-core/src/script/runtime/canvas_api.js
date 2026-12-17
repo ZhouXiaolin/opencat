@@ -10,6 +10,16 @@
         return Number.isFinite(number) ? number : fallback;
     }
 
+    function mapPathOp(op, apply) {
+        const next = op.slice();
+        for (let i = 1; i + 1 < next.length; i += 2) {
+            const [px, py] = apply(next[i], next[i + 1]);
+            next[i] = px;
+            next[i + 1] = py;
+        }
+        return next;
+    }
+
     function isArrayLike(value) {
         return Array.isArray(value) || ArrayBuffer.isView(value);
     }
@@ -123,32 +133,25 @@
         };
     }
 
+    function makeRRect(rect, rx, ry) {
+        return {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            radius: Math.min(
+                Math.abs(toFiniteNumber(rx)),
+                Math.abs(toFiniteNumber(ry))
+            )
+        };
+    }
+
     function normalizeRRect(rrect) {
         if (rrect && rrect.__opencatRRect === true) {
-            const rect = normalizeRect(rrect.rect);
-            return {
-                x: rect.x,
-                y: rect.y,
-                width: rect.width,
-                height: rect.height,
-                radius: Math.min(
-                    Math.abs(toFiniteNumber(rrect.rx)),
-                    Math.abs(toFiniteNumber(rrect.ry))
-                )
-            };
+            return makeRRect(normalizeRect(rrect.rect), rrect.rx, rrect.ry);
         }
         if (isArrayLike(rrect) && rrect.length >= 12) {
-            const rect = normalizeRect(rrect);
-            return {
-                x: rect.x,
-                y: rect.y,
-                width: rect.width,
-                height: rect.height,
-                radius: Math.min(
-                    Math.abs(toFiniteNumber(rrect[4])),
-                    Math.abs(toFiniteNumber(rrect[5]))
-                )
-            };
+            return makeRRect(normalizeRect(rrect), rrect[4], rrect[5]);
         }
         throw new Error('expected an InputRRect-compatible value');
     }
@@ -538,13 +541,7 @@
                     rebuilt.push(['addRect', Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)]);
                     continue;
                 }
-                const next = op.slice();
-                for (let i = 1; i + 1 < next.length; i += 2) {
-                    const [px, py] = apply(next[i], next[i + 1]);
-                    next[i] = px;
-                    next[i + 1] = py;
-                }
-                rebuilt.push(next);
+                rebuilt.push(mapPathOp(op, apply));
             }
             this._ops = rebuilt;
             return this;
@@ -822,13 +819,7 @@
             const rebuilt = [];
             for (const op of this._ops) {
                 if (op[0] === 'close') { rebuilt.push(op.slice()); continue; }
-                const next = op.slice();
-                for (let i = 1; i + 1 < next.length; i += 2) {
-                    const [px, py] = apply(next[i], next[i + 1]);
-                    next[i] = px;
-                    next[i + 1] = py;
-                }
-                rebuilt.push(next);
+                rebuilt.push(mapPathOp(op, apply));
             }
             this._ops = rebuilt;
         }
@@ -848,13 +839,7 @@
             for (const op of path._ops) {
                 if (!t || op[0] === 'close') { this._ops.push(op.slice()); continue; }
                 const apply = (x, y) => [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]];
-                const next = op.slice();
-                for (let i = 1; i + 1 < next.length; i += 2) {
-                    const [px, py] = apply(next[i], next[i + 1]);
-                    next[i] = px;
-                    next[i + 1] = py;
-                }
-                this._ops.push(next);
+                this._ops.push(mapPathOp(op, apply));
             }
         }
     }

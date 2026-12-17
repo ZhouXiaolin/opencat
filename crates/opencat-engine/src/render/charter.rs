@@ -134,7 +134,6 @@ fn compute(leg: Leg, width: u32, height: u32) -> Charter {
     let video_assets_budget = env_parse::<usize>("OC_VIDEO_DECODER_BUDGET")
         .unwrap_or(if gpu_leg { (workers + 2).max(12) } else { workers.min(4) });
     let frame_q = super::target::feed_depth("OC_FEED_FRAME_Q", 6);
-    let gpu_q = frame_q.max(workers + 2);
     let px_q = super::target::feed_depth("OC_FEED_PX_Q", 6)
         .div_ceil(workers.max(1))
         .max(1);
@@ -145,6 +144,7 @@ fn compute(leg: Leg, width: u32, height: u32) -> Charter {
     } else {
         lookahead_base.max(workers + 2)
     };
+    let gpu_q = frame_q.max(workers + 2).max(lookahead + 2);
     Charter {
         leg,
         surface: (width, height),

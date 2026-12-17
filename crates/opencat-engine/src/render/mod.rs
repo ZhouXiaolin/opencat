@@ -796,7 +796,8 @@ pub fn render_from_source_with_base(
             // hf-seek 等）与连续渲染不同，预热后段内各帧与整片同相位。
             // 预热帧的 script 在主线程先行产出，经通道带 Warmup 标志送达。
             if range.start > 0 {
-                let _warm = pipeline.render_frame(range.start - 1)?;
+                let warm = pipeline.render_frame(range.start - 1)?;
+                runner.submit(range.start - 1, warm);
             }
             // 首真帧先行产出：编码器首轮回调里 render(下一帧) 与 gpu 线程
             // 执行本帧重叠。没有这一步 recv 等的就是自己刚 send 的帧——

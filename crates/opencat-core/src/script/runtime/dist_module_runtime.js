@@ -1,13 +1,3 @@
-/* Dist module runtime for HTML/JS documents.
- *
- * core is a deterministic video renderer, not a browser engine. This file
- * only supplies the small module table that compiled dist pages need:
- * ESM imports lower to __ocRequire(...), exports lower to module.exports.
- * It does not provide a JSX factory, React hooks, components, or a DOM tree.
- *
- * Frames stay pure: frame = f(t), animate = g(t). The page driver rebuilds
- * the HTML seed tree and replays scripts at the requested frame time.
- */
 (function () {
     'use strict';
     if (globalThis.__ocDistModules) return;

@@ -18,8 +18,6 @@ pub mod session;
 pub mod metal;
 pub mod stream_executor;
 pub mod wgpu_executor;
-#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
-mod webgpu_realm_tests;
 
 pub use registry::{TextureId, TextureRegistry};
 

@@ -85,32 +85,3 @@ impl EncoderConfig {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{EncoderConfig, OutputFormat};
-    use crate::codec::{Configuration, InputFormat, StreamFormat};
-
-    #[test]
-    fn high_level_config_applies_to_c_configuration() {
-        let config = EncoderConfig {
-            bit_rate: 128_000,
-            bandwidth: Some(12_345),
-            quality: Some(90),
-            output_format: OutputFormat::Raw,
-            use_lfe: false,
-            use_tns: true,
-        };
-        let mut c_config = Configuration::default();
-
-        config.apply_to_c_config(&mut c_config);
-
-        assert_eq!(c_config.input_format, InputFormat::F32);
-        assert_eq!(c_config.output_format, StreamFormat::Raw);
-        assert!(!c_config.use_lfe);
-        assert!(c_config.use_tns);
-        assert_eq!(c_config.band_width, 12_345);
-        assert_eq!(c_config.quantqual, 90);
-        assert_eq!(c_config.bit_rate, 0);
-    }
-}

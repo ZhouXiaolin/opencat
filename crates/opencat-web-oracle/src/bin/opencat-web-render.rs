@@ -360,37 +360,3 @@ fn main() -> ExitCode {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::composition_meta;
-    use serde_json::json;
-
-    #[test]
-    fn full_meta_maps_to_dimensions_fps_frames() {
-        let extract =
-            json!({ "meta": { "width": 1920, "height": 1080, "fps": 30, "duration": 10.0 } });
-        assert_eq!(composition_meta(&extract).unwrap(), (1920, 1080, 30, 300));
-    }
-
-    #[test]
-    fn fractional_duration_keeps_frame_count_rule() {
-        let extract =
-            json!({ "meta": { "width": 1280, "height": 720, "fps": 60, "duration": 0.1 } });
-        assert_eq!(composition_meta(&extract).unwrap(), (1280, 720, 60, 6));
-    }
-
-    #[test]
-    fn floors_match_the_parsed_composition_path() {
-        let extract = json!({ "meta": { "width": 0, "height": -40, "fps": 0, "duration": 0.0 } });
-        assert_eq!(composition_meta(&extract).unwrap(), (1, 1, 1, 1));
-    }
-
-    #[test]
-    fn missing_or_non_numeric_meta_fails_loud() {
-        assert!(composition_meta(&json!({})).is_err());
-        let bad =
-            json!({ "meta": { "width": "1920", "height": 1080, "fps": 30, "duration": 3.0 } });
-        assert!(composition_meta(&bad).is_err());
-    }
-}

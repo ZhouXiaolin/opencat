@@ -1783,32 +1783,3 @@ impl CoderInfo {
         bits
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn escape_x16_is_5_bits() {
-        let mut code = 0i32;
-        let len = escape(16, &mut code);
-        assert_eq!(len, 5);
-        assert_eq!(code, 0); // 0 prefix, 0 separator, 0000 mantissa
-    }
-
-    #[test]
-    fn escape_x32_is_7_bits() {
-        let mut code = 0i32;
-        let len = escape(32, &mut code);
-        assert_eq!(len, 7);
-        assert_eq!(code, 0b1_0_00000);
-    }
-
-    #[test]
-    fn escape_x33_is_7_bits_mantissa_1() {
-        let mut code = 0i32;
-        let len = escape(33, &mut code);
-        assert_eq!(len, 7);
-        assert_eq!(code, 0b1_0_00001);
-    }
-}

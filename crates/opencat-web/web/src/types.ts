@@ -1,4 +1,3 @@
-// ── Composition ──
 
 export interface CompositionInfo {
   width: number;
@@ -7,7 +6,6 @@ export interface CompositionInfo {
   duration: number;
 }
 
-/** One scheduled audio clip from core AudioPlan (issue #18). */
 export interface AudioPlanSegment {
   assetId: string;
   startMicros: number;

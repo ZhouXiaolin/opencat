@@ -41,13 +41,6 @@
             this.type = '';
         };
     }
-    // ── the realm clock ──────────────────────────────────────────────
-    // One virtual clock for the whole realm: the frame host sets it
-    // (`__ocSetClock`) before each replay, and every library clock read —
-    // g2's tween engine, gsap's ticker math, rAF timestamps — sees one
-    // coherent `frame = f(t)` time. `performance.now` and `Date.now` are
-    // rewired to it; a library reading the host's real clock inside the
-    // realm would be nondeterministic by construction.
     var clockMs = 0;
     globalThis.__ocSetClock = function (secs) {
         clockMs = Math.max(0, Number(secs) || 0) * 1000;
@@ -62,11 +55,6 @@
         clearMarks: function () {},
         clearMeasures: function () {},
     };
-    // The Date shape mirrors the clock: `Date.now()` returns the virtual
-    // millisecond, and a constructor call binds to the clock instead of the
-    // host wall clock. The native Date stays as the prototype carrier, so
-    // every calendar method (`getHours`, `toISOString`, …) keeps working on
-    // the instance's own epoch value — which is the virtual one.
     var NativeDate = Date;
     globalThis.Date = function () {
         if (!(this instanceof globalThis.Date)) return new NativeDate(clockMs).toString();
@@ -78,9 +66,6 @@
     };
     globalThis.Date.prototype = NativeDate.prototype;
     globalThis.Date.now = function () { return clockMs; };
-    // The host V8 build has no ICU: `NativeDate.UTC` is absent too, so compute
-    // the UTC timestamp with the days-from-civil algorithm (proleptic
-    // Gregorian), which needs no runtime calendar support at all.
     globalThis.Date.UTC = function (y, mo, da, hh, mi, ss, ms) {
         y = Math.floor(+y || 0);
         mo = Math.floor(+mo || 0);
@@ -101,9 +86,6 @@
         return days * 86400000 + hhv * 3600000 + miv * 60000 + ssv * 1000 + msv;
     };
     globalThis.Date.parse = function (str) {
-        // ES-conforming calendar parser: date-only forms are UTC per spec,
-        // a date-time without an offset is local wall time. Falls back to
-        // the native parser (when present) for non-ISO shapes.
         var s = String(str).trim();
         var m = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?([Zz]|[+-]\d{2}:?\d{2})?$/.exec(s);
         if (!m) {
@@ -131,14 +113,6 @@
         }
         return ms;
     };
-    // A synchronous frame queue. g's `Canvas` takes `requestAnimationFrame`
-    // from `raf.bind(root)` at bundle-eval time (see its raf-polyfill), so the
-    // implementation has to be on the global *before* any library bundle is
-    // required: the bundle caches the reference and re-assigns it to itself.
-    // The queue is drained by the frame host (`__ocFlushRaf`) — a queued
-    // callback runs at the next frame boundary and never on a host timer.
-    // The bundle's raf-polyfill resolves its `root` through `self.self === self`
-    // (then `global`) at bundle-eval time and CACHES the reference.
     if (typeof globalThis.self !== 'object' || globalThis.self === null) globalThis.self = globalThis;
     if (typeof globalThis.global !== 'object' || globalThis.global === null) globalThis.global = globalThis;
     if (typeof globalThis.__ocRafQueue !== 'object' || globalThis.__ocRafQueue === null) {
@@ -152,16 +126,6 @@
         return globalThis.__ocRafNextId++;
     };
     globalThis.cancelAnimationFrame = function () {};
-    /* Run the queued frame callbacks exactly once (one batch, one pass).
-       Callbacks registered *while* running (gsap's ticker re-arms itself
-       every tick, g's canvas re-registers its draw loop) stay in the queue
-       for the *next* flush — the host calls `__ocFlushRaf` once per frame,
-       so a self-re-arming tick advances exactly one dt per frame, matching
-       the browser's one-rAF-per-frame contract. Extraction-time loops that
-       need multiple passes (promise chains, setTimeout polling) call it
-       repeatedly; the frame host's drain loop already does (realm frame
-       + html extract). An in-JS cap would silently advance gsap's clock
-       multiple frames per host frame — that bug is why the cap is gone. */
     globalThis.__ocFlushRaf = function () {
         var batch = globalThis.__ocRafQueue;
         globalThis.__ocRafQueue = [];
@@ -176,8 +140,6 @@
     if (typeof globalThis.navigator !== 'object' || globalThis.navigator === null) {
         globalThis.navigator = {};
     }
-    // g-plugin-dragndrop branches on this at init; the offline frame has no
-    // pointer input, so the mouse path is the one that fits.
     if (typeof globalThis.navigator.msPointerEnabled !== 'boolean') {
         globalThis.navigator.msPointerEnabled = false;
     globalThis.console = globalThis.console || {
@@ -251,11 +213,6 @@
             return clone(value);
         };
     }
-    // 浏览器 `URL` 是构造函数；页面脚本（module 通道）用它做「相对
-    // import.meta.url 定位资产」的路径合并。最小语义：相对 base 目录 join +
-    // `./`/`../` 归一，href/pathname/protocol 字段；绝对 scheme 直通。完整
-    // URL 规范（查询/锚点/编码）语料未命中。后面 asset_api 会在同一对象上
-    // 补真 blob registry 的 createObjectURL/revokeObjectURL。
     if (typeof globalThis.URL !== 'function' || globalThis.URL === null) {
         globalThis.URL = function URL(url, base) {
             var s = String(url == null ? '' : url);
@@ -290,8 +247,6 @@
         globalThis.URL.createObjectURL = function () { return 'blob:opencat'; };
         globalThis.URL.revokeObjectURL = function () {};
     }
-    // `location`：页面脚本用它读 query（配 URLSearchParams）或拼绝对地址。
-    // 离线渲染没有文档 URL，给空 query 的静态形态；reload/assign 空操作。
     if (typeof globalThis.location !== 'object' || globalThis.location === null) {
         globalThis.location = {
             href: '', protocol: '', host: '', hostname: '', port: '',
@@ -300,7 +255,6 @@
             toString: function () { return this.href; },
         };
     }
-    // CustomEvent：window 事件面（dom_api 记录派发）需要的事件载体。
     if (typeof globalThis.CustomEvent !== 'function') {
         globalThis.CustomEvent = function CustomEvent(type, params) {
             this.type = String(type);
@@ -319,7 +273,6 @@
             if (typeof init === 'string') {
                 str = init;
             } else if (init && typeof init === 'object') {
-                // [ [k,v], ... ] 或 { k: v }
                 if (typeof init.forEach === 'function') {
                     init.forEach(function (v, k) { this.append(k, v); }, this);
                 } else {

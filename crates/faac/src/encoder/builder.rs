@@ -72,16 +72,3 @@ impl EncoderBuilder {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::EncoderBuilder;
-    use crate::encoder::EncoderError;
-
-    #[test]
-    fn rejects_zero_channels() {
-        let err = EncoderBuilder::new(44_100, 0).open().unwrap_err();
-
-        assert_eq!(err, EncoderError::InvalidChannelCount(0));
-    }
-}

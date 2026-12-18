@@ -97,21 +97,11 @@
         return 'inset(' + out.map(formatLengthPercentage).join(' ') + ')';
     }
 
-    // GSAP lets a tween move the pivot it scales/rotates around. The origin is
-    // not interpolated (GSAP snaps it), so `interpolate` picks the endpoint and
-    // the value stays put for the whole tween. A `null` default keeps an
-    // origin-less tween from stamping the box centre onto the node.
     function makeOriginProperty(nodeSetter, objectKey) {
         return {
             defaultValue: null,
             interpolate: function(from, to, progress) {
                 if (to == null) return from;
-                // GSAP snaps transformOrigin/svgOrigin to the tween's own value
-                // for the WHOLE tween (it is not interpolated). Holding the
-                // pre-tween `from` until progress===1 meant an explicit origin
-                // on a `.to`/`.fromTo` only took effect on the final frame —
-                // e.g. the opener zoom-through scaled about the box centre
-                // instead of 66% 59%.
                 return to;
             },
             apply: function(target, value) {
@@ -122,7 +112,6 @@
         };
     }
 
-    // Transform
     animation.registerProperty('opacity', makeStyleProperty('opacity', 'opacity', 1));
     animation.registerProperty('x', copyOwn(makeStyleProperty('translateX', 'x', 0), { aliases: ['translateX'] }));
     animation.registerProperty('y', copyOwn(makeStyleProperty('translateY', 'y', 0), { aliases: ['translateY'] }));
@@ -130,15 +119,8 @@
     animation.registerProperty('scaleX', makeStyleProperty('scaleX', 'scaleX', 1));
     animation.registerProperty('scaleY', makeStyleProperty('scaleY', 'scaleY', 1));
     animation.registerProperty('rotation', copyOwn(makeStyleProperty('rotate', 'rotation', 0), { aliases: ['rotate'] }));
-    // GSAP 3D: rotationX/rotationY tween like numbers; transformPerspective is a
-    // snapped (non-interpolated) sibling that GSAP applies in full on every
-    // write. All three fold into one projective transform on the Rust side
-    // (`Transform::Rotate3`), so the node channel exposes them as plain writes.
     animation.registerProperty('rotationX', copyOwn(makeStyleProperty('rotationX', 'rotationX', 0), { aliases: ['rotateX'] }));
     animation.registerProperty('rotationY', copyOwn(makeStyleProperty('rotationY', 'rotationY', 0), { aliases: ['rotateY'] }));
-    // GSAP applies transformPerspective in full on every write (never
-    // interpolated) and the node channel stores it as a plain number —
-    // NOT the string/array payload `transformOrigin` accepts.
     animation.registerProperty('transformPerspective', {
         defaultValue: null,
         interpolate: function(from, to, progress) {
@@ -155,7 +137,6 @@
     animation.registerProperty('transformOrigin', makeOriginProperty('transformOrigin', 'transformOrigin'));
     animation.registerProperty('svgOrigin', makeOriginProperty('svgOrigin', 'svgOrigin'));
 
-    // Layout
     animation.registerProperty('left', makeStyleProperty('left', 'left', 0));
     animation.registerProperty('top', makeStyleProperty('top', 'top', 0));
     animation.registerProperty('right', makeStyleProperty('right', 'right', 0));

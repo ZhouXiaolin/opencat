@@ -1,18 +1,3 @@
-// Node DOM facade — two surfaces over one node id.
-//
-// 1. `ctx.getNode(id)` — the author-facing chainable API
-//    (`ctx.getNode('x').opacity(0.5)`). Unchanged.
-// 2. `ctx.__domTarget(id)` — the element surface gsap plugins receive as
-//    `target`. It mirrors a real DOM element: `nodeType`, `tagName`, `style`,
-//    `getAttribute`, `getBBox`, `getTotalLength`, text channels — and, like a
-//    real element, an unknown property reads back `undefined`.
-//
-// The two must stay separate. gsap probes `target[prop]` for every animated
-// property (`_addPropTween(…, "get", …)`); on the chainable handle that read
-// returns the mutation closure, which gsap then calls and multiplies — the
-// resulting "Cannot convert object to primitive value" comes from exactly
-// that. A real element answers `undefined` and gsap falls back to its
-// attribute/style path.
 (function() {
     var SPACE_RE = /\s+/;
 
@@ -30,9 +15,6 @@
         throw new Error(apiName + ": unknown id '" + key + "'");
     }
 
-    // style-proxy property → store key. The store's keys are GSAP-style
-    // camelCase (`backgroundColor`, `borderRadius`); CSS custom properties
-    // pass through untouched.
     function styleKey(name) {
         name = String(name);
         if (name.indexOf('--') === 0) return name;
@@ -44,8 +26,6 @@
         return new Proxy({}, {
             get(_target, prop) {
                 if (typeof prop !== 'string') return undefined;
-                // `style.setProperty('stroke-dasharray', v)` /
-                // `getPropertyValue` — the kebab-case pair real plugins use.
                 if (prop === 'setProperty') {
                     return function (name, value) { __write_style_value(id, styleKey(name), value); };
                 }
@@ -56,9 +36,6 @@
                     };
                 }
                 if (prop === 'removeProperty') return function () { return ''; };
-                // `style.cssText = 'opacity:0; left:10px'` — the standard bulk
-                // write. Split on `;`, then on the first `:` so `filter` values
-                // keep their own commas and parentheses.
                 if (prop === 'cssText') {
                     return function () { return ''; };
                 }
@@ -89,12 +66,6 @@
                 __write_style_value(id, styleKey(prop), value);
                 return true;
             },
-            // A real CSSStyleDeclaration answers `'anything' in style` for
-            // every property name the browser knows. CSSPlugin branches on
-            // exactly that probe (`_addProps`: `p in style`) to decide whether
-            // a plugin property is a CSS one; denying it sends every plain
-            // property — `opacity` above all — down `_missingPlugin`, which
-            // drops the tween without a word.
             has() { return true; },
         });
     }
@@ -130,11 +101,6 @@
         };
     }
 
-    // A script-built wrapper (SplitText's char/word/line element) has no
-    // declared position or size — its box comes from the text it holds. The
-    // range is resolved against the nearest declared text ancestor, so the
-    // shape is the SAME shaping run the renderer does, aggregated per byte
-    // range. Declared nodes keep their declared box.
     function wrapperBox(id) {
         var range = __dom_text_range(id);
         if (!range) return box(id);
@@ -184,22 +150,13 @@
         return f && f.d ? String(f.d) : '';
     }
 
-    // Attributes a script wrote (`setAttribute`). These are node facts, not
-    // animatable style — MorphSVG stores the pre-morph `d` in `data-original`
-    // so a later `morphSVG` back to the same element can revert it.
     function scriptAttribute(id, name) {
         var v = __dom_get_attribute(id, name);
         return v === null || v === undefined ? null : String(v);
     }
 
-    // SVG shape attributes. The composition is declarative, so shape data is
-    // what the document declared (`d` on a path — animated writes land in the store)
-    // plus geometry the host derives from the node box.
     function readAttribute(id, name) {
         name = String(name);
-        // `d` reads the style channel first: a tween writes there, and that
-        // value is the one being rendered. `data-original` and other script
-        // attributes only ever live in the attribute bag.
         if (name === 'd' || name === 'morphSVG') {
             var d = pathDataFor(id);
             return d === '' ? null : d;
@@ -212,16 +169,10 @@
         if (name === 'height') return box(id).height;
         if (name === 'x' || name === 'left') return box(id).left;
         if (name === 'y' || name === 'top') return box(id).top;
-        // Style-backed presentation attributes (`fill`, `stroke`, `opacity`…).
         var v = __read_style_value(id, styleKey(name));
         return v === null || v === undefined ? '' : String(v);
     }
 
-    // Writes land in both channels. The attribute bag is what read-back sees
-    // (a browser reports `getAttribute('fill')` after `setAttribute('fill')`),
-    // the style channel is what the renderer paints — presentation attributes
-    // ARE styles in a browser. Unknown names are ignored by the style channel,
-    // so `data-*` costs nothing there.
     function writeAttribute(id, name, value) {
         name = String(name);
         var text = String(value);
@@ -234,9 +185,6 @@
         __write_style_value(id, name === 'd' ? 'd' : styleKey(name), text);
     }
 
-    // Children come from the script-side overlay: a declared node's declared
-    // children plus anything a script inserted (SplitText wrappers). Reading it
-    // is what makes `childNodes` reflect this frame's structure.
     function childNodesOf(id) {
         var pairs = __dom_children(id) || [];
         var out = [];
@@ -246,10 +194,6 @@
         return out;
     }
 
-    // `className` is a node fact, not an animatable style: a declared node's
-    // Tailwind class comes from the seeded initial styles, a write lands in the
-    // overlay so it survives the frame but never reaches the renderer's style
-    // channel.
     function readClassName(id) {
         var v = __dom_class_name(id);
         if (v !== null && v !== undefined && v !== '') return String(v);
@@ -261,10 +205,6 @@
         __dom_set_class_name(id, String(value));
     }
 
-    // Markup is not modelled — only text is. `innerHTML` therefore serializes
-    // the subtree's text with the five entity escapes a browser applies, and
-    // the write side unescapes them back. `_revertOriginal` in SplitText
-    // depends on exactly this round trip.
     var HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 
     function escapeHtml(text) {
@@ -288,25 +228,12 @@
     function readText(id) {
         var v = __read_style_value(id, 'text');
         if (v !== null && v !== undefined) return String(v);
-        // Nothing has written this node's text yet, so fall back to the tree:
-        // `textContent` of a declared node is its composed text, and of a split
-        // element it is the concatenation of the wrappers. Reading `''` instead
-        // would report an empty element — ScrambleText sizes its char budget
-        // from the length of the text it finds, so an empty read makes it
-        // scramble a zero-length string and reveal nothing.
         var initial = __dom_text(id);
         return initial === null || initial === undefined ? '' : String(initial);
     }
 
-    // ── Element surface shared by both handles ───────────────────────
-    // `own` collects the properties plugins stash on an element (gsap keeps
-    // its per-target cache on `target._gsap`), so those writes survive.
     function elementMembers(id, own, getNode) {
         var style = makeStyleProxy(id);
-        // `<canvas>` 内容尺寸的写入缓冲（three 的 setSize 写 `canvas.width`/
-        // `height`）。初值是布局盒——浏览器里 canvas.width 初始就是声明的
-        // width 属性，而这里的布局盒就是那声明本身。惰性取：h() 建树时
-        // 布局还不存在（host 绑定未注入），首次读/写才落盒。
         var canvasSize = null;
         function canvasBox() {
             if (!canvasSize) {
@@ -338,8 +265,6 @@
                 return want;
             },
 
-            // `getBBox` is SVG user space — the path's own bounds, not the
-            // laid-out box. DrawSVG probes it, MotionPath transforms it.
             getBBox: function () {
                 var d = pathDataFor(id);
                 if (!d) return { x: 0, y: 0, width: 0, height: 0 };
@@ -352,36 +277,21 @@
             },
             getComputedStyle: function () { return style; },
             getBoundingClientRect: function () { return elementBox(id); },
-            // DrawSVG scales a `vector-effect: non-scaling-stroke` path's length
-            // by this matrix. The composition's user space IS the screen, so the
-            // identity matrix is the truthful answer (scale 1, no rotation).
             getScreenCTM: function () {
                 return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
             },
             getContext: function (type, attrs) { return ctx.getContext(id, type, attrs); },
 
-            // three 的 WebGLRenderer 构造向 canvas 挂 `webglcontextlost`/
-            // `webglcontextrestored` 监听。确定性录制面没有上下文丢失事件，
-            // 订阅只须存在且可移除（同 document.fonts 的先例）。
             addEventListener: function () {},
             removeEventListener: function () {},
 
-            // `<canvas>` 的内容尺寸属性。three 的 setSize 写 `canvas.width`/
-            // `height = floor(css * pixelRatio)` 再回读；布局是声明式的，写
-            // 入不改布局盒，回读必须与写入 round-trip（three 的视口计算用
-            // 它），所以缓冲在句柄上而不映射回样式。
             get width() { return canvasBox().w; },
             set width(v) { canvasBox().w = Math.max(0, Math.floor(Number(v) || 0)); },
             get height() { return canvasBox().h; },
             set height(v) { canvasBox().h = Math.max(0, Math.floor(Number(v) || 0)); },
 
-            // Text reads prefer the style store's `text` channel, then the
-            // composition's declared text.
             get textContent() { return readText(id); },
             set textContent(value) {
-                // An element with children replaces them with one text node
-                // (DOM semantics); a leaf keeps using the style `text` channel so
-                // the renderer's existing text path stays authoritative.
                 var kids = __dom_children(id) || [];
                 if (kids.length) {
                     __dom_set_text(id, String(value));
@@ -389,12 +299,6 @@
                     writeText(id, value);
                 }
             },
-            // SplitText snapshots `element.innerHTML` before splitting and
-            // writes it back in `revert()`. Only the TEXT is modelled here, so
-            // the snapshot is the escaped text content and the restore is its
-            // unescaping — which round trips exactly for a text-only element
-            // (`<text>`, or a div holding one string). Markup structure is not
-            // parsed: nested tags come back as their text.
             get innerHTML() { return escapeHtml(__dom_text(id) || ''); },
             set innerHTML(value) {
                 var kids = __dom_children(id) || [];
@@ -429,16 +333,9 @@
 
             get offsetWidth() { return box(id).width; },
             get offsetHeight() { return box(id).height; },
-            // Offsets are border-box edges relative to the offset parent; with
-            // no offset parent those are the viewport edges (CSSOM View §7.3).
             get offsetLeft() { return box(id).left; },
             get offsetTop() { return box(id).top; },
 
-            // Every node in a declarative composition is laid out — its box
-            // exists without anything having to be attached to a document. A
-            // falsy `offsetParent` would tell gsap the opposite, sending it
-            // down its "re-parent into documentElement to force layout" hack,
-            // which has no document to attach to here.
             get offsetParent() {
                 var parent = this.parentNode;
                 var d = globalThis.__ocDocument || globalThis.document;
@@ -469,8 +366,6 @@
                 };
             },
 
-            // Tree mutation goes to the overlay: a declared node's own style
-            // stays declarative, but its child list is a view scripts may change.
             appendChild: function (child) {
                 __dom_append_child(id, globalThis.__ocTree.nodeId(child));
                 return child;
@@ -496,7 +391,6 @@
             remove: function () { __dom_remove(id); },
             normalize: function () { __dom_normalize(id); },
             after: function () {
-                // Insert the argument(s) right after this node in its parent.
                 var parent = __dom_parent(id);
                 if (parent === null || parent === undefined) return;
                 var siblings = __dom_siblings(id) || [];
@@ -516,8 +410,6 @@
                 }
             },
         };
-        // The overlay id travels with the handle so tree bindings accept a
-        // declared handle as a child argument (SplitText moves child nodes).
         Object.defineProperty(members, '__ocNodeId', { value: id, enumerable: false });
         return members;
     }
@@ -543,15 +435,8 @@
         };
     }
 
-    // ── 1. gsap target: a plain element, unknown properties undefined ──
     const targetCache = {};
     ctx.__domTarget = function(id, opts) {
-        // gsap target resolution mirrors the real gsap semantics: a selector
-        // that matches nothing yields an idle tween. Timelines here are
-        // rebuilt every frame against that frame's tree, so a target outside
-        // the current frame's tree (a later scene's stage, conditionally
-        // rendered) passes `allowUnknown` and gets a placeholder handle —
-        // writes land in the store harmlessly until the node exists.
         var key = String(id);
         var registry = ctx.__targetRegistry || {};
         if (!(registry.visual && registry.visual[key])) {
@@ -571,10 +456,6 @@
         return targetCache[id];
     };
 
-    // 声明节点的宿主句柄以这个面为原型——
-    // `ctx.__domTarget(id)` 是同一对象（同一缓存），gsap/three 消费的
-    // HTMLElement 语义与 gsap 目标解析共享一份元素身份。与 __domTarget 的
-    // 差别只有验证：h 发生在树物化之前，unknown 是常态而非错误。
     ctx.__ocElementFace = function (id) {
         var key = String(id);
         if (!targetCache[key]) {
@@ -585,10 +466,6 @@
         return targetCache[key];
     };
 
-    // ── 2. Author handle: same element surface + chainable mutation API ──
-    // A callable property (`getNode(id).opacity(0.5)`) is the historical
-    // authoring form and stays. Anything that is not an element member falls
-    // through to it.
     const nodeCache = {};
     ctx.getNode = function(id) {
         id = assertVisualTarget(id, 'ctx.getNode');
@@ -599,9 +476,6 @@
             api = new Proxy(members, {
                 get(t, prop) {
                     if (typeof prop !== 'string' || prop === 'then') return undefined;
-                    // `width` / `height` 是 `<canvas>` 的内容尺寸数据属性，
-                    // 会遮住作者句柄的链式写入 `ctx.getNode(id).width(v)`。
-                    // 非 canvas 节点没有数据属性，落回 applyMutation。
                     if (prop === 'width' || prop === 'height') {
                         if (tagFor(id) !== 'canvas') {
                             return (...args) => {

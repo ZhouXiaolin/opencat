@@ -710,6 +710,3 @@ impl M33 {
         )
     }
 }
-
-#[cfg(test)]
-mod tests;

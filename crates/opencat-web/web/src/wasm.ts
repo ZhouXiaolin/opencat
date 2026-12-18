@@ -24,13 +24,11 @@ export type AssetReader = (path: string) => AssetReaderResult | Promise<AssetRea
 
 export interface WebRendererInstance {
   open_design(compositionSource: string): Promise<string>;
-  /** One-shot: renders frame and returns { ir, mediaPlan, frame } */
   build_frame_ir(frame: number): {
     ir: Uint8Array;
     mediaPlan: string;
     frame: number;
   };
-  /** Renders frame and returns only its media plan JSON (for readahead/prefetch). */
   get_frame_plan(frame: number): string;
   load_default_fonts(sans_sc: Uint8Array, color_emoji: Uint8Array): void;
   load_font_data(bytes: Uint8Array): void;
@@ -41,7 +39,6 @@ export interface WebRendererInstance {
   set_audio_volume(volume: number): void;
   clear_audio_cache(): void;
   audio_context_time(): number;
-  /** Core AudioPlan JSON: `{ segments: [{ assetId, startMicros, endMicros, durationMicros }] }`. */
   audio_plan(): string;
 }
 
@@ -66,10 +63,6 @@ export async function initWasm(wasmBaseUrl?: string): Promise<void> {
   installBrowserRealmHost();
   const base = wasmBaseUrl || configuredWasmBaseUrl || '';
   const mod = await import(/* @vite-ignore */ `${base}opencat_web.js`);
-  // init resolves to the wasm instance exports, whose `memory` is the linear
-  // memory gauge for oracle probes: growth across build_frame_ir calls is
-  // invisible to performance.memory (JS heap only), and it is exactly where a
-  // wasm "memory access out of bounds" abort originates.
   const exports = (await mod.default()) as { memory?: WebAssembly.Memory };
   (globalThis as { __opencatWasmMemory?: WebAssembly.Memory }).__opencatWasmMemory =
     exports.memory;
@@ -78,9 +71,6 @@ export async function initWasm(wasmBaseUrl?: string): Promise<void> {
   await loadDefaultFontsIntoWasm(renderer);
 }
 
-// The engine envelope lowers import.meta to {url: <logical module key>}.
-// Complete that host-specific metadata at the module-table boundary, not by
-// relaxing the browser's URL constructor or rewriting author asset paths.
 function installBrowserRealmHost(): void {
   const host = globalThis as typeof globalThis & {
     __ocNativeWebGPU?: boolean;
@@ -109,32 +99,23 @@ function installBrowserRealmHost(): void {
     host.__ocWebRuntimeErrors!.push(message);
     console.error('[realm-stderr]', message);
   };
-  // The recorder only installs when navigator.gpu is absent. A real device
-  // cannot configure a recording canvas (its resource handles belong to a
-  // different namespace). The native probe deliberately keeps both native.
   if (!host.__ocNativeWebGPU) {
     Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
   }
 }
 
-// ── 资源预加载（下载 + 元数据探测在 Rust 侧完成） ──
 
 export async function preloadAssets(compositionSource: string): Promise<string> {
   if (!wasmModule) throw new Error('WASM not initialized');
   return await wasmModule.preload_assets(compositionSource);
 }
 
-// ── Host-owned persistent pipeline (issue #8) ──
-// `openDesign` fetches all declared resources, builds the prepared catalog,
-// injects the font database and opens the persistent core
-// pipeline. Subsequent `build_frame_ir(frame)` calls render against it.
 
 export async function openDesign(compositionSource: string): Promise<string> {
   if (!renderer) throw new Error('WASM renderer not initialized');
   return await renderer.open_design(compositionSource);
 }
 
-/** Core AudioPlan for the opened design (`{ segments: [...] }`). */
 export function getAudioPlan(): import('./types').AudioPlan {
   if (!renderer) throw new Error('WASM renderer not initialized');
   try {
@@ -149,7 +130,6 @@ export function getBlobBytes(assetId: string): Uint8Array | undefined {
   return wasmModule.get_blob_bytes(assetId);
 }
 
-/** Same bytes as getBlobBytes, via Skottie protocol (`opencat`, assetId). */
 export function loadResourceBytes(path: string, name: string): Uint8Array | undefined {
   if (!wasmModule) return undefined;
   return wasmModule.load_resource_bytes(path, name);
@@ -182,7 +162,6 @@ export function clearAssetReader(): void {
   wasmModule.clear_asset_reader();
 }
 
-// ── WebRenderer access ──
 
 export function getRenderer(): WebRendererInstance | null {
   return renderer;

@@ -8,11 +8,9 @@ import {
   type VideoPreviewQuality,
 } from './video-decoder';
 
-// wire 契约类型由 schema_gen 单源生成（core ir/media_plan.rs wire_spec）。
 type MediaPlanVideoFrame = FrameMediaPlanWire['videoFrames'][number];
 
 interface InjectVideoFramesOptions {
-  /** Media plan JSON string from `build_frame_ir` result or `get_frame_plan`. */
   mediaPlan: string;
   quality: VideoPreviewQuality;
   frameOutput?: 'source' | 'rgba';
@@ -33,21 +31,10 @@ export interface CachedVideoFrameSource {
 const decodedFrameRgbaCache = new Map<string, CachedVideoFrameRgba>();
 const decodedFrameSourceCache = new Map<string, CachedVideoFrameSource>();
 
-/**
- * Canonical video-frame cache identity. Mirrors the core render contract: a
- * video frame is identified by `(canonical assetId, authoritative timeMicros)`,
- * never by a source `frame_index`. This keeps the injector cache and the
- * IR-decoded `ImageRef::VideoFrame` reference (which carries only `timeMicros`)
- * keyed on the same value.
- */
 function videoFrameKey(assetId: string, timeMicros: bigint): string {
   return `${assetId}\0${timeMicros}`;
 }
 
-/**
- * Convert the core media plan's authoritative `timeMicros` into seconds for the
- * video decoder API (which takes a target time in seconds).
- */
 function microsToSecs(timeMicros: number): number {
   return timeMicros / 1_000_000;
 }
@@ -87,14 +74,6 @@ function closeFrameSource(cached: CachedVideoFrameSource): void {
   try { cached.source.close(); } catch { /* ignore already-closed frames */ }
 }
 
-/**
- * Feed every video asset from an `open_design` catalog into the WebCodecs
- * worker. Required before {@link injectVideoFramesForRender}: decode APIs
- * return null when `metaCache` has no entry for the assetId, which silently
- * blanks every VideoFrame draw op (see profile-showcase web oracle).
- *
- * Accepts the catalog JSON string returned by `open_design` / `openDesign`.
- */
 export async function prepareCatalogVideoSources(
   catalogJson: string,
 ): Promise<void> {
@@ -116,7 +95,6 @@ export async function prepareCatalogVideoSources(
       try {
         await prepareVideoSource(assetId, new Uint8Array(raw).buffer);
       } catch {
-        // Best-effort — missing/corrupt video should not block still frames.
       }
     }),
   );
@@ -129,9 +107,6 @@ export async function injectVideoFramesForRender({
 }: InjectVideoFramesOptions): Promise<void> {
   clearCachedVideoFrames();
 
-  // Parse the frame media plan (from build_frame_ir or get_frame_plan).
-  // The plan carries the authoritative `timeMicros`, replacing the old
-  // `plan_video_frames` tree walk.
   let videoFrames: MediaPlanVideoFrame[] = [];
   try {
     const plan = JSON.parse(mediaPlan);
@@ -140,7 +115,6 @@ export async function injectVideoFramesForRender({
     return;
   }
 
-  // Dedupe by (assetId, timeMicros) — the authoritative core media identity.
   const byTime = new Map<string, MediaPlanVideoFrame>();
   for (const item of videoFrames) {
     byTime.set(videoFrameKey(item.assetId, BigInt(item.timeMicros)), item);

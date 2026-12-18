@@ -15,7 +15,6 @@ import {
 import type { IClip } from '@webav/av-cliper';
 import type { CanvasKit, Surface } from 'canvaskit-wasm';
 
-/** Map composition-time slice onto source offset inside one core AudioPlan segment. */
 function segmentExportSlice(
   segment: AudioPlanSegment,
   startSecs: number,
@@ -51,7 +50,6 @@ async function yieldToBrowser(): Promise<void> {
   });
 }
 
-// ── Custom IClip that renders frames on-demand via CanvasKit ──
 
 class ExportClip implements IClip {
   readonly meta: { width: number; height: number; duration: number };
@@ -87,8 +85,6 @@ class ExportClip implements IClip {
       height: comp.height,
       duration: Math.round(comp.duration * 1_000_000),
     };
-    // 渲染半环唯一实现在 RenderSession：open-once 管线、可复用 surface、
-    // build_frame_ir + 注入 + 绘制都在那里。IClip 的 ready 契约由它兜底。
     this.ready = RenderSession.create(canvas, jsonlContent, comp, this.totalFrames)
       .then((session) => {
         this.session = session;
@@ -101,7 +97,6 @@ class ExportClip implements IClip {
     audio?: Float32Array[];
     state: 'done' | 'success';
   }> {
-    // Ensure the pipeline opened in the constructor is ready before rendering.
     await this.ready;
     if (time >= this.meta.duration) {
       return { video: null, audio: [], state: 'done' };
@@ -116,7 +111,6 @@ class ExportClip implements IClip {
     this.onProgress(frameNum, this.totalFrames, 'rendering');
     if (frameNum === 0 || frameNum % 5 === 0) await yieldToBrowser();
 
-    // 半环已含 build_frame_ir + 注入 + 绘制 + flush。
     await this.session!.drawFrame(frameNum);
 
     const startSecs = timeSecs;
@@ -131,8 +125,6 @@ class ExportClip implements IClip {
 
   }
 
-  /// Mix audio samples for a composition-time slice using core AudioPlan.
-  /// Each segment maps composition time onto a source offset inside the asset.
   private mixAudioForFrame(startSecs: number, durationSecs: number): Float32Array[] {
     if (this.audioPlan.segments.length === 0) return [];
 
@@ -146,7 +138,6 @@ class ExportClip implements IClip {
       const slice = segmentExportSlice(seg, startSecs, durationSecs);
       if (!slice) continue;
 
-      // Where this segment first overlaps the composition slice, in sample frames.
       const segStartSecs = seg.startMicros / 1_000_000;
       const overlapStartSecs = Math.max(startSecs, segStartSecs);
       const destOffsetSamples = Math.floor(
@@ -171,7 +162,6 @@ class ExportClip implements IClip {
           }
         }
       } catch {
-        // skip malformed audio data
       }
     }
 
@@ -205,7 +195,6 @@ export async function snapshotCanvasToImageBitmap(
     try {
       return await createImageBitmap(canvas);
     } catch {
-      // Safari historically lacks this overload; fall through to Blob fallback.
     }
   }
 
@@ -270,7 +259,6 @@ async function canvasToPngBlob(canvas: HTMLCanvasElement | OffscreenCanvas): Pro
   return null;
 }
 
-// ── Public API ──
 
 async function isAacEncodingSupported(): Promise<boolean> {
   if (typeof AudioEncoder === 'undefined') return false;
@@ -289,7 +277,6 @@ async function isAacEncodingSupported(): Promise<boolean> {
 }
 
 export async function initFFmpeg(): Promise<void> {
-  // No-op: FFmpeg.wasm has been removed (replaced by WebAV/WebCodecs)
 }
 
 export async function exportMp4(
@@ -333,7 +320,6 @@ export async function exportMp4(
     height,
     fps,
     bgColor: '#000',
-    // codec 串与对拍路（oracle 页）共用 encoder-config 单源。
     videoCodec: avcCodecString(height),
     ...(hasAudio ? { audio: true as const } : { audio: false as const }),
   } as any);
@@ -385,9 +371,6 @@ export async function exportPngFrame(
   frame: number,
   _resourceMeta: Record<string, ResourceMeta>,
 ): Promise<void> {
-  // 半环走 RenderSession 唯一实现（open→GPU 流执行/回读→IR 回放）：手写
-  // 管线缺 GPU 流注入（含 GL/WebGPU 段的语料 PNG 缺 GPU 像素）。warmup 泵
-  // 属 oracle harness 的 native probe 时序，不在生产 RenderSession 里。
   const frames = compositionFrameCount(comp);
   const session = await RenderSession.create(
     createIsolatedExportCanvas(comp.width, comp.height),

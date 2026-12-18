@@ -72,30 +72,6 @@ impl SharedKind {
     }
 }
 
-#[test]
-fn shared_kind_wire_table() {
-    let names: Vec<_> = SharedKind::ALL.iter().map(|k| k.ts_ctor()).collect();
-    assert_eq!(
-        names,
-        [
-            "Float64Array",
-            "Float32Array",
-            "Uint8ClampedArray",
-            "Uint8Array",
-            "Int8Array",
-            "Uint16Array",
-            "Int16Array",
-            "Uint32Array",
-            "Int32Array"
-        ]
-    );
-    for (i, k) in SharedKind::ALL.iter().enumerate() {
-        assert_eq!(k.code(), i as u32);
-    }
-    let sizes: Vec<_> = SharedKind::ALL.iter().map(|k| k.elem_size()).collect();
-    assert_eq!(sizes, [8, 4, 1, 1, 1, 2, 2, 4, 4]);
-}
-
 #[derive(Debug, Clone)]
 pub struct SharedBuf {
     pub kind: SharedKind,

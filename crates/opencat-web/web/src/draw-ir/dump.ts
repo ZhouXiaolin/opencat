@@ -1,6 +1,3 @@
-/// OCIR 调试转储：op 流的人类可读 dump。高频 op 有语义化 detail；
-/// 其余 opcode（含新增）由 `OPCODE_FIELDS` 布局表通用化——新增 opcode
-/// 无需改 dump 就有正确的逐字段输出（互抄链断根）。
 
 import { OP, OPCODE_FIELDS } from '../generated/ocir-schema.generated';
 import {
@@ -25,8 +22,6 @@ export function dumpEncodedFrameOps(encoded: EncodedDrawFrame, limit = 400): str
   const lines: string[] = [];
   const push = (s: string) => lines.push(s);
   push(`ops=${entries.length} subtrees=${frame.subtrees.length} paths=${frame.paths.length} strings=${frame.strings.length}`);
-  // Non-default paints, blend first — a missing/wrong mix-blend-mode on the
-  // wire shows up here without wading through the op stream.
   const blendNames = ['Clear', 'Src', 'Dst', 'SrcOver', 'DstOver', 'SrcIn', 'DstIn', 'SrcOut', 'DstOut', 'SrcATop', 'DstATop', 'Xor', 'Plus', 'Modulate', 'Screen', 'Overlay', 'Darken', 'Lighten', 'ColorDodge', 'ColorBurn', 'HardLight', 'SoftLight', 'Difference', 'Exclusion', 'Multiply', 'Hue', 'Saturation', 'Color', 'Luminosity'];
   frame.paints.forEach((sp, i) => {
     if (sp && sp.blendMode !== 3) {
@@ -91,9 +86,6 @@ export function dumpEncodedFrameOps(encoded: EncodedDrawFrame, limit = 400): str
       case OP.CIRCLE: detail = `c=[${fx(f32(p, 3))}] paint=${p.u32()}`; break;
       case OP.DRAW_PATH: detail = `path=${p.u32()} paint=${p.u32()}`; break;
       case OP.IMAGE_RECT: {
-        // ImageRef (tag u8 + id-slot 12B) is decoded by the decoder, so the
-        // dump and the replay consume the same bytes; then src-present u8 +
-        // src 4xf32 + dst 4xf32 + paint u32 (0xFFFFFFFF = no paint).
         const image = readImageRef(p, frame);
         const ref = image.type === 'static'
           ? `static ${image.assetId}`
@@ -113,11 +105,6 @@ export function dumpEncodedFrameOps(encoded: EncodedDrawFrame, limit = 400): str
       case OP.REPLAY_RANGE: detail = `range=[${p.u32()}+${p.u32()}]`; break;
       case OP.DRAW_SUBTREE_PICTURE: detail = `subtree=${p.u32()} at=[${fx(f32(p, 2))}]`; break;
       default: {
-        // Wire-authoritative generic dump straight from the OPCODE_FIELDS
-        // layout table — new opcodes dump correctly without touching this
-        // file (the third hand-written field-order copy ends here). u8
-        // fields read 1 byte; a 4-byte stride here would overrun mixed-
-        // width payloads (FILL_PATTERN/MASK_CLIP) and throw RangeError.
         const fields = OPCODE_FIELDS[e.opcode] ?? [];
         const parts: string[] = [];
         for (const field of fields) {
@@ -136,7 +123,6 @@ export function dumpEncodedFrameOps(encoded: EncodedDrawFrame, limit = 400): str
     push(`${i}: ${names[e.opcode] ?? e.opcode} ${detail}`.trimEnd());
   }
   if (entries.length > n) push(`… ${entries.length - n} more`);
-  // Subtree op streams: the picture caches per-subtree draws.
   for (let si = 0; si < frame.subtrees.length && si < 8; si++) {
     const subEntries = parseOps(frame.subtrees[si]);
     push(`— subtree ${si}: ${subEntries.length} ops`);

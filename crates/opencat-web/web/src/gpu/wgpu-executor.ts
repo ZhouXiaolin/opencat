@@ -1,37 +1,3 @@
-// OCIR section 13 WebGPU stream executor — browser-native replay of the
-// WebGPU op stream produced by the core recorder.
-//
-// Authority: `crates/opencat-engine/src/gpu/wgpu_executor.rs` (the native
-// engine's executor over the wgpu crate). Semantics preserved here:
-//   - handle tables persist across streams (recording only emits resource
-//     creation on the first frame);
-//   - BUFFER_CREATE gets COPY_DST added and `size.max(4)`; TEXTURE_CREATE and
-//     the configure target get RENDER_ATTACHMENT|COPY_SRC|COPY_DST added;
-//   - CANVAS_CONFIGURE reuses the out texture when format+size are unchanged;
-//   - CANVAS_GET_CURRENT_TEXTURE registers the handle as an alias of the out
-//     texture (the recorder never sends TEXTURE_CREATE for it);
-//   - VertexState gap fill (WGSL @location referenced but not declared →
-//     arrayStride=0 fallback buffer) + draw validation net (declared-but-
-//     unbound vertex buffer slots get a dummy buffer before draw);
-//   - mesh coverage patch (fragment input missing from vertex output →
-//     `opacity_t = smoothstep(...)` line pinned to 1.0);
-//   - derived bind group layouts ({ph,pi} → pipeline.getBindGroupLayout).
-//
-// Browser-native simplifications vs the engine executor:
-//   - no recorded-pass replay: GPURenderPassEncoder borrows nothing, so
-//     commands replay strictly in stream order (the engine buffers pass
-//     segments only because wgpu's RenderPass borrows the encoder);
-//   - no Dawn default-layout pre-scan/reject: a browser validation error
-//     already discards exactly the one finished command buffer and lets the
-//     rest of the submit through — same observable semantics;
-//   - enum descriptors go through as the spec-name strings they already are
-//     (only 'mutable-storage' maps to the spec's 'storage');
-//   - no BGRA byte swap on readback when the target is rgba8unorm.
-//
-// Readback is asynchronous (copyTextureToBuffer → mapAsync); execute() kicks
-// it off without awaiting and settle() joins all pending readbacks — the
-// frame driver awaits settle() before replaying the draw stream so injected
-// pixels are visible to `resolveImage('generated')`.
 
 import {
   WGPU,
@@ -40,9 +6,6 @@ import {
 import { generatedImageRgba } from '../draw-ir/decode';
 import type { GpuStream } from '../draw-ir/gpu-stream';
 
-// ---------------------------------------------------------------------------
-// Payload readers (little-endian; DataView avoids TypedArray alignment).
-// ---------------------------------------------------------------------------
 
 function u32(p: Uint8Array, at: number): number {
   const b = p.buffer, o = p.byteOffset + at;
@@ -87,12 +50,10 @@ function str(v: Desc | undefined, key: string): string | undefined {
   const x = v?.[key];
   return typeof x === 'string' ? x : undefined;
 }
-/// Handle wrapper {"h": n}.
 function hOf(v: unknown): number {
   if (v && typeof v === 'object' && typeof (v as Desc).h === 'number') return (v as Desc).h as number;
   throw new Error(`wgpu stream: expected handle wrapper {"h":..}, got ${JSON.stringify(v)}`);
 }
-/// GPUExtent3D dual form: [w,h?,d?] sequence or {width,height,depthOrArrayLayers}.
 function extentOf(v: unknown): GPUExtent3D {
   if (Array.isArray(v)) {
     return { width: (v[0] as number) ?? 1, height: (v[1] as number) ?? 1, depthOrArrayLayers: (v[2] as number) ?? 1 };
@@ -110,9 +71,6 @@ function originOf(v: unknown): GPUOrigin3D {
   return { x: num(x, 'x', 0), y: num(x, 'y', 0), z: num(x, 'z', 0) };
 }
 
-// ---------------------------------------------------------------------------
-// Resource tables
-// ---------------------------------------------------------------------------
 
 const enum Kind {
   Buffer, Texture, TextureView, Sampler, BindGroupLayout, BindGroup,
@@ -132,11 +90,7 @@ class StreamResources {
   readonly renderPipelines = new Map<number, GPURenderPipeline>();
   readonly computePipelines = new Map<number, GPUComputePipeline>();
   readonly querySets = new Map<number, GPUQuerySet>();
-  /// VertexState slot count per render pipeline (incl. gap-fill fallback
-  /// buffers) — drives the draw validation net.
   readonly pipelineVertexSlots = new Map<number, number>();
-  /// Shader source text per module — drives the coverage patch and the
-  /// vertex gap-fill scan.
   readonly codes = new Map<number, string>();
 
   buffer(h: number): GPUBuffer {
@@ -174,12 +128,6 @@ class StreamResources {
   }
 }
 
-// ---------------------------------------------------------------------------
-// WGSL inspection for the G2 compat patches (verbatim semantics from the
-// engine executor): fragment inputs missing vertex outputs → coverage line
-// pin; vertex params referenced but not declared in VertexState → fallback
-// buffer declaration.
-// ---------------------------------------------------------------------------
 
 function fragLocations(fs: string): number[] {
   const mainAt = fs.indexOf('fn main(');
@@ -219,9 +167,6 @@ function patchMeshCoverage(fs: string): string {
     .join('\n');
 }
 
-/// Parameter region text of `@vertex fn NAME(...)` entries — the only legal
-/// scan domain for @location references (whole-file scans would pick up
-/// fragment outputs / final_Input inputs).
 function vertexParamRegion(code: string, entry: string | undefined): string {
   const regions: string[] = [];
   let rest = code;
@@ -277,12 +222,7 @@ function vertexLocationsReferenced(code: string, entry: string | undefined): num
   return locs;
 }
 
-// ---------------------------------------------------------------------------
-// Executor
-// ---------------------------------------------------------------------------
 
-// Capture before the wasm author realm installs its recording navigator.gpu.
-// Replay must use the browser device, never the author-facing recorder.
 const browserGpu = navigator.gpu;
 
 export class WgpuStreamExecutor {
@@ -294,9 +234,6 @@ export class WgpuStreamExecutor {
 
   constructor() {}
 
-  /// Request the adapter/device up front (render-session warmup). Returns
-  /// false when WebGPU is unavailable — the driver then must not enqueue
-  /// webgpu streams.
   async ensureDevice(): Promise<boolean> {
     if (this.device) return true;
     if (browserGpu === undefined) return false;
@@ -313,9 +250,6 @@ export class WgpuStreamExecutor {
     return true;
   }
 
-  /// Replay one stream. All GPU work is enqueued synchronously; the readback
-  /// promise lands in `pending` and its pixels are written into
-  /// `generatedImageRgba` once it resolves (joined by `settle()`).
   execute(stream: GpuStream): void {
     if (!this.device || !this.queue) {
       throw new Error('wgpu stream executor: device not initialized (call ensureDevice)');
@@ -327,12 +261,10 @@ export class WgpuStreamExecutor {
     const pool = stream.ops.bytes;
     const ranges = stream.ops.byteRanges;
 
-    // Per-stream frame state (resources persist across streams).
     let outTexture: GPUTexture | null = null;
     let outFormat = '';
     let outHandle: number | null = null;
     const encoders = new Map<number, GPUCommandEncoder>();
-    /// buf_handle → encoder_handle (engine's frame.cmd_buffers mapping).
     const cmdBuffers = new Map<number, number>();
     const passes = new Map<number, GPURenderPassEncoder>();
     const computePasses = new Map<number, GPUComputePassEncoder>();
@@ -348,8 +280,6 @@ export class WgpuStreamExecutor {
       }
       return this.dummyVertexBuffer;
     };
-    /// Draw validation net: declared-but-unbound vertex slots get the dummy
-    /// buffer (stride=0 slots read zero bytes — the empty slice satisfies).
     const bindMissingVertexBuffers = (pass: GPURenderPassEncoder) => {
       if (curPipeline === null) return;
       const slots = res.pipelineVertexSlots.get(curPipeline);
@@ -387,13 +317,10 @@ export class WgpuStreamExecutor {
       }
 
       switch (opcode) {
-        // ── resource creation ────────────────────────────────────────────
         case WGPU.BUFFER_CREATE: {
           const handle = u32(payload, 0);
           const v = jsonAt(pool, ranges, u32(payload, 4));
           const size = typeof v.size === 'number' ? v.size : (() => { throw new Error('BUFFER_CREATE: missing size'); })();
-          // COPY_DST added: upload/readback stand-ins go through writeBuffer /
-          // copyTextureToBuffer, which the declared usage may not cover.
           const usage = (num(v, 'usage', 0) | GPUBufferUsage.COPY_DST) as GPUBufferUsageFlags;
           const buf = device.createBuffer({ size: Math.max(size, 4), usage });
           res.buffers.set(handle, buf);
@@ -405,9 +332,6 @@ export class WgpuStreamExecutor {
           const v = jsonAt(pool, ranges, u32(payload, 4));
           if (v.size === undefined || v.size === null) throw new Error('TEXTURE_CREATE: missing size');
           const size = extentOf(v.size);
-          // Same usage freedom as the configure target: extra RENDER_
-          // ATTACHMENT|COPY_SRC|COPY_DST bits are legal and keep readback
-          // and pass attachment semantics intact.
           const usage = (num(v, 'usage', 0) |
             GPUTextureUsage.RENDER_ATTACHMENT |
             GPUTextureUsage.COPY_SRC |
@@ -471,8 +395,6 @@ export class WgpuStreamExecutor {
             };
             const b = d(e, 'buffer');
             if (b && typeof e.buffer === 'object') {
-              // 'mutable-storage' is the g-device-api dialect name; the spec
-              // spell is 'storage'. Everything else reads as 'uniform'.
               const ty = str(b, 'type') ?? 'uniform';
               out.buffer = {
                 type: (ty === 'storage' || ty === 'mutable-storage' ? 'storage' : ty === 'read-only-storage' ? 'read-only-storage' : 'uniform') as GPUBufferBindingType,
@@ -571,7 +493,6 @@ export class WgpuStreamExecutor {
           break;
         }
 
-        // ── canvas target ────────────────────────────────────────────────
         case WGPU.CANVAS_CONFIGURE: {
           const fmtName = utf8At(pool, ranges, u32(payload, 0));
           const usage = u32(payload, 5);
@@ -580,15 +501,11 @@ export class WgpuStreamExecutor {
             GPUTextureUsage.RENDER_ATTACHMENT |
             GPUTextureUsage.COPY_SRC |
             GPUTextureUsage.COPY_DST) as GPUTextureUsageFlags;
-          // Reuse when format+size unchanged (configure re-fires every canvas
-          // tick; rebuilding would drop the previous tick's resolved content).
           const same = outTexture !== null &&
             outTexture.width === stream.width &&
             outTexture.height === stream.height &&
             outTexture.format === fmtName;
           if (!same) {
-            // Old texture left alive (the engine keeps its Arc too) — stale
-            // views may still be referenced by in-flight commands.
             outTexture = device.createTexture({
               size: { width: stream.width, height: stream.height, depthOrArrayLayers: 1 },
               format: fmtName as GPUTextureFormat,
@@ -606,7 +523,6 @@ export class WgpuStreamExecutor {
           break;
         }
 
-        // ── queue ops ────────────────────────────────────────────────────
         case WGPU.QUEUE_WRITE_BUFFER: {
           const buffer = res.buffer(u32(payload, 0));
           const offset = u64(payload, 4);
@@ -640,9 +556,6 @@ export class WgpuStreamExecutor {
             if (encH === undefined) continue;
             const enc = encoders.get(encH);
             if (!enc) continue;
-            // Browser-native validation semantics: a failed finish/submit
-            // discards exactly this command buffer; the rest go through —
-            // no pre-scan needed.
             cbs.push(enc.finish());
             encoders.delete(encH);
             cmdBuffers.delete(bufH);
@@ -651,7 +564,6 @@ export class WgpuStreamExecutor {
           break;
         }
 
-        // ── encoder commands (strictly in-order; no segment replay) ──────
         case WGPU.ENC_BEGIN_RENDER_PASS: {
           const encH = u32(payload, 0);
           const passH = u32(payload, 4);
@@ -713,13 +625,9 @@ export class WgpuStreamExecutor {
           break;
         }
 
-        // ── pass commands ────────────────────────────────────────────────
         case WGPU.PASS_SET_PIPELINE: {
           const ph = u32(payload, 4);
           const passH = u32(payload, 0);
-          // Shared opcode: dispatch by which pass flavor holds the handle
-          // (a pass id is exactly one flavor — mirrors the engine's
-          // per-segment dispatch).
           const cp = computePasses.get(passH);
           if (cp) {
             const pipe = res.computePipelines.get(ph);
@@ -848,17 +756,11 @@ export class WgpuStreamExecutor {
       console.log('[wgpu-ops]', JSON.stringify({ target: stream.targetId, opCount, configureCount, drawCount }));
     }
 
-    // Tail flush: encoders the stream never submitted still go through
-    // (abnormal frames must not lose earlier work).
     for (const [encH, enc] of encoders) {
       queue.submit([enc.finish()]);
       encoders.delete(encH);
     }
 
-    // Readback → generatedImageRgba (async; joined by settle()). Streams
-    // whose placeholder is not in the visible plan still execute fully —
-    // resource creation only fires on the first frame — but their output is
-    // dropped by the integration layer (same as the engine executor).
     if (!outTexture) {
       throw new Error('wgpu stream: no output texture (missing configure/getCurrentTexture)');
     }
@@ -875,9 +777,6 @@ export class WgpuStreamExecutor {
     );
   }
 
-  /// Await all pending readbacks from prior execute() calls. The frame
-  /// driver calls this before draw-stream replay so injected pixels are
-  /// visible to `resolveImage('generated')`.
   async settle(): Promise<void> {
     const all = this.pending;
     this.pending = [];
@@ -894,7 +793,6 @@ export class WgpuStreamExecutor {
     this.res = new StreamResources();
   }
 
-  // ── descriptor builders ───────────────────────────────────────────────
 
   private encoderOf(encoders: Map<number, GPUCommandEncoder>, h: number): GPUCommandEncoder {
     let enc = encoders.get(h);
@@ -934,7 +832,6 @@ export class WgpuStreamExecutor {
     if (rv.textureView !== undefined) {
       return { binding: num(e, 'binding', 0), resource: this.res.view(hOf(rv.textureView)) };
     }
-    // Bare handle: kind decides sampler vs view.
     const h = hOf(rv);
     if (this.res.kindOf.get(h) === Kind.Sampler) {
       const s = this.res.samplers.get(h);
@@ -950,7 +847,6 @@ export class WgpuStreamExecutor {
     let layout: GPUBindGroupLayout;
     const lv = layoutV as Desc;
     if (lv.ph !== undefined) {
-      // Derived layout: {"ph": pipelineHandle, "pi": groupIndex}.
       const ph = Number(lv.ph);
       const pi = Number(lv.pi ?? 0);
       const rp = this.res.renderPipelines.get(ph);
@@ -993,9 +889,6 @@ export class WgpuStreamExecutor {
         })),
       });
     }
-    // G2 gap fill: WGSL vertex params referenced but not declared →
-    // arrayStride=0 fallback buffer (float32x4 accepts the vecN<f32> family).
-    // Scan domain is the vertex entry's parameter list only.
     const declared = new Set<number>();
     for (const b of buffers) for (const a of b.attributes ?? []) declared.add(a.shaderLocation);
     const missing: number[] = [];
@@ -1018,10 +911,6 @@ export class WgpuStreamExecutor {
       const fsModuleOrig = this.res.shaders.get(fsHandle);
       if (!fsModuleOrig) throw new Error(`fragment: unknown shaderModule ${fsHandle}`);
       let fsModule = fsModuleOrig;
-      // Mesh coverage patch: fragment input missing from vertex output →
-      // pin the coverage line to a definite value (matches the reference's
-      // observed float path; the register residue otherwise diverges by
-      // backend). Patched module replaces the original for this pipeline.
       if (this.res.codes.has(fsHandle) && this.res.codes.has(vsHandle)) {
         const fsCode = this.res.codes.get(fsHandle)!;
         const vsCode = this.res.codes.get(vsHandle)!;
@@ -1071,10 +960,6 @@ export class WgpuStreamExecutor {
         passOp: (str(fv, 'passOp') ?? 'keep') as GPUStencilOperation,
       });
       const stencilV = d(dsV, 'stencil');
-      // Spec-flattened faces (stencilFront/stencilBack) — the recorder's
-      // nested `stencil:{front,back,readMask,writeMask}` is wgpu dialect.
-      // depthBias* has no WebGPU equivalent and is dropped (the browser
-      // reference never applied it either).
       depthStencil = {
         format: (str(dsV, 'format') ?? 'depth24plus') as GPUTextureFormat,
         depthWriteEnabled: !!dsV.depthWriteEnabled,
@@ -1105,8 +990,6 @@ export class WgpuStreamExecutor {
       },
       fragment: fragment ?? undefined,
     });
-    // Slot count includes the gap-fill fallback buffer — the draw validation
-    // net covers its declared slots too.
     this.res.pipelineVertexSlots.set(handle, buffers.length);
     return pipe;
   }
@@ -1154,10 +1037,6 @@ export class WgpuStreamExecutor {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Readback: copyTextureToBuffer (256-aligned bytesPerRow) → mapAsync → row
-// repack (+ BGRA→RGBA when the target format is bgra*).
-// ---------------------------------------------------------------------------
 
 async function readbackRgba(
   device: GPUDevice,
@@ -1203,7 +1082,6 @@ async function readbackRgba(
   return out;
 }
 
-/// Optional-number helper (absent vs 0 must stay distinguishable).
 function optNum(v: Desc, key: string): number | undefined {
   const x = v?.[key];
   return typeof x === 'number' ? x : undefined;

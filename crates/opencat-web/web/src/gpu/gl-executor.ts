@@ -1,37 +1,3 @@
-// GPU stream executor: replays a recorded WebGL2 command stream on a real
-// browser WebGL2 context.
-//
-// Authority: `crates/opencat-engine/src/gpu/stream_executor.rs` (glow replay).
-// The recorded stream *is* a WebGL2 call sequence, so replay is direct
-// dispatch — no translation. Structural differences from the engine executor,
-// all of them simplifications:
-//
-// - One persistent OffscreenCanvas + WebGL2 context per `target_id` (a
-//   browser canvas is its own context, exactly what the recorder saw). The
-//   engine's per-canvas client-state bucketing / restore_default_state dance
-//   exists because it multiplexes many canvases over one desktop GL context;
-//   here the real state per context already equals the client's view, so
-//   incremental commands always start from a trustworthy state.
-// - `bindFramebuffer(null)` means the canvas drawing buffer — the default
-//   framebuffer *is* the stream output, so the engine's out-FBO +
-//   BACK→COLOR_ATTACHMENT0 remapping disappear. The output stays in the
-//   canvas back buffer: execute() registers the OffscreenCanvas itself into
-//   `generatedImageCanvas` (presentation order, no CPU readback / row flip)
-//   and resolveImage('generated') wraps it via
-//   CK.MakeImageFromCanvasImageSource (see decode.ts for the invariants).
-// - UNPACK_FLIP_Y_WEBGL / UNPACK_ALIGNMENT are native pixelStorei state.
-// - Unsized-base-format uploads (ALPHA/LUMINANCE/RGB) are legal WebGL2.
-// - Shader sources run as-is: the web leg and the swgl reference render in
-//   the same browser engine, so sin/cos/dot rounding matches without the
-//   engine's SwiftShader math rewrite.
-//
-// What *is* kept from the engine executor, because the semantics demand it:
-// persistent handle maps across streams (three only records resource creation
-// on its first frame), lazy program compilation at USE with bindAttribLocation
-// replay and active-resource-ordered attrib names (core's `index:N` reflection
-// encoding), uniform declared-type dispatch for the N-component commands, and
-// the client bind shadow for upload commands (three's state cache skips re-
-// binds, so texImage/bufferData must resolve their target from the shadow).
 
 import type { GpuStream } from '../draw-ir/gpu-stream';
 import { generatedImageCanvas } from '../draw-ir/decode';
@@ -40,7 +6,6 @@ import { RealOffscreenCanvas } from '../real-offscreen';
 
 const NULL_HANDLE = 0xffffffff;
 
-// GL enums used by payload decoding (WebGL2 context constants).
 const ELEMENT_ARRAY_BUFFER = 0x8893;
 const ARRAY_BUFFER = 0x8892;
 const TEXTURE_CUBE_MAP_POSITIVE_X = 0x8515;
@@ -49,9 +14,6 @@ const TEXTURE_CUBE_MAP = 0x8513;
 const RENDERBUFFER = 0x8d41;
 const UNPACK_FLIP_Y_WEBGL = 0x9240;
 const UNPACK_ALIGNMENT = 0x0cf5;
-// uniform 类型枚举（0x8b50/0x8b51）——别与 shader 类型枚举（0x8b30/0x8b31，
-// FRAMEBUFFER 下方 VERTEX/FRAGMENT_SHADER 用的是后者）混写：前者错值会让
-// vec2/vec3 数组 uniform 全部掉进 default→uniform1fv→INVALID_OPERATION。
 const FLOAT_VEC2 = 0x8b50;
 const FLOAT_VEC3 = 0x8b51;
 const FLOAT_VEC4 = 0x8b52;
@@ -66,19 +28,12 @@ const FRAGMENT_SHADER = 0x8b30 as const;
 
 type ProgramEntry = {
   program: WebGLProgram;
-  /// Active attributes in driver enumeration order — core's `index:N`
-  /// attrib encoding resolves through this table.
   attribNames: string[];
   attribLoc: Map<string, number | null>;
   uniformLoc: Map<string, WebGLUniformLocation | null>;
   uniformTypes: Map<string, number>;
 };
 
-/// Last-set client-visible bindings. GL state values (caps, blend, ...) are
-/// NOT shadowed: the context is private to this executor, real state always
-/// equals the client's incremental view. The shadow exists solely so upload
-/// commands can resolve *which object* is bound when the stream omits the
-/// bind (three's state cache only emits binds on change).
 type ClientBinds = {
   activeUnit: number;
   texBinds: [number, number, number][]; // (unit, target, handle)
@@ -87,12 +42,6 @@ type ClientBinds = {
   curVao: number | null;
   curElement: number | null;
   curProgramKey: string | null;
-  /// 全局值状态影子（WebGL2 上下文初值）。流是 delta 语义——three 的
-  /// state 缓存只发变化，回放正确性依赖「真机状态 == 客户端影子」；
-  /// 多 canvas 共享持久 executor 时上一条流的残留会把下一流的 draw
-  /// 整片剔除（engine 同位注释：实测 vfx-canvas 全黑即此因）。流首按
-  /// 这份影子 restore（restoreClientState），与 engine 的
-  /// restore_default_state 同构。
   caps: [number, boolean][];
   frontFace: number;
   cullFaceMode: number;
@@ -114,8 +63,6 @@ type ClientBinds = {
   drawBuffers: number[] | null;
 };
 
-/// WebGL 上下文初值 cap 表（对齐 engine DEFAULT_CAPS）。多 canvas 共享
-/// executor 时换 canvas 要靠这张表关掉上一 canvas 遗留的 cap。
 const DEFAULT_CAPS: [number, boolean][] = [
   [0x0be2, false], // BLEND
   [0x0b44, false], // CULL_FACE
@@ -145,7 +92,6 @@ type GlTarget = {
   programAttribBinds: Map<number, [number, string][]>;
   programKeyByPid: Map<number, string>;
   programCache: Map<string, ProgramEntry>;
-  /// (texHandle, target, level) slot → last uploaded content key.
   textureCache: Map<string, string>;
   vaoElement: Map<number, number>;
   client: ClientBinds;
@@ -154,35 +100,21 @@ type GlTarget = {
   canvasH: number;
 };
 
-/** cap 影子 upsert（engine ClientGlState::upsert_cap 同构）。 */
 function upsertCap(caps: [number, boolean][], cap: number, on: boolean): void {
   const slot = caps.find(([c]) => c === cap);
   if (slot) slot[1] = on;
   else caps.push([cap, on]);
 }
 
-/**
- * 流首把真机状态拉回客户端影子（engine restore_default_state 同构）。
- *
- * 流是 delta 语义：three 的 state 缓存只在变化时重发，回放正确性依赖
- * 「真机状态 == 客户端影子」。多 canvas 的流跑在各自持久的 GL 上下文上，
- * 但同一 executor 的 client 影子按 target 分 context 独立——残留来源是
- * 同一 context 上一次流执行后的真机状态与影子的漂移（外部污染、上帧流
- * 尾状态）。流首无条件重挂绑定 + 按 caps 影子重置 cap，delta 的起点重新
- * 可信。FBO 解绑后预设输出面 = canvas back buffer（null）——engine 的
- * 对应动作是把 stream_out FBO 设为绘制目标。
- */
 function restoreClientState(t: GlTarget, stream: GpuStream): void {
   const gl = t.gl;
   const c = t.client;
-  // VAO 先绑回——element 绑定与 attrib 状态都属于 VAO（账本查真对象）。
   const vao = c.curVao != null ? (t.handles.vaos.get(c.curVao) ?? null) : null;
   gl.bindVertexArray(vao);
   if (!vao) {
     c.curElement = null;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
   } else {
-    // element buffer 归 VAO 账本：绑回 VAO 后按账本重挂。
     const eh = c.curVao != null ? (t.vaoElement.get(c.curVao) ?? null) : null;
     const ebuf = eh != null ? (t.handles.buffers.get(eh) ?? null) : null;
     if (ebuf) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebuf);
@@ -192,8 +124,6 @@ function restoreClientState(t: GlTarget, stream: GpuStream): void {
   gl.useProgram(program);
   const ab = c.arrayBuffer != null ? (t.handles.buffers.get(c.arrayBuffer) ?? null) : null;
   if (ab) gl.bindBuffer(gl.ARRAY_BUFFER, ab);
-  // 纹理：先全清 8 单元，再按影子恢复跨帧引用的绑定（three 的
-  // bindTexture 带缓存，持久 renderer 的后续帧流里可能没有 bind）。
   c.texBinds = c.texBinds.filter(([, , h]) => t.handles.textures.has(h));
   for (let unit = 0; unit < 8; unit++) {
     gl.activeTexture(gl.TEXTURE0 + unit);
@@ -211,17 +141,12 @@ function restoreClientState(t: GlTarget, stream: GpuStream): void {
     }
   }
   gl.activeTexture(gl.TEXTURE0 + c.activeUnit);
-  // FBO/renderbuffer 不按影子恢复：协议规定每条流开画前由执行器自绑
-  // 输出面（canvas back buffer = null），客户端（three）对流内 render
-  // target 的绑定在流内自恢复。
   gl.bindRenderbuffer(gl.RENDERBUFFER, null);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
   gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-  // MRT 会把 draw buffer 组合改掉；残留会让输出落到不存在的 attachment。
   gl.drawBuffers([gl.BACK]);
   c.drawBuffers = null;
-  // 全局值状态：按影子恢复。
   for (const [cap, on] of c.caps) {
     if (on) gl.enable(cap);
     else gl.disable(cap);
@@ -241,11 +166,7 @@ function restoreClientState(t: GlTarget, stream: GpuStream): void {
   gl.clearColor(c.clearColor[0], c.clearColor[1], c.clearColor[2], c.clearColor[3]);
   gl.clearDepth(c.clearDepth);
   gl.clearStencil(c.clearStencil);
-  // FLIP_Y 不透传原生也不恢复（engine unpack_flip_y 是 executor 级 sticky
-  // 影子，不在 restore 清单；three 每次上传前都会显式重设）。ALIGNMENT 恢复
-  // 硬默认 4（engine restore 同款写死）。
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-  // 视口/裁剪：影子缺省 = WebGL 初值（画布尺寸）。
   const vp = c.viewport ?? [0, 0, stream.width, stream.height];
   gl.viewport(vp[0], vp[1], vp[2], vp[3]);
   const sc = c.scissor ?? [0, 0, stream.width, stream.height];
@@ -273,41 +194,16 @@ function fnv1a(bytes: Uint8Array): string {
 export class GlStreamExecutor {
   private targets = new Map<string, GlTarget>();
 
-  /// Render one stream and hand its output canvas to the composition layer:
-  /// the OffscreenCanvas itself is registered in `generatedImageCanvas` under
-  /// the stream's image id (presentation order / top-down — no CPU readback,
-  /// no row flip; batch B). Synchronous — the canvas is registered and the
-  /// CanvasKit replay consumes it within one JS task, so the back buffer is
-  /// intact at wrap time (preserveDrawingBuffer:true pins it beyond that).
   execute(stream: GpuStream): void {
     const isNewTarget = !this.targets.has(stream.targetId);
     const t = this.target(stream);
-    // 流是 delta 语义：three 的 state 缓存吃掉大部分 rt 重绑，常规帧的
-    // 流里没有「画到输出面」的开场 bind。engine 侧对应动作 = 流首把
-    // stream_out FBO 设为绘制目标（stream_executor.rs：执行器把输出 FBO
-    // 设为绘制目标，clear/draw 才有落点）；web 的输出面 = canvas back
-    // buffer，等价动作是流首 bind null。没有这一步，持久 executor 会把
-    // 上一帧流尾的 FBO 绑定带进来，draw 全落进残留 FBO → 回读全黑
-    // （vfx f30 四流 mean=0.00、nullBinds=0/drawsAfterNull=0 实证）。
     restoreClientState(t, stream);
     this.executeStream(t, stream);
-    // Batch B: no readPixels path anymore. The stream output lives in the
-    // canvas drawing buffer (target() resizes it to stream.width/height);
-    // the consumer snapshots the canvas as an image source (drawImage →
-    // getImageData inside CK.MakeImageFromCanvasImageSource). The context
-    // keeps its recorded premultipliedAlpha attr — do NOT touch context
-    // attrs to chase pixel equality, that shifts blend semantics; if k3diff
-    // reports alpha drift, adapt premul around the CK wrap instead (see
-    // decode.ts `generatedImageCanvas`). Direction: the canvas image source
-    // is top-down presentation order — no flipRowsVertical (the readPixels
-    // bottom-origin flip is gone with the readback itself).
     generatedImageCanvas.set(stream.imageId, {
       width: stream.width,
       height: stream.height,
       canvas: t.canvas,
     });
-    // oracle 实时探针：服务端墙钟裁决每流真实开销（页内时钟被 realm shim
-    // 接管）。默认关（见 render-session.ts ocLog），oracle 页 `?oraclelog` 开启。
     if ((globalThis as unknown as Record<string, unknown>).__ocOracleLog === true) {
       try {
         fetch('/oracle-log', {
@@ -318,8 +214,6 @@ export class GlStreamExecutor {
     }
   }
 
-  /// Release every per-target context (canvas count is bounded but WebGL
-  /// contexts are expensive; called on session teardown).
   dispose(): void {
     for (const t of this.targets.values()) {
       t.gl.getExtension('WEBGL_lose_context')?.loseContext();
@@ -327,21 +221,15 @@ export class GlStreamExecutor {
     this.targets.clear();
   }
 
-  // ── target/context lifecycle ────────────────────────────────────────
 
   private target(stream: GpuStream): GlTarget {
     let t = this.targets.get(stream.targetId);
     if (!t) {
-      // Realm shim overwrote globalThis.OffscreenCanvas (2d-only recording
-      // face) — construct the stashed real browser class or webgl2 throws.
       const canvas = new RealOffscreenCanvas(stream.width, stream.height);
       const gl = canvas.getContext('webgl2', {
         alpha: stream.attrs.alpha,
         antialias: stream.attrs.antialias,
         premultipliedAlpha: stream.attrs.premultipliedAlpha,
-        // 回放端的持久性要求（与 engine 的持久 out_fbo 纹理同构）：无绘制
-        // delta 流（three 本帧未重绘该 canvas）依赖 back buffer 跨帧保持
-        // 内容，非 preserve 模式的帧间清空会让这类流回读全黑。
         preserveDrawingBuffer: true,
         depth: stream.attrs.depth,
         stencil: stream.attrs.stencil,
@@ -349,15 +237,6 @@ export class GlStreamExecutor {
       if (!gl) {
         throw new GlStreamError(`webgl2 context failed for canvas ${stream.targetId}`);
       }
-      // The recording face pins EXT_color_buffer_float / half_float as
-      // available (webgl_api.js SUPPORTED_EXTENSIONS), so three commits to
-      // HalfFloat render targets (EffectComposer's default). On the replay
-      // side WebGL2 requires an explicit getExtension to make float
-      // attachments renderable — without it every draw into the composer's
-      // FBO hits "Framebuffer is incomplete: Attachment is not renderable"
-      // and the whole stream lands black. (Native GL ES / mozangle on the
-      // engine side enables float renderability by default; the WebGL spec
-      // layer is web-only extra.)
       gl.getExtension('EXT_color_buffer_float');
       gl.getExtension('EXT_color_buffer_half_float');
       gl.getExtension('EXT_texture_filter_anisotropic');
@@ -415,20 +294,15 @@ export class GlStreamExecutor {
       this.targets.set(stream.targetId, t);
     }
     if (t.canvasW !== stream.width || t.canvasH !== stream.height) {
-      // Resizing the drawing buffer keeps GL objects and state but clears
-      // the buffer contents — viewport is re-asserted per stream below.
       t.canvas.width = stream.width;
       t.canvas.height = stream.height;
       t.canvasW = stream.width;
       t.canvasH = stream.height;
     }
-    // Stream-start alignment: the recorder relies on the WebGL initial
-    // viewport (= canvas size) when the page never calls viewport.
     t.gl.viewport(0, 0, stream.width, stream.height);
     return t;
   }
 
-  // ── stream replay ───────────────────────────────────────────────────
 
   private executeStream(t: GlTarget, stream: GpuStream): void {
     const gl = t.gl;
@@ -469,8 +343,6 @@ export class GlStreamExecutor {
         }
         case GLOP.PROGRAM_CREATE:
         case GLOP.PROGRAM_DELETE: {
-          // Handle sequences replay from zero every frame on the html path:
-          // the same pid may be a different program next frame.
           const pid = rdU32(ops, p); p += 4;
           t.programShaders.delete(pid);
           t.programKeyByPid.delete(pid);
@@ -575,12 +447,6 @@ export class GlStreamExecutor {
             t.client.curVao = null;
           }
           gl.bindVertexArray(vao);
-          // Re-assert the ledger's element binding: the VAO owns element
-          // state and three skips re-binds on cached state. 必须在
-          // bindVertexArray 之后——bindBuffer(ELEMENT) 写进的是「当前
-          // VAO」，写在切换前会把 element 挂到上一个 VAO 上（vfx 手机
-          // 全 mesh INVALID_OPERATION 的直接根因；engine 侧
-          // stream_executor.rs 同位置即先 bind 后挂）。
           if (h !== NULL_HANDLE) {
             const eh = t.vaoElement.get(h);
             if (eh !== undefined) gl.bindBuffer(ELEMENT_ARRAY_BUFFER, t.handles.buffers.get(eh) ?? null);
@@ -779,9 +645,6 @@ export class GlStreamExecutor {
             ([u, bt]) => !(u === t.client.activeUnit && bt === bindTarget),
           );
           if (h !== NULL_HANDLE) t.client.texBinds.push([t.client.activeUnit, bindTarget, h]);
-          // WebGL rejects face targets on bindTexture (desktop GL allows
-          // them; both bind the same cube object) — pass the normalized
-          // target to keep the GL-ES-shaped stream replayable on WebGL.
           gl.bindTexture(bindTarget, tex);
           break;
         }
@@ -813,8 +676,6 @@ export class GlStreamExecutor {
           if (texHandle === null) throw new GlStreamError(`texImage2D with no client-bound texture (unit=${t.client.activeUnit} target=0x${target.toString(16)} binds=[${t.client.texBinds.slice(-8).map((b) => b.join(':')).join(' ')}])`);
           const tex = t.handles.textures.get(texHandle)!;
           const data = hasData !== 0 ? flipIfUnpackY(t, rangeBytes(bytes, byteRanges, range), h) : null;
-          // Upload dedup by (texture, target, level) slot — the same texture
-          // object with identical content skips the re-upload.
           const slotKey = `${texHandle}|${target}|${level}`;
           const contentKey = `${internal}|${w}x${h}|${format}|${ty}|${fnv1a(data ?? EMPTY)}`;
           if (t.textureCache.get(slotKey) !== contentKey) {
@@ -838,7 +699,6 @@ export class GlStreamExecutor {
           const texHandle = boundTexture(t, textureBindTarget(target));
           if (texHandle === null) throw new GlStreamError('texSubImage2D with no client-bound texture');
           const tex = t.handles.textures.get(texHandle)!;
-          // A partial write invalidates the slot's content key.
           t.textureCache.delete(`${texHandle}|${target}|${level}`);
           const data = hasData !== 0 ? flipIfUnpackY(t, rangeBytes(bytes, byteRanges, range), h) : 0;
           gl.bindTexture(textureBindTarget(target), tex);
@@ -897,10 +757,6 @@ export class GlStreamExecutor {
         case GLOP.PIXEL_STORE_I: {
           const pname = rdU16(ops, p); p += 2;
           const value = rdI32(ops, p); p += 4;
-          // UNPACK_FLIP_Y_WEBGL: shadow-only. The browser's WebGL2 natively
-          // honors this pname — passing it through would flip uploads once
-          // plus the manual flip in the TEX_IMAGE arms = double flip (engine
-          // 桌面 GL 不认此 pname，手动 flip 一次即正确；web 必须拦截).
           if (pname === UNPACK_FLIP_Y_WEBGL) t.unpackFlipY = value !== 0;
           else gl.pixelStorei(pname, value);
           break;
@@ -927,8 +783,6 @@ export class GlStreamExecutor {
             fbo = t.handles.fbos.get(h) ?? gl.createFramebuffer();
             if (!t.handles.fbos.has(h)) t.handles.fbos.set(h, fbo);
           }
-          // null keeps its WebGL meaning: the canvas drawing buffer = the
-          // stream output.
           gl.bindFramebuffer(target, fbo);
           break;
         }
@@ -1085,7 +939,6 @@ export class GlStreamExecutor {
           const f = rdU16(ops, p); p += 2;
           const ref_ = rdI32(ops, p); p += 4;
           const mask = rdU32(ops, p); p += 4;
-          // 影子只记非 separate 面（引擎同构：stencil_func 三元组）。
           t.client.stencilFunc = [f, ref_, mask];
           gl.stencilFuncSeparate(face, f, ref_, mask);
           break;
@@ -1184,8 +1037,6 @@ export class GlStreamExecutor {
           const index = rdU32(ops, p); p += 4;
           const nameRange = rdU32(ops, p); p += 4;
           const name = new TextDecoder().decode(rangeBytes(bytes, byteRanges, nameRange));
-          // Effective before link: the real program is compiled lazily at
-          // USE, which replays this table.
           const binds = t.programAttribBinds.get(pid) ?? [];
           binds.push([index, name]);
           t.programAttribBinds.set(pid, binds);
@@ -1377,7 +1228,6 @@ export class GlStreamExecutor {
         default:
           throw new GlStreamError(`unknown gl opcode ${op} @ ${start}`);
       }
-      // Fixed-length command stride check (variable commands self-account).
       const declared = GLOP_PAYLOAD_LEN[op];
       if (declared !== undefined && declared >= 0) {
         const consumed = p - start - 1;
@@ -1390,10 +1240,7 @@ export class GlStreamExecutor {
     }
   }
 
-  // ── program / location resolution ───────────────────────────────────
 
-  /// Resolve (or lazily compile) the program `pid` refers to; returns the
-  /// content cache key.
   private programKeyFor(t: GlTarget, pid: number): string {
     const hit = t.programKeyByPid.get(pid);
     if (hit) return hit;
@@ -1405,9 +1252,6 @@ export class GlStreamExecutor {
     const fs = t.shaderSrc.get(shaders.fs);
     if (!vs || !fs) throw new GlStreamError(`program ${pid} missing shader sources`);
     const binds = t.programAttribBinds.get(pid) ?? [];
-    // The attrib bind table participates in the key: same sources with
-    // different binds must compile separately, or the first program's
-    // location layout gets reused by the second.
     let key = `${fnv1a(vs)}|${fnv1a(fs)}`;
     if (binds.length > 0) {
       key += `|ab${fnv1a(new TextEncoder().encode(binds.map(([i, n]) => `${i}\u{1}${n}\u{2}`).join('')))}`;
@@ -1420,9 +1264,7 @@ export class GlStreamExecutor {
   }
 }
 
-// ── location resolution (per-stream byte pool passed explicitly) ──────
 
-/// Scan-index (`index:N`) or bare-name attrib location, cached per program.
 function attribLoc(
   t: GlTarget,
   bytes: Uint8Array,
@@ -1431,10 +1273,6 @@ function attribLoc(
   nameRange: number,
 ): number | null {
   const name = new TextDecoder().decode(rangeBytes(bytes, byteRanges, nameRange));
-  // `index:N` is the recorder's getAttribLocation return value — the
-  // reflection session's driver-assigned location (`l`). vertexAttrib* is
-  // VAO state, valid before any useProgram; use it directly (engine
-  // attrib_loc 同语义：不查 active-attrib 枚举序，驱动序 ≠ 枚举序).
   if (name.startsWith('index:')) {
     return Number(name.slice(6));
   }
@@ -1459,7 +1297,6 @@ function uniformLoc(
   return loc ?? null;
 }
 
-/// Declared type of a uniform; `arr[3]`-style names resolve via bare name.
 function uniformType(
   t: GlTarget,
   bytes: Uint8Array,
@@ -1475,7 +1312,6 @@ function uniformType(
   return m ? entry.uniformTypes.get(m[1]!) : undefined;
 }
 
-// ── helpers ────────────────────────────────────────────────────────────
 
 const EMPTY = new Uint8Array(0);
 
@@ -1508,9 +1344,6 @@ function boundBuffer(t: GlTarget, target: number): number | null {
   return target === ARRAY_BUFFER ? t.client.arrayBuffer : t.client.curElement;
 }
 
-/// Cube faces upload under their face target but bind/parametrize on
-/// TEXTURE_CUBE_MAP (passing a face target to bind/texParameter is
-/// INVALID_ENUM).
 function textureBindTarget(target: number): number {
   if (target >= TEXTURE_CUBE_MAP_POSITIVE_X && target <= TEXTURE_CUBE_MAP_NEGATIVE_Z) {
     return TEXTURE_CUBE_MAP;
@@ -1568,9 +1401,6 @@ function rdI32(ops: Uint8Array, at: number): number {
   return ops[at]! | (ops[at + 1]! << 8) | (ops[at + 2]! << 16) | (ops[at + 3]! << 24);
 }
 
-// Typed-array views would demand 4-byte alignment the in-stream offset does
-// not guarantee (odd-length commands shift every later field) — assemble
-// bytes through a shared scratch DataView instead.
 const SCRATCH = new ArrayBuffer(4);
 const SCRATCH_VIEW = new DataView(SCRATCH);
 
@@ -1606,8 +1436,6 @@ function compileProgram(
   gl.attachShader(program, fs);
   gl.deleteShader(vs);
   gl.deleteShader(fs);
-  // Replay link-pending bindAttribLocation requests in call order — the
-  // caller issues vertexAttribPointer with these fixed slots.
   for (const [index, name] of attribBinds) {
     gl.bindAttribLocation(program, index, name);
   }
@@ -1616,8 +1444,6 @@ function compileProgram(
     const log = gl.getProgramInfoLog(program);
     throw new GlStreamError(`program link failed: ${log}`);
   }
-  // Attrib names in driver enumeration order — the same order core's
-  // getAttribLocation reflection (`index:N`) was built from.
   const attribNames: string[] = [];
   const nAttribs = gl.getProgramParameter(program, gl.ACTIVE_ATTRIBUTES) as number;
   for (let i = 0; i < nAttribs; i++) {

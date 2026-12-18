@@ -1,6 +1,3 @@
-/// DrawOp → CanvasKit 适配层：paint/shader/filter/path 的 wire 语义到
-/// CK 调用的唯一映射处（map* 枚举表、build* 构造、runtime-effect child
-/// shader 化）。解码面的类型从这里进来，不回头读字节。
 
 import type {
   BlendMode,
@@ -77,9 +74,6 @@ export type CanvasKitEnum =
   | StrokeJoin
   | TileMode;
 
-// Derive CanvasKit PascalCase blend-mode names from the generated wire enum so
-// mapBlendMode stays drift-proof against additions to the Rust encoder.
-// Indexed via `as keyof typeof CK.BlendMode` — BlendModeEnumValues has no string index signature.
 const BLEND_MODE_NAMES: readonly string[] = (() => {
   const pascal = (s: string): string =>
     s.split('_').map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join('');
@@ -100,37 +94,21 @@ export type RenderState = {
   lineJoin: number;
   lineDash: { intervals: number[] | Float32Array; phase: number } | null;
   globalAlpha: number;
-  /// u8 wire blend enum（SET_BLEND_MODE sticky state，SrcOver=3）。
   blendMode: number;
   antiAlias: boolean;
 };
 
-/// Canvas 2D 方言的 fillStyle/strokeStyle 渐变（SET_STYLE_LINEAR/RADIAL_
-/// GRADIENT）。语义对齐 replay.rs：solid style 赋值清掉它，shader 覆盖
-/// paint 颜色、globalAlpha 走 paint alpha。
 export type StyleGradientSpec =
   | { type: 'linear'; start: [number, number]; end: [number, number]; stops: number[]; colors: number[][] }
   | { type: 'radial'; start: [number, number, number]; end: [number, number, number]; stops: number[]; colors: number[][] };
 
 const staticImageCache = new Map<string, Image>();
-/// 已解码的 SVG 静态图（`<img>` 元素，供 MakeImageFromCanvas）。帧回放
-/// 前由 `warmStaticSvgImage` 按帧 media plan 预热。
 const svgImageCache = new Map<string, HTMLImageElement>();
 
-/**
- * Pre-decode one SVG static image so the synchronous `resolveImage` can
- * hand CanvasKit a canvas-backed image (`MakeImageFromEncoded` has no SVG
- * codec). Idempotent; a failed decode stays a miss and surfaces as the
- * usual MediaValidationError at replay time. `decode()` completes before
- * the object URL is revoked, so the element keeps its decoded pixels.
- */
 export async function warmStaticSvgImage(assetId: string): Promise<void> {
   if (svgImageCache.has(assetId) || staticImageCache.has(assetId)) return;
   const bytes = getBlobBytes(assetId);
   if (!bytes || bytes[0] !== 0x3c /* '<' */) return;
-  // TS 5.7 的 ArrayBufferLike 严格化：getBlobBytes 的 Uint8Array 视图
-  // buffer 可能是 SharedArrayBuffer，Blob 构造面只收定长 ArrayBuffer 视图
-  // ——这里的字节来自资产缓存（普通拷贝，永不为 SAB），断言收窄。
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/svg+xml' }));
   try {
     const img = new Image();
@@ -138,7 +116,6 @@ export async function warmStaticSvgImage(assetId: string): Promise<void> {
     await img.decode();
     svgImageCache.set(assetId, img);
   } catch {
-    // 保持 miss：回放时报缺，语义与位图解码失败一致。
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -192,9 +169,6 @@ export function buildScriptPaint(CK: CanvasKit, state: RenderState, style: 'fill
   dispose(paint);
   const gradient = style === 'fill' ? state.fillGradient : state.strokeGradient;
   if (gradient) {
-    // Shader-painted paths take their coverage from the shader: globalAlpha
-    // stays in the paint alpha, the solid color is untouched (replay.rs
-    // apply_global_alpha's shader branch).
     paint.setShader(buildStyleGradientShader(CK, gradient, dispose));
     paint.setAlphaf(state.globalAlpha);
   } else {
@@ -210,17 +184,12 @@ export function buildScriptPaint(CK: CanvasKit, state: RenderState, style: 'fill
     paint.setStrokeCap(mapLineCap(CK, state.lineCap));
     paint.setStrokeJoin(mapLineJoin(CK, state.lineJoin));
     if (state.lineDash) {
-      // MakeDash 形参 TS 面是 number[]，JS 运行时接受 Float32Array（F32_POOL
-      // 零拷贝视图已全线跑通）——窄化断言保零拷贝。
       paint.setPathEffect(dispose(CK.PathEffect.MakeDash(state.lineDash.intervals as number[], state.lineDash.phase)));
     }
   }
   return paint;
 }
 
-/// Style-gradient stops from the f32Pool: `len / 5` entries of
-/// [pos, r, g, b, a] with u8-domain colors (replay.rs rounds them back to
-/// u8). Colors stay 0..1 unpremul; the shader flags premul interpolation.
 export function parseStyleGradientStops(p: Payload, frame: DecodedFrame): { stops: number[]; colors: number[][] } {
   const poolStart = p.u32();
   const len = p.u32();
@@ -245,15 +214,9 @@ export function parseStyleGradientStops(p: Payload, frame: DecodedFrame): { stop
 
 export function buildStyleGradientShader(CK: CanvasKit, grad: StyleGradientSpec, dispose: Dispose): Shader {
   const colors = grad.colors.map((c) => CK.Color4f(c[0], c[1], c[2], c[3]));
-  // flags bit 1 = interpolate stops in premul space (replay.rs
-  // INTERPOLATE_COLORS_IN_PREMUL); tile always Clamp.
   if (grad.type === 'linear') {
     return dispose(CK.Shader.MakeLinearGradient(grad.start, grad.end, colors, grad.stops, CK.TileMode.Clamp, undefined, 1));
   }
-  // Two-point conical: radii travel as explicit args, the centers must be
-  // plain [x,y] — CanvasKit marshals start/end through a 4-float wasm scratch
-  // (`C.set(start); C.set(end, 2)`), so 3-element [x,y,r] circles overflow it
-  // with `RangeError: offset is out of bounds`.
   return dispose(CK.Shader.MakeTwoPointConicalGradient(
     [grad.start[0], grad.start[1]], grad.start[2],
     [grad.end[0], grad.end[1]], grad.end[2],
@@ -277,19 +240,12 @@ export function applyFill(CK: CanvasKit, paint: Paint, fill: FillSpec, alpha: nu
 }
 
 export function buildShader(CK: CanvasKit, fill: GradientFillSpec | ShaderSpec, dispose: Dispose): Shader | null {
-  // 仅 GradientFillSpec（paint fill）携带 localMatrix；ShaderSpec（runtime effect child）不携带。
   const localMatrix = 'localMatrix' in fill && fill.localMatrix ? fill.localMatrix : undefined;
   if (fill.type === 'turbulence') {
     return buildTurbulenceShader(CK, fill, dispose);
   }
-  // CSS Images 4 interpolates stops in premultiplied space
-  // (flags bit 1); SVG/resvg semantics are unpremul — the encoded
-  // interpolatePremul byte picks per-shader. ShaderSpec children without the
-  // field default to premul.
   const gradFlags = 'interpolatePremul' in fill ? fill.interpolatePremul : 1;
   if (fill.type === 'sweepGradient') {
-    // CSS conic-gradient → official Skia sweep. `startAngle`/`endAngle` arrive
-    // already converted to Skia semantics (degrees, 0 = +x axis, clockwise).
     return CK.Shader.MakeSweepGradient(
       fill.center[0],
       fill.center[1],
@@ -313,8 +269,6 @@ export function buildShader(CK: CanvasKit, fill: GradientFillSpec | ShaderSpec, 
     );
   }
   if ('focal' in fill && fill.focal) {
-    // SVG focal radial: two-point conical (focus circle → main circle), same
-    // semantics as tiny-skia RadialGradient (what resvg uses).
     const [fx, fy, fr] = fill.focal;
     return CK.Shader.MakeTwoPointConicalGradient(
       [fx, fy],
@@ -339,13 +293,6 @@ export function buildShader(CK: CanvasKit, fill: GradientFillSpec | ShaderSpec, 
   );
 }
 
-// Mirror of the engine's feTurbulence bake (executor/paint.rs): MakeTurbulence
-// produces the same tileable Perlin field for a given tile size; bake one tile
-// into a raster surface and repeat it, anchored at the node origin. The engine
-// also runs a linear→sRGB table filter over the tile — CanvasKit has no table
-// filter, but that shift is RGB-only (the alpha channel, which drives visibility
-// on these ≈0.012-opacity layers, matches exactly) and sits far below the
-// k3diff gates, so it is intentionally skipped.
 export function buildTurbulenceShader(CK: CanvasKit, fill: Extract<FillSpec, { type: 'turbulence' }>, dispose: Dispose): Shader | null {
   if (!fill.tile) return null;
   const tw = Math.round(fill.tile[0]);
@@ -410,15 +357,7 @@ export function buildImageFilter(CK: CanvasKit, spec: ImageFilterSpec, dispose: 
   return dispose(CK.ImageFilter.MakeCompose(buildImageFilter(CK, spec.outer, dispose), buildImageFilter(CK, spec.inner, dispose)));
 }
 
-// ── SVG filter chain（FilterChainSpec → CanvasKit filter 树）────────
-// 语义镜像 engine `executor/paint.rs` 的 build_filter_chain 族：从 output
-// primitive 递归展开，Prim 引用按消费点重复展开（DAG 共享子链独立求值）；
-// 段式色彩空间（per-primitive color-interpolation-filters）用 gamma color
-// filter 在域切换处插桩，链输出恒 sRGB。CanvasKit 这一版的工厂没有
-// cropRect 参数，prim subregion 与 filter region 恒等（usvg 默认）时忽略，
-// 显式 subregion fail-loud。
 
-/// SourceAlpha：输出 (0,0,0,a)（黑体 + alpha）。
 const SOURCE_ALPHA_MATRIX = [
   0.0, 0.0, 0.0, 0.0, 0.0,
   0.0, 0.0, 0.0, 0.0, 0.0,
@@ -427,8 +366,6 @@ const SOURCE_ALPHA_MATRIX = [
 ];
 
 function buildFilterChains(CK: CanvasKit, chains: FilterChainSpec[], dispose: Dispose): ImageFilter {
-  // `url(#a) url(#b)` 从左到右求值：compose(outer, inner) = outer(inner)，
-  // 故从右往左包 compose。input=null 即层快照（backdrop 语义一致）。
   let acc = buildFilterChain(CK, chains[chains.length - 1], dispose);
   for (let i = chains.length - 2; i >= 0; i--) {
     acc = dispose(CK.ImageFilter.MakeCompose(acc, buildFilterChain(CK, chains[i], dispose)));
@@ -449,12 +386,10 @@ function buildFilterInput(
   dispose: Dispose,
 ): ImageFilter | null {
   if (input.type === 'sourceGraphic') {
-    // SourceGraphic = 无 input（层快照）；linear 域消费时插 sRGB→linear。
     if (wantSrgb) return null;
     return dispose(CK.ImageFilter.MakeColorFilter(dispose(CK.ColorFilter.MakeSRGBToLinearGamma()), null));
   }
   if (input.type === 'sourceAlpha') {
-    // SourceAlpha 只保留 α，色彩空间无关，按 sRGB 计。
     let f: ImageFilter = dispose(
       CK.ImageFilter.MakeColorFilter(
         dispose(CK.ColorFilter.MakeMatrix(SOURCE_ALPHA_MATRIX)),
@@ -480,24 +415,19 @@ function buildFilterPrim(
   if (!p) throw new Error(`svg filter prim ${idx} out of range`);
   const region = chain.sourceCrop;
   if (p.crop && region && !rectClose(p.crop, region)) {
-    // CanvasKit 工厂无 cropRect；显式 prim subregion 不可表达，fail-loud。
     throw new Error(`svg filter prim subregion not supported on web (${p.crop.join(',')})`);
   }
   const inputOf = (i: FilterInputSpec) => buildFilterInput(CK, chain, i, p.srgb, dispose);
-  // 各臂输出的原生域：消费 source 的 prim = primitive 的 cs；Flood 的
-  // shader 输出恒 sRGB 数值（同 engine 的 native_srgb 选择理由）。
   let nativeSrgb = p.srgb;
   let inner: ImageFilter | null;
   switch (p.kind.type) {
     case 'blend':
-      // engine: blend(mode, dst=in2, src=in1) ↔ MakeBlend(blend, bg, fg)。
       inner = dispose(CK.ImageFilter.MakeBlend(mapBlendMode(CK, p.kind.mode), inputOf(p.kind.in2), inputOf(p.kind.in1)));
       break;
     case 'colorMatrix':
       inner = dispose(CK.ImageFilter.MakeColorFilter(dispose(CK.ColorFilter.MakeMatrix(p.kind.rowMajor)), inputOf(p.kind.input)));
       break;
     case 'componentTransfer':
-      // CanvasKit 无 table color filter（engine 用 table_argb 256 查表）。
       throw new Error('svg feComponentTransfer is not replayed on web yet');
     case 'composite': {
       const op = p.kind.op;
@@ -505,8 +435,6 @@ function buildFilterPrim(
       const modes = ['SrcOver', 'SrcIn', 'SrcOut', 'SrcATop', 'Xor', 'Plus'] as const;
       inner = dispose(
         CK.ImageFilter.MakeBlend(
-          // 单值 enum 成员索引访问在类型面混入梯度 enum 的 number[] 臂；
-          // BlendMode 这六个成员都是单值实体。
           CK.BlendMode[modes[op] as keyof typeof CK.BlendMode] as EmbindEnumEntity,
           inputOf(p.kind.in2),
           inputOf(p.kind.in1),
@@ -544,15 +472,12 @@ function buildFilterPrim(
       break;
     case 'flood':
       nativeSrgb = true;
-      // space=null = canvaskit 缺省 sRGB（运行时接受，类型面未标可空）。
       inner = dispose(CK.ImageFilter.MakeShader(dispose(CK.Shader.MakeColor(CK.Color4f(p.kind.color[0], p.kind.color[1], p.kind.color[2], p.kind.color[3]), null as unknown as ColorSpace))));
       break;
     case 'gaussianBlur':
       inner = dispose(CK.ImageFilter.MakeBlur(p.kind.sigmaX, p.kind.sigmaY, CK.TileMode.Decal, inputOf(p.kind.input)));
       break;
     case 'merge': {
-      // merge = 输入按序 SrcOver 叠放（SkImageFilters::Merge 语义），
-      // CanvasKit 无 MakeMerge，用嵌套 MakeBlend 折叠。
       if (p.kind.inputs.length === 0) throw new Error('svg feMerge has no inputs');
       let acc: ImageFilter | null = inputOf(p.kind.inputs[0]);
       for (let i = 1; i < p.kind.inputs.length; i++) {
@@ -576,7 +501,6 @@ function buildFilterPrim(
       throw new Error('svg feTurbulence inside a filter chain is not replayed on web yet');
   }
   inner = inner as ImageFilter;
-  // 输出域到消费方要求域的转换（同域零开销）。
   if (nativeSrgb === outSrgb) return inner;
   const gamma = nativeSrgb
     ? dispose(CK.ColorFilter.MakeSRGBToLinearGamma())
@@ -587,13 +511,9 @@ function buildFilterPrim(
 function filterChannel(CK: CanvasKit, c: number): ColorChannel {
   const names = ['Red', 'Green', 'Blue', 'Alpha'] as const;
   const name = names[c] ?? 'Alpha';
-  // 单值 enum 成员的索引访问在类型面混入梯度 enum 的 number[] 臂；
-  // Red/Green/Blue/Alpha 都是单值实体。
   return CK.ColorChannel[name as keyof typeof CK.ColorChannel] as ColorChannel;
 }
 
-/// prim subregion 与 filter region 恒等判定（emit 侧同源数值，容差只防
-/// f32 往返噪声）。
 function rectClose(a: [number, number, number, number], b: [number, number, number, number]): boolean {
   const eps = 1e-3;
   return Math.abs(a[0] - b[0]) < eps && Math.abs(a[1] - b[1]) < eps
@@ -616,10 +536,6 @@ export function buildPathEffect(CK: CanvasKit, spec: PathEffectSpec, dispose: Di
 }
 
 export function buildPathById(CK: CanvasKit, frame: DecodedFrame, id: number, pathCache: Map<number, Path>, dispose: Dispose): Path {
-  // Cache is frame-scoped: `frame.paths[id]` spec objects are fresh per decoded
-  // frame, so a module-level WebMap keyed on them would keep every frame's
-  // paths alive until GC — the same unbounded growth the disposer exists to
-  // stop. Keyed by id it is freed with the frame.
   const cached = pathCache.get(id);
   if (cached) return cached;
   const spec = frame.paths[id];
@@ -633,8 +549,6 @@ export function buildPathById(CK: CanvasKit, frame: DecodedFrame, id: number, pa
 }
 
 export function applyPathPayload(CK: CanvasKit, builder: PathBuilder, payload: Payload, kind: number): void {
-  // v6: `kind` is the PathOp sub-opcode (0..=8) carried by the top-level
-  // opcode; the payload is the raw f32 command args (no embedded sub-opcode).
   const width = PATH_OP_F32_WIDTHS[kind] ?? 0;
   applyPathCommand(CK, builder, { kind, values: payload.f32Array(width) });
 }
@@ -667,12 +581,6 @@ export function applyPathCommand(CK: CanvasKit, builder: PathBuilder, op: PathCo
       builder.addOval(CK.XYWHRect(v[0], v[1], v[2], v[3]));
       break;
     case PATH_OP_SUB.ADD_ARC: {
-      // Stream arc angles are radians (canvas semantics); CanvasKit takes
-      // degrees. The third argument is a SIGNED SWEEP despite the type name
-      // `endAngle` (probe: arcToOval(rect, 90, 0, false) is an empty single
-      // point, arcToOval(rect, 0, -90, false) is the upper-right quarter).
-      // forceMoveTo=false: arcs continue the contour (a wedge's inner arc
-      // must not split it); addArc hardcodes forceMoveTo=true.
       const deg = 180 / Math.PI;
       builder.arcToOval(CK.XYWHRect(v[0], v[1], v[2], v[3]), v[4] * deg, v[5] * deg, false);
       break;
@@ -712,10 +620,6 @@ export function resolveImage(
     if (existing) return existing;
     const bytes = getBlobBytes(image.assetId);
     if (!bytes) return null;
-    // SVG 位图资产：CanvasKit 的编码解码器不认 SVG（Skia 无 svg codec），
-    // 走浏览器 img 解码（与 swgl 参考同一渲染器），字节以 '<' 开头嗅探。
-    // 解码由 warmStaticSvgImage 在帧回放前完成；未预热的资源落 null，
-    // 由调用方走既有 MediaValidationError 报缺。
     if (bytes[0] === 0x3c /* '<' */) {
       const img = svgImageCache.get(image.assetId);
       if (!img) return null;
@@ -729,34 +633,13 @@ export function resolveImage(
   }
 
   if (image.type === 'generated') {
-    // Streaming: generated pixels are re-produced every frame (emoji glyphs
-    // re-rasterized by core, GPU stream targets re-executed by the
-    // browser-native executors), so the image is built and consumed exactly
-    // once per frame — no cache. The draw sites delete it right after
-    // drawing (`image.type === 'generated'` there), and the slot is dropped
-    // as soon as it has been wrapped/copied.
     const key = `${image.id}`;
-    // WebGL2 fast path (batch B): the executor hands over the stream's
-    // OffscreenCanvas itself — presentation order (top-down), no row flip,
-    // no full-frame CPU readback. Invariants (see decode.ts
-    // `generatedImageCanvas`): one-frame-one-consumption (delete on take;
-    // render-session prunes unconsumed ids from the previous frame before
-    // the executors run) and same-task validity (the executor registered
-    // the canvas in this same JS task — the back buffer is intact here).
-    // MakeImageFromCanvasImageSource snapshots the canvas as an image
-    // source (drawImage → getImageData) and declares Unpremul/RGBA_8888/
-    // SRGB. Alpha: the source context kept its recorded premultipliedAlpha
-    // attr — if k3diff rules alpha drift vs the old readPixels path, the
-    // fix point is a premul adaptation around this call (or an explicit
-    // ImageInfo via MakeImage), NOT the context creation attrs.
     const gpuCanvas = generatedImageCanvas.get(key);
     if (gpuCanvas) {
       const ckImage = CK.MakeImageFromCanvasImageSource(gpuCanvas.canvas);
       generatedImageCanvas.delete(key);
       return ckImage;
     }
-    // Fallback (core-rasterized emoji section 12, wgpu CPU readbacks):
-    // raw RGBA bytes → MakeImage with an explicit Unpremul info.
     const rgba = generatedImageRgba.get(key);
     if (!rgba) return null;
     const ckImage = CK.MakeImage(
@@ -774,8 +657,6 @@ export function resolveImage(
     return ckImage;
   }
 
-  // encoded refs（字节在 IR bytes section，web 尚不消费）走到这里返回
-  // null，由调用方抛 MediaValidationError（带 `encoded:<byteId>` 描述）。
   if (image.type !== 'video') return null;
   const transientKey = `${image.assetId}\0${image.timeMicros}`;
   const existing = transientImageCache.get(transientKey);
@@ -880,8 +761,6 @@ export function buildRuntimeChildShader(
     const img = resolveFrameImage(child.image);
     if (!img?.makeShaderOptions) return null;
     const shader = img.makeShaderOptions(CK.TileMode.Clamp, CK.TileMode.Clamp, CK.FilterMode.Linear, CK.MipmapMode.None);
-    // Streaming: generated images are one-shot per frame; the shader holds
-    // its own pixel reference, so the image wrapper is dropped right away.
     if (child.image.type === 'generated') img.delete();
     return dispose(shader);
   }

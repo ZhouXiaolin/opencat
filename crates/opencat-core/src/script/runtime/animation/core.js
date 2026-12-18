@@ -1,6 +1,3 @@
-// ocTarget 桥的支撑面（补间引擎已退役——作者动画一律走官方 gsap）。
-// 这三个函数服务 ctx.ocTarget 描述符转发，不是
-// gsap 方言：goal.md §5 明确「生命周期与桥接服务不退役」。
 (function() {
     var runtime = globalThis.__opencatAnimation;
     var hasOwn = runtime.hasOwn;
@@ -37,7 +34,6 @@
         if (typeof descriptor.inferFrom === 'function') {
             return descriptor.inferFrom(otherValue, target, key);
         }
-        // Try to read current value from mutation store (includes Tailwind base style)
         if (target && target.id && typeof globalThis.__read_style_value === 'function') {
             var current = globalThis.__read_style_value(target.id, key);
             if (current != null && current !== '') {

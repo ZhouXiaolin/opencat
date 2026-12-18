@@ -242,9 +242,6 @@
     }
 
     class Font {
-        /* `typeface` 是惰性句柄（Typeface.MakeFreeTypeFaceFromData 的返回，
-           当前为 null）：字体字节由宿主 scoped fontdb 供给，句柄不跨桥。
-           接受任意值让 g 系 fontLoader 原样跑通。 */
         constructor(typeface = null, size = 16, scaleX = 1, skewX = 0) {
             this._typeface = typeface;
             this._size = Math.max(1, toFiniteNumber(size, 16));
@@ -267,7 +264,6 @@
             return this._size;
         }
 
-        /* 文字基线盒：shape 绑定缺席时按 Skia 常见比例兜底。 */
         getMetrics() {
             const measured = typeof __canvas_measure_paragraph === 'function'
                 ? __canvas_measure_paragraph('', this._size, 'sans-serif', 400)
@@ -323,10 +319,6 @@
 
     class Paint {
         constructor() {
-            // SkPaint 默认态：不透明黑、Fill、hairline(0)、无 AA、Butt/Miter。
-            // g 系渲染器在 `lineWidth > 0` 的 guard 之前就构造 stroke paint，
-            // guard 跳过整个配置块后 paint 保持默认——真 CanvasKit 画出的
-            // 就是默认样式（G2 柱状图全黑的真上游行为），这里必须同默认。
             this._color = [0, 0, 0, 1];
             this._style = CanvasKit.PaintStyle.Fill;
             this._strokeWidth = 0;
@@ -426,10 +418,6 @@
             this._strokeJoin = normalizeStrokeJoin(join);
         }
 
-        // Skia joins the stroke with a miter up to `miterLimit * halfWidth`,
-        // then falls back to bevel. The recorder models stroke joins but not a
-        // miter limit, so the value is admitted (G2 sets it on every stroke
-        // paint) and the drawn join stays what the resolve pass picks.
         setStrokeMiter(miter) {
             this._configured = true;
             this._strokeMiter = toFiniteNumber(miter, 4);
@@ -504,11 +492,6 @@
             return copy;
         }
 
-        /* 官方签名：transform(scaleX, skewX, transX, skewY, scaleY, transY,
-           pers0, pers1, pers2) 或 transform(matrix9, resultPath?)——数组按
-           行主序读。g-canvaskit 的阴影路径传 gl-matrix mat3（列主序）原样
-           进来，官方 canvaskit 同样按行主序误读——两端保持同一误读即对齐。
-           仿射六元生效，透视分量忽略（阴影是纯平移）。 */
         transform(...args) {
             let m;
             if (args.length === 1 && Array.isArray(args[0])) {
@@ -534,7 +517,6 @@
                     continue;
                 }
                 if (op[0] === 'addRRect') {
-                    // 圆角矩阵变换后不再是标准 RRect；退化为外接矩形。
                     const [x, y, w, h] = [op[1], op[2], op[3], op[4]];
                     const [x0, y0] = apply(x, y);
                     const [x1, y1] = apply(x + w, y + h);
@@ -588,8 +570,6 @@
             return this;
         }
 
-        /* 当前画笔落点：扫描 ops 取最后一个端点；close 回到子路径起点。
-           arcToRotated 的椭圆弧以它为起点。 */
         _lastPoint() {
             let x = 0;
             let y = 0;
@@ -615,9 +595,6 @@
             return { x, y };
         }
 
-        /* 官方签名 arcToRotated(rx, ry, xAxisDeg, largeArc, sweep, x, y)：
-           SVG 椭圆弧语义，分解为三次贝塞尔（90° 段近似）。饼图/theta 坐标
-           系的弧形 mark 走这里。 */
         arcToRotated(rx, ry, xAxisDegree, largeArc, sweep, x, y) {
             rx = Math.abs(toFiniteNumber(rx));
             ry = Math.abs(toFiniteNumber(ry));
@@ -691,7 +668,6 @@
             return this;
         }
 
-        /* 官方签名 addPoly(points, close)：points 是 [x0,y0,x1,y1,…] 平铺。 */
         addPoly(points, close) {
             const flat = Array.prototype.slice.call(points);
             for (let i = 0; i + 1 < flat.length; i += 2) {
@@ -764,11 +740,6 @@
         }
     }
 
-    /* Web 标准 Path2D：context2d.stroke/fill 直接收它。构造器支持 SVG
-       path 字符串（custom-pattern-with-canvas 的斜线纹理 d）、另一个
-       Path2D（拷贝）、或空。内部与 CanvasKit Path 同款 `_ops` 形态，
-       context2d 端 replayPath 原样可用；SVG 构造走 `__oc_path_from_svg`
-       （usvg 解析，与 makePathFromSVGString 同通道）。 */
     class Path2D {
         constructor(source) {
             this._ops = [];
@@ -812,8 +783,6 @@
         }
         closePath() { this._ops.push(['close']); }
 
-        /* Web 标准矩阵语义（DOMMatrix 顺序：m11 m12 m21 m22 dx dy，列主）。
-           只支持仿射六元——Path2D.transform 不带透视。 */
         transform(m11, m12, m21, m22, dx, dy) {
             const apply = (x, y) => [m11 * x + m21 * y + dx, m12 * x + m22 * y + dy];
             const rebuilt = [];
@@ -870,16 +839,12 @@
         };
     }
 
-    /* RuntimeEffect child（makeShaderWithChildren）归一：把用户交出的东西
-       收敛成引擎认识的 child 描述 —— <canvas> 句柄（子树 picture）、
-       getSubTree() 句柄或 ctx.getImage 句柄。 */
     function normalizeKernelSource(c, who) {
         if (c == null) throw new Error(who + ': source is null');
         if (c.__opencatShader === 'image'
             || c.__opencatShader === 'picture') {
             return c;
         }
-        /* <canvas> 句柄：子树即像素源 */
         if (c.__opencatCanvas === true) {
             if (typeof c.id !== 'string' || c.id.length === 0) {
                 throw new Error(who + ': canvas source requires an id');
@@ -891,7 +856,6 @@
                 tileY: 'clamp',
             };
         }
-        /* getSubTree() 句柄：与 canvas 同义（保留兼容，非文档路径） */
         if (c.__opencatSubTreePicture === true) {
             return {
                 __opencatShader: 'picture',
@@ -900,7 +864,6 @@
                 tileY: 'clamp',
             };
         }
-        /* 图片句柄（ctx.getImage 产出）*/
         if (c.__opencatImage === true) {
             return {
                 __opencatShader: 'image',
@@ -909,8 +872,6 @@
                 tileY: 'clamp',
             };
         }
-        /* 解码位图句柄（createImageBitmap 产出）：session 级像素，不跨线 ——
-           要当纹理采样先 getImageData + putImageData 走 generated image。 */
         if (c.__opencatSurface === true) {
             throw new Error(who
                 + ': a surface is a session buffer and cannot be a shader child — '
@@ -933,13 +894,8 @@
         throw new Error(`unsupported TileMode: ${value}`);
     }
 
-    /* ── Paragraph 实现（批次 B：shape 载荷 → path，度量与绘制同源）──
-       一个段落 = 一次度量 + 一次绘制。度量与绘制都吃 `__canvas_glyph_paths`
-       的 shape 载荷；emoji（ColorImage）段落走生成图位图。 */
     function paragraphStyleOf(textStyle) {
         const style = textStyle || {};
-        // 族栈整条传宿主（逗号分隔 CSS 栈，canvas_glyph_paths 按栈序解析
-        // ——与 fillText 同语义）；只取首项会让栈内后位命中族丢失。
         const families = Array.isArray(style.fontFamilies) && style.fontFamilies.length
             ? style.fontFamilies.map((f) => String(f).replace(/["']/g, '').trim()).filter(Boolean)
             : ['sans-serif'];
@@ -980,8 +936,6 @@
 
     function paragraphMetricsOf(text, textStyle) {
         const style = paragraphStyleOf(textStyle);
-        /* 批次 B：优先 shape 绑定——glyph path 载荷 + 真排版度量，度量与
-           绘制同源。绑定缺席（旧宿主）时落回 surface 的 kern-free 简排。 */
         const shaped = shapePayload(text, style.size, style.family, style.weight);
         if (shaped) {
             const ascent = toFiniteNumber(shaped.ascent, style.size * 0.8);
@@ -1037,9 +991,6 @@
             return this._metrics.height;
         }
 
-        /* CanvasKit 的行盒是 ascent（基线上方，正值）+ descent。g-canvaskit
-           按 textBaseline 平移段落，其基线在 `ascent` 处——其它取值会把
-           每个标签整体移动。 */
         getLineMetrics() {
             const m = this._metrics;
             return [{
@@ -1080,7 +1031,6 @@
                 for (const key in style) {
                     if (Object.prototype.hasOwnProperty.call(style, key)) {
                         const value = style[key];
-                        // Skia fontStyle arrives as { weight: { value } }.
                         if (key === 'fontStyle' && value && typeof value === 'object'
                             && value.weight && typeof value.weight === 'object') {
                             next.fontStyle = { weight: value.weight };
@@ -1159,7 +1109,6 @@
             ];
         },
         RRectXY(rect, rx, ry) {
-            // Official shape: [l, t, r, b, (rx, ry) x 4 corners].
             const normalized = normalizeRect(rect);
             const rxv = toFiniteNumber(rx);
             const ryv = toFiniteNumber(ry);
@@ -1192,11 +1141,6 @@
                 };
             }
         },
-        /* ── Matrix：官方 canvaskit-wasm helpers 的 3x3 row-major 展开 ──
-           x' = m0·x + m1·y + m2（透视 w = m6·x + m7·y + m8，见 mapPoints），
-           内存序与 `__canvas_concat` → SkMatrix 一致。原样展开自
-           canvaskit.js：rotated/scaled/skewed 的 pivot 平移补正、invert 的
-           伴随除行列式（不可逆 → null）、multiply 的左到右 reduce。 */
         Matrix: {
             identity() {
                 return [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -1257,8 +1201,6 @@
                 return [1, 0, dx, 0, 1, dy, 0, 0, 1];
             },
         },
-        /* Image 编码字节直通（`ImageRef::Encoded` 先例）：core 不解释载荷，
-           解码归两端渲染器。句柄携带原始字节，drawImage 时进帧 bytes 表。 */
         Image: {
             MakeFromEncoded(data) {
                 if (!(data instanceof Uint8Array)) {
@@ -1281,8 +1223,6 @@
                 return image;
             },
         },
-        /* SVG path 字符串 → 官方 Path。usvg 解析，段
-           命令经 `__oc_path_from_svg` 回来后组装。 */
         makePathFromSVGString(svg) {
             if (typeof __oc_path_from_svg !== 'function') {
                 throw new Error('makePathFromSVGString requires the host path binding');
@@ -1301,8 +1241,6 @@
             }
             return path;
         },
-        /* Enum values are the Skia C++ constants (canvaskit-wasm exposes them
-           as embind numbers), so `CK.PaintStyle.Fill === 0` etc. holds. */
         PaintStyle: {
             Fill: 0,
             Stroke: 1
@@ -1380,8 +1318,6 @@
                 return new RuntimeEffect(sksl);
             }
         },
-        /* Signature-only surface (zero corpus): the official gradient shaders
-           error with the supported alternative instead of silently diverging. */
         Shader: {
             MakeLinearGradient(start, end, colors, positions, mode, localMatrix) {
                 throw new Error('Shader.MakeLinearGradient is not available — gradient fills are backed by the CSS engine');
@@ -1393,8 +1329,6 @@
                 throw new Error('Shader.MakeBlend is not available — gradient fills are backed by the CSS engine');
             },
         },
-        /* Signature-only factories (zero corpus): the record objects exist so
-           the call resolves; Paint.setMaskFilter / setImageFilter fail loud. */
         MaskFilter: {
             MakeBlur(style, sigma, respectCTM) {
                 return { __opencatMaskFilter: true, style: style, sigma: sigma, respectCTM: respectCTM };
@@ -1405,12 +1339,6 @@
                 return { __opencatImageFilter: true, sigmaX: sigmaX, sigmaY: sigmaY, mode: mode };
             },
         },
-        /* ── Paragraph 签名面（shape→Path）──
-           g 系渲染器（@antv/g-canvaskit）经此面排版文字。度量与绘制都吃
-           `__canvas_glyph_paths`；Canvas.drawParagraph 把文字烘成 Path。
-           签名与
-           canvaskit-wasm 的 Paragraph 一致：layout/getMaxWidth/getHeight/
-           getLineMetrics/getRectsForRange/delete。 */
         ParagraphStyle: function ParagraphStyle(style) {
             this.style = style || {};
         },
@@ -1423,12 +1351,7 @@
         TextAlign: { Left: 0, Right: 1, Center: 2, Justify: 3, Start: 4, End: 5 },
         TextBaseline: { Alphabetic: 0, Ideographic: 1 },
         RectHeightStyle: { Tight: 0, Max: 1 },
-        // g-canvaskit 的文本装饰构建（TextRenderer → DecorationStyle.Solid）
-        // 会读这个枚举；官方 canvaskit 的数值。
         DecorationStyle: { Solid: 0, Double: 1, Dotted: 2, Dashed: 3, Wavy: 4 },
-        /* FontMgr/Typeface 是惰性签名面：字体字节由宿主 scoped fontdb 供给
-           （face 查找按 family 名走 `__canvas_*` 度量/绘制绑定），管理器对象
-           不携带字体。批次 B 换血为 core 文本引擎后维持同签名。 */
         FontMgr: {
             FromData() {
                 return {
@@ -1444,9 +1367,6 @@
             MakeFreeTypeFaceFromData() { return null; },
             MakeFromName() { return null; },
         },
-        /* Official signatures: `canvas` is an id string or a DOM
-           handle, or a DOM handle with .id. Returns a recording Surface —
-           draw calls land on the canvas node's DrawOp stream. */
         MakeCanvasSurface(canvas) {
             return makeRecordingSurface(canvas);
         },
@@ -1462,8 +1382,6 @@
         __canvas_set_fill_style(id, colorToCss(paint._color));
     }
 
-    // The official enum values are numbers (Skia constants); the `__canvas_*`
-    // bindings take the historical string names, so calls translate here.
     const STROKE_CAP_NAMES = ['butt', 'round', 'square'];
     const STROKE_JOIN_NAMES = ['miter', 'round', 'bevel'];
     const FONT_EDGING_NAMES = ['alias', 'antiAlias', 'subpixelAntiAlias'];
@@ -1544,9 +1462,6 @@
             __opencatSubTreePicture: true,
             ownerId: String(ownerId)
         };
-        // Picture-as-shader child for RuntimeEffect.makeShaderWithChildren.
-        // Tile modes are accepted for CanvasKit API parity but the engine
-        // currently samples picture pictures with TileMode::Clamp.
         handle.makeShader = function(tileX, tileY) {
             return {
                 __opencatShader: 'picture',
@@ -2017,14 +1932,6 @@
                 return this;
             },
 
-            /* ── 2D-canvas pixel shims (k3 dissolve port) ─────────────────
-               createImageData: zero-init pixel buffer (Uint8ClampedArray).
-               putImageData: uploads the buffer as a frame-scoped generated
-               image drawn at (dx, dy) in canvas-node coordinates. The engine
-               registers `__opencatPutImageData` (binary fast path, bypasses
-               the JSON dispatcher); `key` MUST be frame-unique because the
-               generated-image table treats a repeated key as an idempotent
-               no-op (identical pixels) or hard error (differing pixels). */
             createImageData(w, h) {
                 const ww = Math.max(1, Math.round(toFiniteNumber(w)));
                 const hh = Math.max(1, Math.round(toFiniteNumber(h)));
@@ -2057,9 +1964,6 @@
                 return this;
             },
 
-            /* 段落绘制：shape 载荷烘成一个 Path 一次 drawPath。DrawOp 流
-               里只剩 path，两端各自重放（web 零文本栈）。基线 = y + ascent
-               （官方 drawParagraph 的 y 是段落顶）。 */
             drawParagraph(paragraph, x, y) {
                 if (!(paragraph instanceof ParagraphImpl)) {
                     throw new Error('drawParagraph expects a CanvasKit.Paragraph');
@@ -2069,8 +1973,6 @@
                 const m = paragraph._metrics;
                 const color = Array.isArray(m.color) ? m.color : [0, 0, 0, 1];
                 if (!m.shaped) {
-                    // shape 绑定（__canvas_glyph_paths）在 core 宿主常在；
-                    // 缺席 = 宿主装配损坏，loud fail 不静默回位图。
                     throw new Error('drawParagraph: glyph shaping binding unavailable');
                 }
                 const bx = toFiniteNumber(x);
@@ -2125,9 +2027,6 @@
         return canvasCache[id];
     };
 
-    /* 解码位图句柄：createImageBitmap 用会话 surface 承载已解码 RGBA。
-       2D 文本不在这里光栅化；fillText/drawText/drawParagraph 统一录
-       Path/DrawOp，getImageData 只在消费点回放这些 Path。 */
     const surfaceCache = {};
     function makeDecodedSurface(id, w, h) {
         return {
@@ -2158,10 +2057,6 @@
         return surfaceCache[id];
     }
 
-    // ── ctx.surface / OffscreenCanvas: 2D 命令录制面 ───────────────
-    // 页面脚本拿到的是 context2d.js 的 descriptor-wrapped face；文字经
-    // __canvas_glyph_paths 烘成 Path，getImageData 在消费点由 engine 用
-    // Skia 重放这些 Path 成像素。这里不再有逐字形光栅表面。
     var recordingSurfaceSeq = 0;
     function recordingSurface(w, h) {
         const ww = Math.max(1, Math.round(toFiniteNumber(w)));
@@ -2200,15 +2095,6 @@
     }
     globalThis.OffscreenCanvas = OffscreenCanvas;
 
-    // ── Official surface entry: CK.MakeCanvasSurface(id) ─────────────
-    // `canvas` accepts an id string or a DOM
-    // handle carrying .id — the official MakeCanvasSurface signature takes a
-    // canvas or an id. The returned Surface records: getCanvas() is the
-    // CanvasKit Canvas facade whose draw calls land on the canvas node's
-    // DrawOp stream; flush()/dispose() are no-ops (no live GPU surface).
-    // Pixel-buffer style sizes error (the offscreen pixel target is
-    // ctx.surface(w, h)); makeImageSnapshot / requestAnimationFrame have no
-    // engine path and error with a pointer.
     function resolveCanvasTargetId(canvas) {
         if (typeof canvas === 'string' && canvas) {
             return canvas;
@@ -2240,12 +2126,8 @@
             },
             flush() {},
             dispose() {},
-            /* Emscripten 堆 API：g 系渲染器销毁路径（RenderingService.destroy
-               → surface.deleteLater）逐个调用；录制 surface 没有堆，no-op。 */
             deleteLater() {},
             delete() {},
-            /* g-canvaskit 每帧 drawFrame 第一行调 isDeleted()——缺失会把整帧
-               绘制打成静默 TypeError（2026-10-28 corpus 首跑定位）。 */
             isDeleted() {
                 return false;
             },
@@ -2258,9 +2140,6 @@
             makeImageSnapshot() {
                 throw new Error('Surface.makeImageSnapshot is not available — a recording surface has no pixels; use ctx.surface(w, h) + getImageData for pixel access');
             },
-            /* g 系渲染器的 draw loop 经此入队（CanvasKit 语义：回调收到
-               surface 的 canvas）。realm 的同步 rAF 队列在本次 host flush
-               中排空（`__ocFlushRaf`），回调拿到本 surface 的 canvas。 */
             requestAnimationFrame(callback) {
                 if (typeof globalThis.requestAnimationFrame !== 'function') {
                     throw new Error('Surface.requestAnimationFrame requires the realm frame queue');
@@ -2272,18 +2151,6 @@
         };
     }
 
-    // ── Official wasm-loader stub ────────────────────────────────────
-    // `import CanvasKitInit from 'canvaskit-wasm'` resolves here. The official
-    // JS layer is API sugar + a WASM loader; drawing semantics live in DrawOp
-    // plus the two replay backends (engine / web), so the stub resolves
-    // immediately with the facade — deterministic, first-frame visible.
-    // The loader does no I/O: the facade is already installed, so a real
-    // Promise only defers `.then` to a microtask. The engine drains
-    // microtasks between the driver and the frame hooks; the web host cannot
-    // — wasm-bindgen keeps the JS stack busy for the whole frame, so the
-    // browser's microtask checkpoint never runs and `CK` would stay null.
-    // Resolve synchronously instead: the callback body sees the same facade
-    // on every host, and frame one is deterministic.
     function ResolvedThenable(value) {
         this.value = value;
     }
@@ -2307,8 +2174,5 @@
         return new ResolvedThenable(globalThis.CanvasKit);
     }
     globalThis.CanvasKitInit = CanvasKitInit;
-    // Path2D/fill(path)/stroke(path) 复用：context2d.js 的 fill(path)/stroke(path)
-    // 接收 Path2D（同款 _ops 形态），需要这条重放通道。canvas_api 的 Path 与
-    // context2d 的 Path2D 都以 `_ops` 数组为唯一载体。
     globalThis.__ocReplayPathOps = replayPath;
 })();

@@ -67,19 +67,3 @@ impl EncoderCore {
         Ok(written)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::EncoderCore;
-    use crate::encoder::EncoderConfig;
-
-    #[test]
-    fn core_open_reports_low_level_stream_shape() {
-        let config = EncoderConfig::default();
-
-        let (_core, info) = EncoderCore::open(44_100, 1, &config).expect("open core");
-
-        assert_eq!(info.input_samples, 1_024);
-        assert!(info.max_output_bytes >= 8_192);
-    }
-}

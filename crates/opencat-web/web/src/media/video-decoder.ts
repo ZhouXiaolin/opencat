@@ -1,6 +1,3 @@
-// RPC client shell for the video-decode worker.
-// All decoding happens in crates/opencat-web/web/src/media/workers/video-decode-worker.ts;
-// this file just routes calls through postMessage.
 
 import type {
   VideoPreviewQuality,
@@ -11,7 +8,6 @@ import type {
 
 export type { VideoPreviewQuality, VideoSourceMeta };
 
-// ── State ──
 
 let worker: Worker | null = null;
 let workerBaseUrl: string | undefined;
@@ -71,7 +67,6 @@ function nextId(): number {
   return nextRpcId++;
 }
 
-// ── Public API ──
 
 export async function prepareVideoSource(
   url: string,
@@ -136,8 +131,6 @@ export async function getDecodedFrameRgba(
     if (!ctx) return null;
     ctx.drawImage(frame, 0, 0);
     const img = ctx.getImageData(0, 0, w, h);
-    // img.data owns its buffer already — view it directly instead of slicing
-    // out a second 8MB copy per frame.
     return {
       rgba: new Uint8Array(img.data.buffer, 0, img.data.byteLength),
       width: w,
@@ -186,5 +179,4 @@ export function getVideoDurationSecs(url: string): number | null {
 }
 
 export function registerVideoGlobals(): void {
-  // No-op — retained for API compatibility with main.ts.
 }

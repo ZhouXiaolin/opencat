@@ -66,7 +66,7 @@ struct ResolveContext<'a> {
 }
 
 pub struct ResolveReuse<'a> {
-    pub prev_by_id: &'a HashMap<String, Vec<&'a crate::resolve::tree::ElementNode>>,
+    pub prev_by_id: &'a HashMap<&'a str, Vec<&'a crate::resolve::tree::ElementNode>>,
     pub dirty: &'a mut std::collections::HashSet<String>,
 }
 
@@ -1868,6 +1868,9 @@ where
 {
     if style.script_driver.is_none() {
         return Ok(false);
+    }
+    if crate::script::layout_probe::measuring() {
+        return push_script_scope(style, cx);
     }
 
     let seeded = timed(&CLN2_US, || Node::new(node.clone()));

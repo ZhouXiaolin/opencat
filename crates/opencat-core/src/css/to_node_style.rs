@@ -1203,13 +1203,17 @@ fn apply_border_radius(
     v: &CssBorderRadius,
     ctx: &EvalContext,
 ) {
-    // 字段是 Size2D<LengthPercentage>（x, y 圆角）；NodeStyle 只有 px 形态，
-    // 椭圆圆角取 x。百分比圆角在这里还没有盒尺寸可依，按「贴到半高/半宽」
+    // 字段是 Size2D<LengthPercentage>（x, y 圆角）；x、y 不同的椭圆角记录 y，
+    // 相同则不记（圆形旧路径）。百分比圆角在这里还没有盒尺寸可依，按「贴到半高/半宽」
     // 处理：给一个远大于任何盒的 px，绘制侧按像素圆角裁到半尺寸即为浏览器
     // 的 50% 圆/椭圆。
     let corner = |lp: &LengthPercentage| match lp {
         LengthPercentage::Percentage(_) => Some(1.0e4),
         _ => lp_to_px(lp, ctx),
+    };
+    let corner_y = |lp: &LengthPercentage, x: f32| match lp {
+        LengthPercentage::Percentage(_) => None,
+        _ => lp_to_px(lp, ctx).and_then(|y| (y != x).then_some(y)),
     };
     if let (Some(tl), Some(tr), Some(br), Some(bl)) = (
         corner(&v.top_left.0),
@@ -1222,6 +1226,10 @@ fn apply_border_radius(
             top_right: tr,
             bottom_right: br,
             bottom_left: bl,
+            top_left_y: corner_y(&v.top_left.1, tl),
+            top_right_y: corner_y(&v.top_right.1, tr),
+            bottom_right_y: corner_y(&v.bottom_right.1, br),
+            bottom_left_y: corner_y(&v.bottom_left.1, bl),
         });
     }
 }

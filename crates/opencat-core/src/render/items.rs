@@ -105,12 +105,16 @@ pub(crate) fn rect_to_rect4(r: Rect) -> Rect4 {
     }
 }
 
-pub(crate) fn radii_to_radii4(r: [f32; 4]) -> Radii4 {
+pub(crate) fn radii_to_radii4(r: [(f32, f32); 4]) -> Radii4 {
     Radii4 {
-        top_left: r[0],
-        top_right: r[1],
-        bottom_right: r[2],
-        bottom_left: r[3],
+        top_left: r[0].0,
+        top_left_y: r[0].1,
+        top_right: r[1].0,
+        top_right_y: r[1].1,
+        bottom_right: r[2].0,
+        bottom_right_y: r[2].1,
+        bottom_left: r[3].0,
+        bottom_left_y: r[3].1,
     }
 }
 
@@ -127,22 +131,32 @@ fn kurbo_rect_xywh(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect::new(x as f64, y as f64, (x + width) as f64, (y + height) as f64)
 }
 
-pub(crate) fn effective_corner_radius(rect: &Rect, radius: &BorderRadius) -> [f32; 4] {
+pub(crate) fn effective_corner_radius(rect: &Rect, radius: &BorderRadius) -> [(f32, f32); 4] {
     let w = rect.width() as f32;
     let h = rect.height() as f32;
-    let clamp = |r: f32| {
-        if r <= 0.0 {
-            0.0
-        } else {
-            r.min(w / 2.0).min(h / 2.0)
+    let pairs = radius.xys();
+    if radius.is_circular() {
+        let clamp = |r: f32| {
+            if r <= 0.0 {
+                0.0
+            } else {
+                r.min(w / 2.0).min(h / 2.0)
+            }
+        };
+        return pairs.map(|(x, _)| (clamp(x), clamp(x)));
+    }
+    let mut f = 1.0f32;
+    for (side, sum) in [
+        (w, pairs[0].0 + pairs[1].0),
+        (h, pairs[1].1 + pairs[2].1),
+        (w, pairs[2].0 + pairs[3].0),
+        (h, pairs[3].1 + pairs[0].1),
+    ] {
+        if sum > 0.0 {
+            f = f.min(side / sum);
         }
-    };
-    [
-        clamp(radius.top_left),
-        clamp(radius.top_right),
-        clamp(radius.bottom_right),
-        clamp(radius.bottom_left),
-    ]
+    }
+    pairs.map(|(x, y)| ((x * f).max(0.0), (y * f).max(0.0)))
 }
 
 pub(crate) fn spread_radius(radius: &BorderRadius, spread: f32) -> BorderRadius {
@@ -151,6 +165,10 @@ pub(crate) fn spread_radius(radius: &BorderRadius, spread: f32) -> BorderRadius 
         top_right: (radius.top_right + spread).max(0.0),
         bottom_right: (radius.bottom_right + spread).max(0.0),
         bottom_left: (radius.bottom_left + spread).max(0.0),
+        top_left_y: radius.top_left_y.map(|y| (y + spread).max(0.0)),
+        top_right_y: radius.top_right_y.map(|y| (y + spread).max(0.0)),
+        bottom_right_y: radius.bottom_right_y.map(|y| (y + spread).max(0.0)),
+        bottom_left_y: radius.bottom_left_y.map(|y| (y + spread).max(0.0)),
     }
 }
 
@@ -159,60 +177,60 @@ fn push_rrect_path(builder: &mut DrawOpBuilder, r: Rect4, radii: Radii4) {
     push_rrect_path_ops(
         builder,
         r,
-        radii.top_left,
-        radii.top_right,
-        radii.bottom_right,
-        radii.bottom_left,
+        [
+            (radii.top_left, radii.top_left_y),
+            (radii.top_right, radii.top_right_y),
+            (radii.bottom_right, radii.bottom_right_y),
+            (radii.bottom_left, radii.bottom_left_y),
+        ],
     );
 }
 
 pub(crate) fn push_rrect_path_ops(
     builder: &mut DrawOpBuilder,
     r: Rect4,
-    tl: f32,
-    tr: f32,
-    br: f32,
-    bl: f32,
+    corners: [(f32, f32); 4],
 ) {
     let x = r.x;
     let y = r.y;
     let x1 = x + r.width;
     let y1 = y + r.height;
+    let [(tlx, tly), (trx, try_), (brx, bry), (blx, bly)] = corners;
 
-    builder.push(DrawOp::Path(PathOp::MoveTo { x: x + tl, y }));
-    builder.push(DrawOp::Path(PathOp::LineTo { x: x1 - tr, y }));
-    if tr > 0.0 {
+    builder.push(DrawOp::Path(PathOp::MoveTo { x: x + tlx, y }));
+    builder.push(DrawOp::Path(PathOp::LineTo { x: x1 - trx, y }));
+    if trx > 0.0 || try_ > 0.0 {
         builder.push(DrawOp::Path(PathOp::QuadTo {
             cx: x1,
             cy: y,
             x: x1,
-            y: y + tr,
+            y: y + try_,
         }));
     }
-    builder.push(DrawOp::Path(PathOp::LineTo { x: x1, y: y1 - br }));
-    if br > 0.0 {
+    builder.push(DrawOp::Path(PathOp::LineTo { x: x1, y: y1 - bry }));
+    if brx > 0.0 || bry > 0.0 {
         builder.push(DrawOp::Path(PathOp::QuadTo {
             cx: x1,
             cy: y1,
-            x: x1 - br,
+            x: x1 - brx,
             y: y1,
         }));
     }
-    builder.push(DrawOp::Path(PathOp::LineTo { x: x + bl, y: y1 }));
-    if bl > 0.0 {
+    builder.push(DrawOp::Path(PathOp::LineTo { x: x + blx, y: y1 }));
+    if blx > 0.0 || bly > 0.0 {
         builder.push(DrawOp::Path(PathOp::QuadTo {
             cx: x,
             cy: y1,
             x,
-            y: y1 - bl,
+            y: y1 - bly,
         }));
     }
-    builder.push(DrawOp::Path(PathOp::LineTo { x, y: y + tl }));
-    if tl > 0.0 {
+    builder.push(DrawOp::Path(PathOp::LineTo { x, y: y + tly }));
+    if tlx > 0.0 || tly > 0.0 {
         builder.push(DrawOp::Path(PathOp::QuadTo {
             cx: x,
             cy: y,
-            x: x + tl,
+            x: x + tlx,
             y,
         }));
     }
@@ -222,7 +240,7 @@ pub(crate) fn push_rrect_path_ops(
 pub(crate) fn push_draw_rrect(
     builder: &mut DrawOpBuilder,
     rect: Rect,
-    radii: [f32; 4],
+    radii: [(f32, f32); 4],
     paint_id: PaintId,
 ) {
     builder.push(DrawOp::RRect {
@@ -235,7 +253,7 @@ pub(crate) fn push_draw_rrect(
 pub fn clip_bounds(builder: &mut DrawOpBuilder, bounds: DisplayRect, border_radius: &BorderRadius) {
     let rect = kurbo_rect(bounds);
     let radii = effective_corner_radius(&rect, border_radius);
-    if radii.iter().any(|&r| r > 0.0) {
+    if radii.iter().any(|&(x, y)| x > 0.0 || y > 0.0) {
         push_rrect_path(builder, rect_to_rect4(rect), radii_to_radii4(radii));
         builder.push(DrawOp::ClipPath {
             anti_alias: true,
@@ -444,6 +462,18 @@ fn draw_border_fill_ring(
         top_right: (outer_radius.top_right - top_w.max(right_w)).max(0.0),
         bottom_right: (outer_radius.bottom_right - bottom_w.max(right_w)).max(0.0),
         bottom_left: (outer_radius.bottom_left - bottom_w.max(left_w)).max(0.0),
+        top_left_y: outer_radius
+            .top_left_y
+            .map(|y| (y - top_w.max(left_w)).max(0.0)),
+        top_right_y: outer_radius
+            .top_right_y
+            .map(|y| (y - top_w.max(right_w)).max(0.0)),
+        bottom_right_y: outer_radius
+            .bottom_right_y
+            .map(|y| (y - bottom_w.max(right_w)).max(0.0)),
+        bottom_left_y: outer_radius
+            .bottom_left_y
+            .map(|y| (y - bottom_w.max(left_w)).max(0.0)),
     };
     let inner_radii = effective_corner_radius(&inner_rect, &inner_radius);
 
@@ -478,22 +508,19 @@ fn draw_per_side_borders(
     let right = rect.x1 as f32;
     let bottom = rect.y1 as f32;
     let radii = effective_corner_radius(rect, radius);
-    let r_tl = radii[0];
-    let r_tr = radii[1];
-    let r_br = radii[2];
-    let r_bl = radii[3];
+    let [(tlx, tly), (trx, try_), (brx, bry), (blx, bly)] = radii;
 
     if top_w > 0.0 && colors[0][3] > 0.0 {
         let y = top + top_w / 2.0;
-        let x0 = if top_w == left_w && r_tl > 0.0 {
-            left + r_tl
+        let x0 = if top_w == left_w && tlx > 0.0 {
+            left + tlx
         } else if left_w > 0.0 && top_w == left_w {
             left + left_w
         } else {
             left
         };
-        let x1 = if top_w == right_w && r_tr > 0.0 {
-            right - r_tr
+        let x1 = if top_w == right_w && trx > 0.0 {
+            right - trx
         } else if right_w > 0.0 && top_w == right_w {
             right - right_w
         } else {
@@ -514,15 +541,15 @@ fn draw_per_side_borders(
 
     if right_w > 0.0 && colors[1][3] > 0.0 {
         let x = right - right_w / 2.0;
-        let y0 = if right_w == top_w && r_tr > 0.0 {
-            top + r_tr
+        let y0 = if right_w == top_w && try_ > 0.0 {
+            top + try_
         } else if top_w > 0.0 && right_w == top_w {
             top + top_w
         } else {
             top
         };
-        let y1 = if right_w == bottom_w && r_br > 0.0 {
-            bottom - r_br
+        let y1 = if right_w == bottom_w && bry > 0.0 {
+            bottom - bry
         } else if bottom_w > 0.0 && right_w == bottom_w {
             bottom - bottom_w
         } else {
@@ -543,15 +570,15 @@ fn draw_per_side_borders(
 
     if bottom_w > 0.0 && colors[2][3] > 0.0 {
         let y = bottom - bottom_w / 2.0;
-        let x0 = if bottom_w == left_w && r_bl > 0.0 {
-            left + r_bl
+        let x0 = if bottom_w == left_w && blx > 0.0 {
+            left + blx
         } else if left_w > 0.0 && bottom_w == left_w {
             left + left_w
         } else {
             left
         };
-        let x1 = if bottom_w == right_w && r_br > 0.0 {
-            right - r_br
+        let x1 = if bottom_w == right_w && brx > 0.0 {
+            right - brx
         } else if right_w > 0.0 && bottom_w == right_w {
             right - right_w
         } else {
@@ -572,15 +599,15 @@ fn draw_per_side_borders(
 
     if left_w > 0.0 && colors[3][3] > 0.0 {
         let x = left + left_w / 2.0;
-        let y0 = if left_w == top_w && r_tl > 0.0 {
-            top + r_tl
+        let y0 = if left_w == top_w && tly > 0.0 {
+            top + tly
         } else if top_w > 0.0 && left_w == top_w {
             top + top_w
         } else {
             top
         };
-        let y1 = if left_w == bottom_w && r_bl > 0.0 {
-            bottom - r_bl
+        let y1 = if left_w == bottom_w && bly > 0.0 {
+            bottom - bly
         } else if bottom_w > 0.0 && left_w == bottom_w {
             bottom - bottom_w
         } else {
@@ -602,16 +629,18 @@ fn draw_per_side_borders(
     let draw_corner_arc = |builder: &mut DrawOpBuilder,
                            cx: f32,
                            cy: f32,
-                           corner_r: f32,
+                           rx: f32,
+                           ry: f32,
                            width: f32,
                            start_deg: f32,
                            sweep_deg: f32,
                            color: &[f32; 4]| {
-        let arc_r = (corner_r - width / 2.0).max(0.0);
-        if arc_r <= 0.0 {
+        let arc_rx = (rx - width / 2.0).max(0.0);
+        let arc_ry = (ry - width / 2.0).max(0.0);
+        if arc_rx <= 0.0 || arc_ry <= 0.0 {
             return;
         }
-        let oval = kurbo_rect_xywh(cx - arc_r, cy - arc_r, 2.0 * arc_r, 2.0 * arc_r);
+        let oval = kurbo_rect_xywh(cx - arc_rx, cy - arc_ry, 2.0 * arc_rx, 2.0 * arc_ry);
         let paint = build_stroke_paint(color, width, border_style, blur_sigma);
         let paint_id = builder.intern_paint(paint);
         builder.push(DrawOp::Arc {
@@ -628,49 +657,52 @@ fn draw_per_side_borders(
     let draw_corner = |builder: &mut DrawOpBuilder,
                        cx: f32,
                        cy: f32,
-                       corner_r: f32,
+                       rx: f32,
+                       ry: f32,
                        width: f32,
                        start_deg: f32,
                        first: usize,
                        second: usize| {
         let (a, b) = (colors[first], colors[second]);
         if a == b {
-            draw_corner_arc(builder, cx, cy, corner_r, width, start_deg, 90.0, &a);
+            draw_corner_arc(builder, cx, cy, rx, ry, width, start_deg, 90.0, &a);
         } else {
             if a[3] > 0.0 {
-                draw_corner_arc(builder, cx, cy, corner_r, width, start_deg, 45.0, &a);
+                draw_corner_arc(builder, cx, cy, rx, ry, width, start_deg, 45.0, &a);
             }
             if b[3] > 0.0 {
-                draw_corner_arc(builder, cx, cy, corner_r, width, start_deg + 45.0, 45.0, &b);
+                draw_corner_arc(builder, cx, cy, rx, ry, width, start_deg + 45.0, 45.0, &b);
             }
         }
     };
 
     // 角邻居下标：0=上 1=右 2=下 3=左。
-    if r_tl > 0.0 && top_w > 0.0 && top_w == left_w {
-        draw_corner(builder, left + r_tl, top + r_tl, r_tl, top_w, 180.0, 3, 0);
+    if (tlx > 0.0 || tly > 0.0) && top_w > 0.0 && top_w == left_w {
+        draw_corner(builder, left + tlx, top + tly, tlx, tly, top_w, 180.0, 3, 0);
     }
-    if r_tr > 0.0 && top_w > 0.0 && top_w == right_w {
-        draw_corner(builder, right - r_tr, top + r_tr, r_tr, top_w, 270.0, 0, 1);
+    if (trx > 0.0 || try_ > 0.0) && top_w > 0.0 && top_w == right_w {
+        draw_corner(builder, right - trx, top + try_, trx, try_, top_w, 270.0, 0, 1);
     }
-    if r_br > 0.0 && bottom_w > 0.0 && bottom_w == right_w {
+    if (brx > 0.0 || bry > 0.0) && bottom_w > 0.0 && bottom_w == right_w {
         draw_corner(
             builder,
-            right - r_br,
-            bottom - r_br,
-            r_br,
+            right - brx,
+            bottom - bry,
+            brx,
+            bry,
             bottom_w,
             0.0,
             1,
             2,
         );
     }
-    if r_bl > 0.0 && bottom_w > 0.0 && bottom_w == left_w {
+    if (blx > 0.0 || bly > 0.0) && bottom_w > 0.0 && bottom_w == left_w {
         draw_corner(
             builder,
-            left + r_bl,
-            bottom - r_bl,
-            r_bl,
+            left + blx,
+            bottom - bly,
+            blx,
+            bly,
             bottom_w,
             90.0,
             2,
@@ -696,7 +728,7 @@ pub(crate) fn paint_background_box(
     }
     let rect = kurbo_rect(bounds);
     let radii = effective_corner_radius(&rect, border_radius);
-    let has_radius = radii.iter().any(|&r| r > 0.0);
+    let has_radius = radii.iter().any(|&(x, y)| x > 0.0 || y > 0.0);
     for background in background.iter().rev() {
         if let BackgroundFill::Image { image } = background {
             draw_background_image(builder, catalog, image, bounds, border_radius, blend_mode);

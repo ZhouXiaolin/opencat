@@ -482,6 +482,18 @@ fn assemble_display_node(
             bottom_right: (outer_radius.bottom_right - border_bottom_w.max(border_right_w))
                 .max(0.0),
             bottom_left: (outer_radius.bottom_left - border_bottom_w.max(border_left_w)).max(0.0),
+            top_left_y: outer_radius
+                .top_left_y
+                .map(|y| (y - border_top_w.max(border_left_w)).max(0.0)),
+            top_right_y: outer_radius
+                .top_right_y
+                .map(|y| (y - border_top_w.max(border_right_w)).max(0.0)),
+            bottom_right_y: outer_radius
+                .bottom_right_y
+                .map(|y| (y - border_bottom_w.max(border_right_w)).max(0.0)),
+            bottom_left_y: outer_radius
+                .bottom_left_y
+                .map(|y| (y - border_bottom_w.max(border_left_w)).max(0.0)),
         };
         // 只裁横向：纵向放开（远超画面的矩形），圆角不适用。
         if visual.clip_x_only {
@@ -806,12 +818,7 @@ fn append_list_marker(element: &ElementNode, node: &mut DisplayNode, ordinal: u3
                     },
                     paint: RectPaintStyle {
                         background: vec![crate::style::BackgroundFill::Solid { color }],
-                        border_radius: crate::style::BorderRadius {
-                            top_left: d * 0.5,
-                            top_right: d * 0.5,
-                            bottom_right: d * 0.5,
-                            bottom_left: d * 0.5,
-                        },
+                        border_radius: crate::style::BorderRadius::uniform(d * 0.5),
                         ..RectPaintStyle::default()
                     },
                 }),

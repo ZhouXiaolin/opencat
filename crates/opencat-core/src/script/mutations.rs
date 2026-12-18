@@ -165,6 +165,10 @@ pub struct NodeStyleMutations {
     /// 四个角的长写逐个写入。叠在 `border_radius` 之上。
     #[serde(default)]
     pub corner_radii: [Option<f32>; 4],
+    #[serde(default)]
+    pub corner_radii_y: [Option<f32>; 4],
+    #[serde(default)]
+    pub corner_radius_text: [Option<String>; 4],
 }
 
 /// 单角圆角长写，次序同 [`NodeStyleMutations::corner_radii`]。
@@ -517,13 +521,28 @@ impl NodeStyleMutations {
         if let Some(v) = self.border_radius {
             style.border_radius = Some(BorderRadius::uniform(v));
         }
-        if self.corner_radii.iter().any(Option::is_some) {
+        if self.corner_radii.iter().any(Option::is_some)
+            || self.corner_radii_y.iter().any(Option::is_some)
+        {
             let mut radius = style.border_radius.unwrap_or(BorderRadius::uniform(0.0));
             let [tl, tr, br, bl] = self.corner_radii;
-            radius.top_left = tl.unwrap_or(radius.top_left);
-            radius.top_right = tr.unwrap_or(radius.top_right);
-            radius.bottom_right = br.unwrap_or(radius.bottom_right);
-            radius.bottom_left = bl.unwrap_or(radius.bottom_left);
+            let [tly, try_, bry, bly] = self.corner_radii_y;
+            if let Some(x) = tl {
+                radius.top_left = x;
+                radius.top_left_y = tly.or(Some(x));
+            }
+            if let Some(x) = tr {
+                radius.top_right = x;
+                radius.top_right_y = try_.or(Some(x));
+            }
+            if let Some(x) = br {
+                radius.bottom_right = x;
+                radius.bottom_right_y = bry.or(Some(x));
+            }
+            if let Some(x) = bl {
+                radius.bottom_left = x;
+                radius.bottom_left_y = bly.or(Some(x));
+            }
             style.border_radius = Some(radius);
         }
         if let Some(v) = self.border_width {

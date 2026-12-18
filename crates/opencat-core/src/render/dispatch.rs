@@ -3,6 +3,7 @@ use tracing::{Level, event, span};
 
 use crate::analyze::compositor::OrderedSceneOp;
 use crate::canvas::paint::{BlendMode, FillSpec, ImageFilterSpec, PaintSpec, PaintStyle};
+use crate::canvas::Rect;
 use crate::display::list::{DisplayItem, DisplayRect, DisplayTransform, RectDisplayItem};
 use crate::display::tree::DisplayNode;
 use crate::geom::Mat4;
@@ -13,7 +14,7 @@ use crate::parse::transition::{SlideDirection, TransitionKind, WipeDirection};
 use crate::render::builder::DrawOpBuilder;
 use crate::style::{BorderRadius, Transform};
 
-use super::items::push_rrect_path_ops;
+use super::items::{effective_corner_radius, push_rrect_path_ops};
 use super::{RenderCtx, RenderError, display_rect_to_rect4};
 
 // ── Display Item dispatch ──────────────────────────────────────────────
@@ -945,25 +946,18 @@ pub(crate) fn clip_bounds_with_radius(
     rect: Rect4,
     radius: &BorderRadius,
 ) {
-    let w = rect.width;
-    let h = rect.height;
-    let clamp = |r: f32| {
-        if r <= 0.0 {
-            0.0
-        } else {
-            r.min(w / 2.0).min(h / 2.0)
-        }
-    };
-    let tl = clamp(radius.top_left);
-    let tr = clamp(radius.top_right);
-    let br = clamp(radius.bottom_right);
-    let bl = clamp(radius.bottom_left);
-
-    let has_radius = tl > 0.0 || tr > 0.0 || br > 0.0 || bl > 0.0;
+    let r64 = Rect::new(
+        rect.x as f64,
+        rect.y as f64,
+        (rect.x + rect.width) as f64,
+        (rect.y + rect.height) as f64,
+    );
+    let corners = effective_corner_radius(&r64, radius);
+    let has_radius = corners.iter().any(|&(x, y)| x > 0.0 || y > 0.0);
 
     builder.push(DrawOp::BeginPath);
     if has_radius {
-        push_rrect_path_ops(builder, rect, tl, tr, br, bl);
+        push_rrect_path_ops(builder, rect, corners);
     } else {
         builder.push(DrawOp::Path(PathOp::AddRect {
             x: rect.x,

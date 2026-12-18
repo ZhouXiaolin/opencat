@@ -2514,10 +2514,10 @@ fn replay_op(
 
 fn radii4_to_vectors(r: &Radii4) -> [Vector; 4] {
     [
-        Vector::new(r.top_left, r.top_left),
-        Vector::new(r.top_right, r.top_right),
-        Vector::new(r.bottom_right, r.bottom_right),
-        Vector::new(r.bottom_left, r.bottom_left),
+        Vector::new(r.top_left, r.top_left_y),
+        Vector::new(r.top_right, r.top_right_y),
+        Vector::new(r.bottom_right, r.bottom_right_y),
+        Vector::new(r.bottom_left, r.bottom_left_y),
     ]
 }
 

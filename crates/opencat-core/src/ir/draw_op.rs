@@ -61,17 +61,40 @@ impl std::hash::Hash for Rect4 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Radii4 {
     pub top_left: f32,
+    pub top_left_y: f32,
     pub top_right: f32,
+    pub top_right_y: f32,
     pub bottom_right: f32,
+    pub bottom_right_y: f32,
     pub bottom_left: f32,
+    pub bottom_left_y: f32,
+}
+
+impl Radii4 {
+    pub const fn uniform(r: f32) -> Self {
+        Self {
+            top_left: r,
+            top_left_y: r,
+            top_right: r,
+            top_right_y: r,
+            bottom_right: r,
+            bottom_right_y: r,
+            bottom_left: r,
+            bottom_left_y: r,
+        }
+    }
 }
 
 impl std::hash::Hash for Radii4 {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.top_left.to_bits().hash(state);
+        self.top_left_y.to_bits().hash(state);
         self.top_right.to_bits().hash(state);
+        self.top_right_y.to_bits().hash(state);
         self.bottom_right.to_bits().hash(state);
+        self.bottom_right_y.to_bits().hash(state);
         self.bottom_left.to_bits().hash(state);
+        self.bottom_left_y.to_bits().hash(state);
     }
 }
 

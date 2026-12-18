@@ -1,23 +1,8 @@
-//! isolate 团队后端的引擎无关协议面。
-//!
-//! 本模块是 js-openmp §7 worker 适配面的 Rust 侧定义：host 与「每线程
-//! 一个独立引擎实例」之间的消息协议。**不 import 任何具体引擎类型**
-//! （quickjs / Hermes 实现者只需为本文件的 trait 提供适配层）——引擎
-//! 无关性由这条机械边界保证。数据面 = 结构化克隆同构（number/string/
-//! bool/null/plain array/plain object），无跨实例共享对象（SAB 不进
-//! 协议，见 docs/js-openmp.md §2）。
 
 use std::sync::Arc;
 
 use serde_json::Value as JsonValue;
 
-/// 一次数组写回（Set/Acc 通道的行产出条目）。
-///
-/// `arg` 是 capture 名单中的槽位（绑定层把该槽的实参换成数组令牌，应用
-/// 时按槽位取回真数组对象）。`acc=false` 语义 = 赋值（`c[i]=v`）；
-/// `acc=true` = 对帧初值的累加（`c[i]+=v`，TR15 §8 array-section
-/// reduction、initializer=0 的映射，见 docs/js-openmp.md §6.2）。v1 值域
-/// 限 f64（worker 产出非数 = 行错误 → 毒化）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IsolateWrite {
     pub arg: usize,
@@ -26,22 +11,12 @@ pub struct IsolateWrite {
     pub val: f64,
 }
 
-/// 一行的产出：数组写回条目 + ctx 垫片的 oval 段。按行序应用——完成序
-/// 无关，字节确定。
 #[derive(Debug, Default)]
 pub struct RowOut {
     pub writes: Vec<IsolateWrite>,
-    /// ctx 垫片产出：7 f64 / oval（cx, cy, r, cr, cg, cb, ca）。后四者
-    /// 已是 0-255 量化终值（`Math.round` 在 worker JS 侧完成，与 JS 腿
-    /// 垫片 `batchColor` 同码同值）；host 侧只做 rect 变换 + f32/u8 组包。
     pub ovals: Vec<f64>,
 }
 
-/// TypedArray 快照的 binary 旁路槽（copy-in 的字节流面）：plain capture
-/// 树里探到的 TypedArray 不再走 JSON 文本（`{"0":…}` 逐元素串化 + 字典
-/// 读），host 侧 `copy_contents` 一次 memcpy 进快照，args_json 只留描述
-/// 符；worker 按描述符从 `FrameEnv.shared` 重建真 TypedArray——索引读
-/// 回到快路径，字节逐位无损（同 `float_roundtrip` 合同）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SharedKind {
     F64 = 0,
@@ -56,10 +31,6 @@ pub enum SharedKind {
 }
 
 impl SharedKind {
-    /// 全体变体按 wire 码序排列。OMP binary-bypass 槽的 kind 码 = 判别值；
-    /// TS 侧的构造器/字节宽表由 schema_gen 从本清单生成
-    /// （omp-schema.generated.ts）——omp-runner 主线程与 worker 引导串
-    /// 不再手抄（M3-④）。
     pub const ALL: [SharedKind; 9] = [
         Self::F64,
         Self::F32,
@@ -72,13 +43,11 @@ impl SharedKind {
         Self::I32,
     ];
 
-    /// wire 码（= 判别值）。
     #[inline]
     pub fn code(self) -> u32 {
         self as u32
     }
 
-    /// TS 侧 TypedArray 构造器名（schema_gen 生成用）。
     pub fn ts_ctor(self) -> &'static str {
         match self {
             Self::F64 => "Float64Array",
@@ -93,7 +62,6 @@ impl SharedKind {
         }
     }
 
-    /// 元素字节数。
     pub fn elem_size(self) -> usize {
         match self {
             Self::F64 => 8,
@@ -106,8 +74,6 @@ impl SharedKind {
 
 #[test]
 fn shared_kind_wire_table() {
-    // wire 码历史契约：omp-runner 旧手抄表（TA_KINDS/TA_SIZE）即本序。
-    // 判别值 = 下标 = 码，三者在构造上锁定。
     let names: Vec<_> = SharedKind::ALL.iter().map(|k| k.ts_ctor()).collect();
     assert_eq!(
         names,
@@ -126,8 +92,6 @@ fn shared_kind_wire_table() {
     for (i, k) in SharedKind::ALL.iter().enumerate() {
         assert_eq!(k.code(), i as u32);
     }
-    // 权威字节宽 = elem_size。注意 U8Clamped 每元素 1 字节——旧 TS 手抄
-    // 表在此槽写 4（靠人守的实例漂移，无语料故从未炸门），单源化后即消。
     let sizes: Vec<_> = SharedKind::ALL.iter().map(|k| k.elem_size()).collect();
     assert_eq!(sizes, [8, 4, 1, 1, 1, 2, 2, 4, 4]);
 }
@@ -138,63 +102,32 @@ pub struct SharedBuf {
     pub data: Arc<[u8]>,
 }
 
-/// 一次 execute 的帧环境（每帧构造一次，全团队共享只读）。
 pub struct FrameEnv {
-    /// plain/ctx/array/prng 参数已令牌化的 JSON 数组文本（绑定层产出；
-    /// array 槽 = `{"__ocOmpArr": k}`，prng 槽 = null；array_rw 槽 =
-    /// 帧初快照（plain 树里的 TypedArray = `{"__ocOmpShared":
-    /// {"slot": k, "len": N}}` 描述符，字节在 `shared[k]`；plain 数组 =
-    /// JSON 文本））。
     pub args_json: Arc<str>,
-    /// binary 旁路槽（与 args_json 描述符的 slot 序对齐）。
     pub shared: Arc<[SharedBuf]>,
-    /// 预采池。行 i 的段 = `[i*stride, (i+1)*stride)`；stride=0 = 无采集。
     pub prng: Arc<[f64]>,
     pub stride: usize,
 }
 
-/// capture 槽位类（与 ir args 序对齐）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SlotKind {
-    /// 原值（args_json 里的 JSON 值直进 worker）。
     Plain,
-    /// 零参 PRNG——worker 把该槽绑到预采游标函数。
     Prng,
-    /// Set/Acc 数组——worker 把该槽绑到令牌对象（`__ocOmpArr` = 槽位）。
     Array,
-    /// 读写数组（written-and-read）——槽实参 = 帧初快照（TypedArray 走
-    /// binary 旁路描述符，plain 数组走 JSON 文本），worker 每行从快照
-    /// 切片起步（行间零污染），Set/Acc 写穿工作副本（行内
-    /// read-after-write = 串行语义），host 按行序应用到真数组。
     ArrayRw,
-    /// canvas 2D 上下文——worker 把该槽绑到垫片 recorder（行内记
-    /// fillStyle/满圈 arc，fill 时量化入 ovals 段；实参 JSON 被忽略）。
     Ctx,
 }
 
-/// worker bundle：行函数 + 页面函数闭包 + shim，一次 eval、多帧复用。
 #[derive(Clone)]
 pub struct Bundle {
-    /// ir 全文（bundle 缓存键）。
     pub key: Arc<str>,
-    /// bundle 源码（IIFE，返回 {__ocHeader, __ocRow, __ocNext, __ocSetPrng}）。
     pub src: Arc<str>,
-    /// 与 args 序对齐的槽位类。
     pub kinds: Arc<[SlotKind]>,
 }
 
-/// 引擎适配面（js-openmp §7）：每个 worker 线程持有独立引擎实例。
-/// 所有方法只在 owning 线程上被调用（team 保证）——engine 实例普遍
-/// 线程绑定（V8 OwnedIsolate !Send 是纪律而非缺陷），所以**没有 Send
-/// 上界**：worker 永不跨线程移动。
 pub trait JsWorker {
-    /// eval bundle（按 bundle.key 缓存；重复 eval 同 key = 空操作）。
-    /// 失败 = bundle 语法/形态问题，整条标注毒化。
     fn eval_bundle(&mut self, bundle: &Bundle) -> Result<(), String>;
-    /// 外层 header 枚举（行值列表）。
     fn run_header(&mut self, bundle: &Bundle, env: &FrameEnv) -> Result<Vec<f64>, String>;
-    /// 执行一行：行值 row_val，预采段 [row*stride, (row+1)*stride)。
-    /// 返回该行 Set/Acc 产出（行内顺序保留）。
     fn run_row(
         &mut self,
         bundle: &Bundle,
@@ -204,9 +137,6 @@ pub trait JsWorker {
     ) -> Result<RowOut, String>;
 }
 
-/// 由 ir 组装 bundle（omp_prep 期，纯结构变换——不走 opcode 编译器，
-/// 递归/完整 JS 语义不受 parse.rs 白名单限制）。失败 = ir 结构面超
-/// isolate 子集。
 pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
     let args = ir
         .get("args")
@@ -266,9 +196,6 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
                 .collect::<String>()
         })
         .unwrap_or_default();
-    // reduction 面（TR15 §8.10 映射，docs/js-openmp.md §3.4）：行私有
-    // 副本按 initializer 起值（+→0、*→1），行末产出终值槽（arg=1000+k，
-    // k = ir.reduction 展开序）；host 按行序左折叠副本们（首副本起）。
     let mut red_vars: Vec<String> = Vec::new();
     let mut red_init_src = String::new();
     let mut red_emit_src = String::new();
@@ -314,13 +241,6 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
             ),
         );
     }
-    // ctx 垫片（docs/js-openmp.md §7.1）：受限 recorder 面。fillStyle 赋值
-    // 存串（batchColor 同码手写扫描在 fill 时做，无正则零分配）；满圈 arc
-    // 挂 pending；fill 量化入 ovals 段（7 f64/oval，色已 0-255 终值，
-    // Math.round 在 JS 侧 = 与 JS 腿垫片同码同值）。快路之外的形态（非满
-    // 圈弧、无 beginPath 连续 arc、行末悬挂、解析失败）行错误 → 毒化降
-    // 级，绝不猜几何。行并行下行自包含：fillStyle 跨行保持是每 worker
-    // 各自的（「行 i 写、行 j 读」依赖不可移植，docs 写明限制）。
     let ctx_names: Vec<&String> = params
         .iter()
         .enumerate()
@@ -440,32 +360,22 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
   }"#
         .to_string()
     };
-    // 行末悬挂（beginPath→arc 后未 fill 迭代就结束）：行并行下跨行挂起
-    // 不可依赖——行错误毒化，语义收紧写进 docs。
     let dangling_check = match ctx_names.first() {
         Some(n) => format!(
             "    if ({n} && {n}.__ocPend) throw new Error(\"omp ctx: dangling oval at row end\");\n"
         ),
         None => String::new(),
     };
-    // rw 槽：`__ocSnapK` = 帧初快照（set_caps 切片），行函数体每行从快照
-    // 重新切片起步——行间零污染（工作副本的写不出本行），行内
-    // read-after-write 由 Set/Acc 写穿保证。
     let rw_slots: Vec<usize> = kinds
         .iter()
         .enumerate()
         .filter(|(_, k)| **k == SlotKind::ArrayRw)
         .map(|(i, _)| i)
         .collect();
-    // 行首复位：fillStyle 的「本迭代已设色」标志不得跨行残留（每 worker
-    // 复用同一个垫片对象——不复位就等于允许跨行继承，那正是串行里不可
-    // 并行的依赖）。
     let row_reset = ctx_names
         .iter()
         .map(|n| format!("    {n}.__ocStyleSet = false;\n"))
         .collect::<String>();
-    // rw 槽行首重置：从快照重新切片 + 重挂槽位标记（slice 不带 expando）。
-    // 这是「行 i 的写对行 j 不可见」的构造性保证。
     let rw_reset = rw_slots
         .iter()
         .map(|i| {
@@ -473,10 +383,6 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
             format!("    {n} = __ocSnap{i}.slice(); {n}.__ocOmpArr = {i}; {n}.__ocSnap = 1;\n")
         })
         .collect::<String>();
-    // 采集守卫（运行期机械面，T2 静态审计的替代）：骨架按「每个调用点
-    // 每行一次」静态预采，行体条件调用/内层循环调用会让实际消费数偏离
-    // 段长——采集流错位是静默错像的源头，行末计数不符即毒化降级。
-    // （超消费由 __ocNext 的 overrun throw 兜住；这里兜少消费。）
     let prng_guard = if kinds.contains(&SlotKind::Prng) {
         r#"    if (__ocPrngBuf !== null && __ocPrngCur !== __ocPrngBuf.length) {
       throw new Error("omp prng: row consumed " + __ocPrngCur + " of " + __ocPrngBuf.length + " presampled values");
@@ -486,10 +392,6 @@ pub fn build_bundle(ir: &JsonValue) -> Result<Bundle, String> {
     } else {
         String::new()
     };
-    // capture 槽 = IIFE 顶层声明（原名）：页面函数与行体自由引用解析到
-    // 这里，__ocSetCaps 按帧赋值一次（ctx 槽除外——垫片常驻，实参忽略）。
-    // fn 一次性声明在 IIFE 顶层——唯一 closure，V8 feedback vector 跨帧
-    // 累积（行频重建 closure 会让每行重走 warmup，实测占掉一半墙钟）。
     let mut decl_parts: Vec<String> = params
         .iter()
         .enumerate()

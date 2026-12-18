@@ -5,11 +5,7 @@ use super::draw_types::{
 #[allow(unused_imports)]
 use crate::canvas::paint::{BlendMode, StrokeSpec};
 
-// ---------------------------------------------------------------------------
-// Line rendering enums
-// ---------------------------------------------------------------------------
 
-/// Line cap style for stroke operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LineCap {
     #[default]
@@ -18,7 +14,6 @@ pub enum LineCap {
     Square,
 }
 
-/// Line join style for stroke operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LineJoin {
     #[default]
@@ -27,7 +22,6 @@ pub enum LineJoin {
     Bevel,
 }
 
-/// Point rendering mode — controls how point vertices are interpreted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PointMode {
     Points,
@@ -35,11 +29,7 @@ pub enum PointMode {
     Polygon,
 }
 
-// ---------------------------------------------------------------------------
-// Geometry helpers
-// ---------------------------------------------------------------------------
 
-/// A 4-component rectangle: (x, y, width, height).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect4 {
     pub x: f32,
@@ -57,7 +47,6 @@ impl std::hash::Hash for Rect4 {
     }
 }
 
-/// A 4-corner radius specification (top-left, top-right, bottom-right, bottom-left).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Radii4 {
     pub top_left: f32,
@@ -98,8 +87,6 @@ impl std::hash::Hash for Radii4 {
     }
 }
 
-/// Specification for a rounded rectangle with separate outer/inner rects and radii.
-/// Used by `DrawOp::DRRect` for compound rounded rectangle drawing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DRRectSpec {
     pub rect: Rect4,
@@ -113,18 +100,10 @@ impl std::hash::Hash for DRRectSpec {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Transform helpers
-// ---------------------------------------------------------------------------
 
-/// A 3x3 affine transform matrix stored as [f32; 9] in row-major order.
 pub type Matrix3 = [f32; 9];
 
-// ---------------------------------------------------------------------------
-// Color types
-// ---------------------------------------------------------------------------
 
-/// An 8-bit-per-channel RGBA color (0-255).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ColorU8 {
     pub r: u8,
@@ -133,7 +112,6 @@ pub struct ColorU8 {
     pub a: u8,
 }
 
-/// A float RGBA color (0.0-1.0 per channel).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColorF32 {
     pub r: f32,
@@ -160,39 +138,18 @@ impl ColorF32 {
     };
 }
 
-// ---------------------------------------------------------------------------
-// Pool range helpers
-// ---------------------------------------------------------------------------
 
-/// Range into the f32 pool. `start` and `len` index `DrawOpFrame.f32_pool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct F32Range {
     pub start: u32,
     pub len: u32,
 }
 
-// ---------------------------------------------------------------------------
-// DrawOp — canonical draw instruction
-// ---------------------------------------------------------------------------
 
-/// The canonical draw instruction consumed by platform executors.
-///
-/// `DrawOp` is the core IR type for the rendering layer. It encodes every
-/// graphical command that a platform executor needs to replay, including
-/// stack management, affine transforms, paint state, path construction,
-/// and immediate-mode drawing primitives.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawOp {
-    // =======================================================================
-    // Stack management
-    // =======================================================================
-    /// Push a save point onto the transform/paint stack.
     Save,
 
-    /// Push a save point and create a transparent layer with optional bounds,
-    /// paint filter, and alpha. When `backdrop` is set, the paint's image
-    /// filter applies to what is ALREADY on the canvas (CSS `backdrop-filter`
-    /// semantics) instead of to the layer's own content.
     SaveLayer {
         bounds: Option<Rect4>,
         paint: Option<PaintId>,
@@ -200,15 +157,6 @@ pub enum DrawOp {
         backdrop: bool,
     },
 
-    /// CSS `backdrop-filter` layer: `paint`'s image filter applies to the
-    /// already-drawn content **beneath** the layer (or, in the two-pass
-    /// fallback, to a pre-recorded prefix replay), while the layer's own
-    /// content composites unfiltered on top. `bounds` is the *element* rect
-    /// (border box) — the blurred backdrop is only visible inside it, unlike
-    /// the shadow-padded layer bounds that box-shadow needs. `radius` carries
-    /// the element's border-box corner radii (top-left, top-right,
-    /// bottom-right, bottom-left; zeros = square corners): CSS clips the
-    /// filtered backdrop to the *rounded* border box.
     SaveBackdropLayer {
         bounds: Option<Rect4>,
         radius: [f32; 4],
@@ -219,63 +167,45 @@ pub enum DrawOp {
 
     BackdropRootEnd,
 
-    /// Pop the most recent save point, restoring transforms and paint state.
     Restore,
 
-    /// Pop save points until the stack reaches `count` entries.
     RestoreToCount {
         count: i32,
     },
 
-    // =======================================================================
-    // Transforms
-    // =======================================================================
-    /// Apply a 2D translation to the current transform.
     Translate {
         x: f32,
         y: f32,
     },
 
-    /// Apply a 2D uniform scale to the current transform.
     Scale {
         x: f32,
         y: f32,
     },
 
-    /// Apply a 2D rotation (in degrees) around (cx, cy).
     Rotate {
         degrees: f32,
         cx: f32,
         cy: f32,
     },
 
-    /// Apply a 2D skew along the x and y axes.
     Skew {
         sx: f32,
         sy: f32,
     },
 
-    /// Concatenate a 3x3 affine matrix with the current transform.
     Concat {
         matrix: Matrix3,
     },
 
-    // =======================================================================
-    // Paint state setters (script canvas immediate-mode)
-    // =======================================================================
-    /// Set the fill color.
     SetFillStyle {
         color: ColorU8,
     },
 
-    /// Set the stroke color.
     SetStrokeStyle {
         color: ColorU8,
     },
 
-    /// Set the fill or stroke paint to a linear gradient (CSS
-    /// createLinearGradient semantics). Stops live in the f32 pool as flat
-    /// quintuples (offset, r, g, b, a), sorted by offset.
     SetStyleLinearGradient {
         stroke: bool,
         start: [f32; 2],
@@ -283,121 +213,86 @@ pub enum DrawOp {
         stops: F32Range,
     },
 
-    /// Set the stroke width.
     SetLineWidth {
         width: f32,
     },
 
-    /// Set the line cap style.
     SetLineCap {
         cap: LineCap,
     },
 
-    /// Set the line join style.
     SetLineJoin {
         join: LineJoin,
     },
 
-    /// Set the dash pattern from a range of floats and a phase offset.
     SetLineDash {
         intervals: F32Range,
         phase: f32,
     },
 
-    /// Clear any active dash pattern (restore solid lines).
     ClearLineDash,
 
-    /// Set the global alpha multiplier (0.0-1.0).
     SetGlobalAlpha {
         alpha: f32,
     },
 
-    /// Toggle anti-aliasing.
     SetAntiAlias {
         enabled: bool,
     },
 
-    /// Canvas 2D `globalCompositeOperation`（sticky 状态 op）。wire 值是
-    /// `encode_blend_mode` 的规范编号；执行端把它折进当前 fill/stroke 漆
-    /// （engine `replay.rs` 的镜像漆、web `interpret.ts` 的 state）。
     SetBlendMode {
         mode: BlendMode,
     },
 
-    // =======================================================================
-    // Path construction
-    // =======================================================================
-    /// Begin a new path, discarding any previously recorded path.
     BeginPath,
 
-    /// Append a path operation to the current path.
     Path(PathOp),
 
-    /// Fill the current path with the current fill paint.
     FillPath,
 
-    /// 批量椭圆填充（canvas 2D `beginPath+满圈 arc+fill` 点列的紧凑形，
-    /// halftone 语料每帧 ~30 万点）。一条 op 持整批数据，执行端展开逐点
-    /// 「设填充色 + 椭圆路径 + 填充」——与逐条 `SetFillStyle+BeginPath+
-    /// AddOval+FillPath` 的位图逐位一致，但 op 流/翻译/fingerprint 五层
-    /// 全部从 480 万条/帧 降到 count 条/帧。rects 每 4 个 f32 一点
-    /// (x, y, w, h)，colors 每 4 个 u8 一点 (r, g, b, a)。
     FillOvalBatch {
         rects: std::sync::Arc<[f32]>,
         colors: std::sync::Arc<[u8]>,
         count: u32,
     },
 
-    /// Stroke the current path with the current stroke paint.
     StrokePath,
 
-    /// Clip to the current path, with optional anti-aliasing.
     ClipPath {
         anti_alias: bool,
-        /// 路径填充规则（SVG clip-rule；canvas script 恒为 Winding）。
         fill_type: FillType,
     },
 
-    // =======================================================================
-    // Drawing — immediate-mode primitives
-    // =======================================================================
-    /// Clear the canvas to a solid float color.
     Clear {
         color: ColorF32,
     },
 
-    /// Draw a pre-built paint (covers the current clip).
     Paint {
         paint: PaintId,
     },
 
-    /// Draw a filled rectangle.
     Rect {
         rect: Rect4,
         paint: PaintId,
     },
 
-    /// Draw a filled rounded rectangle.
     RRect {
         rect: Rect4,
         radii: Radii4,
         paint: PaintId,
     },
 
-    /// Draw a filled double rounded rectangle (outer minus inner).
     DRRect {
         outer: DRRectSpec,
         inner: DRRectSpec,
         paint: PaintId,
     },
 
-    /// Draw a filled oval inscribed in `rect`.
     Oval {
         rect: Rect4,
         paint: PaintId,
     },
 
-    /// Draw a filled circle centered at (cx, cy).
     Circle {
         cx: f32,
         cy: f32,
@@ -405,7 +300,6 @@ pub enum DrawOp {
         paint: PaintId,
     },
 
-    /// Draw a filled arc.
     Arc {
         rect: Rect4,
         start: f32,
@@ -414,7 +308,6 @@ pub enum DrawOp {
         paint: PaintId,
     },
 
-    /// Draw a single line segment.
     Line {
         x0: f32,
         y0: f32,
@@ -423,20 +316,17 @@ pub enum DrawOp {
         paint: PaintId,
     },
 
-    /// Draw a set of points (or lines/polygon) from a float pool range.
     Points {
         mode: PointMode,
         points: F32Range,
         paint: PaintId,
     },
 
-    /// Draw a pre-encoded path from the frame path table.
     DrawPath {
         path: PathId,
         paint: PaintId,
     },
 
-    /// Draw an image at (x, y) with optional paint filter.
     Image {
         image: ImageRef,
         x: f32,
@@ -444,7 +334,6 @@ pub enum DrawOp {
         paint: Option<PaintId>,
     },
 
-    /// Draw an image with source and destination rectangles.
     ImageRect {
         image: ImageRef,
         src: Option<Rect4>,
@@ -452,14 +341,12 @@ pub enum DrawOp {
         paint: Option<PaintId>,
     },
 
-    /// Draw a Skottie/Lottie animation frame into `dst` (web CanvasKit).
     LottieRect {
         bundle_id: String,
         frame: f32,
         dst: Rect4,
     },
 
-    /// Draw a runtime shader effect with uniform data and child inputs.
     RuntimeEffect {
         effect: EffectId,
         uniforms: BytesRangeId,
@@ -467,7 +354,6 @@ pub enum DrawOp {
         dst: Rect4,
     },
 
-    /// Replay a previously-encoded range of DrawOps.
     ReplayRange {
         range: DrawOpRange,
     },
@@ -484,27 +370,15 @@ pub enum DrawOp {
         y: f32,
     },
 
-    /// svg `<pattern>` 填充：tile 内容是一次 picture recording（subtree），
-    /// 引擎按设备密度（tile × (CTM ∘ patternTransform) 的 scale 分量）离屏
-    /// 重放成 tile 图，再以 Repeat image shader 平铺填充 `path`。
-    /// `pattern_transform` 是 asAffine 序 [sx ky kx sy tx ty]（skia
-    /// to_affine 同序）。
     FillPattern {
         path: PathId,
         subtree: SubtreeId,
         tile: Rect4,
         pattern_transform: [f32; 6],
         opacity: f32,
-        /// tile 位图的固定光栅化分辨率（像素）。`None` = 引擎默认按设备
-        /// 密度（tile × (CTM ∘ patternTransform) 的 scale）。浏览器 canvas
-        /// 语义：命令流先进 `width×height` 属性分辨率的位图、再整体缩放
-        /// 显示——分辨率钉死在位图尺寸，不随设备缩放。
         rasterize_at: Option<[f32; 2]>,
     },
 
-    /// svg `<pattern>` 描边：同 [`DrawOp::FillPattern`]，但平铺结果沿
-    /// `stroke` 描边。stroke 内联（不进 paint 表），只有
-    /// width/cap/join/miter 四个定长字段。
     StrokePattern {
         path: PathId,
         subtree: SubtreeId,
@@ -514,21 +388,12 @@ pub enum DrawOp {
         stroke: StrokeSpec,
     },
 
-    /// svg `<mask>`：内容子树（user space 坐标，与使用处同系）离屏渲染成
-    /// 逐像素遮罩——luminance（SVG spec：demul 后 0.2126R+0.7152G+0.0722B
-    /// 再乘 alpha，sRGB 直算）或 alpha——作为连续 coverage clip 作用于其后
-    /// 绘制。`region` 是 usvg 归一后的 mask 矩形（region 外遮罩为 0）。
-    /// `kind`：0=luminance、1=alpha。嵌套 mask（mask.mask()）由 emit 侧
-    /// 展开为串联的多个 MaskClip。
     MaskClip {
         subtree: SubtreeId,
         kind: u8,
         region: Rect4,
     },
 
-    /// Standard radial gradient paint: `start` is the inner circle
-    /// (x0, y0, r0), `end` the outer circle (x1, y1, r1); stops are interned
-    /// f32 pool flat (offset, r, g, b, a) quintuples.
     SetStyleRadialGradient {
         stroke: bool,
         start: [f32; 3],
@@ -537,9 +402,6 @@ pub enum DrawOp {
     },
 }
 
-// ---------------------------------------------------------------------------
-// Manual Hash impl for DrawOp (f32 fields can't derive Hash)
-// ---------------------------------------------------------------------------
 
 impl std::hash::Hash for DrawOp {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {

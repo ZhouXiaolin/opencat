@@ -1,12 +1,3 @@
-//! 强类型 [`Property`] → [`NodeStyle`] 映射。
-//!
-//! NodeStyle 是引擎既有消费端（taffy 布局、Skia 绘制、每帧 mutations）
-//! 的稳定契约，这里只做「CSS 值 → 既有字段」的搬运；字段形态里 tailwind
-//! 特化的部分（width/width_percent 二分、text_px 等）按现状适配，待
-//! NodeStyle 归一为标准 CSS 值模型后本模块同步简化。
-//!
-//! sigma 约定与浏览器标准对齐：box/text-shadow 的 CSS blur radius 折半，
-//! backdrop-filter 的 blur 值直用。
 
 use lightningcss::properties::align::{
     AlignContent, AlignItems as CssAlignItems, AlignSelf as CssAlignSelf, ContentDistribution,
@@ -81,17 +72,12 @@ enum LenPercent {
     Pct(f32),
 }
 
-/// DimensionPercentage → px/percent。Calc 已在 eval 层化简；残余的
-/// px/% 混合形态无载体。em/rem 等 typed 单位在此换算。
 fn lp_to_len_percent(lp: &LengthPercentage, ctx: &EvalContext) -> Option<LenPercent> {
     Some(match lp {
         LengthPercentage::Dimension(unit) => match unit {
             LengthValue::Px(v) => LenPercent::Px(*v),
             LengthValue::Rem(v) => LenPercent::Px(v * ctx.rem_base),
             LengthValue::Em(v) => LenPercent::Px(v * ctx.em_base),
-            // `1ch` = "0" 字形的 advance。级联期拿不到字体度量，取等宽编码
-            // 字体的通用值 0.6em（JetBrains Mono/SF Mono/Menlo 的实测值；
-            // 打字机 reveal、`Nch` 宽度动画是 ch 的主用场景，均为等宽字体）。
             LengthValue::Ch(v) => LenPercent::Px(v * 0.6 * ctx.em_base),
             LengthValue::Vw(v) => LenPercent::Px(v * ctx.viewport.0 / 100.0),
             LengthValue::Vh(v) => LenPercent::Px(v * ctx.viewport.1 / 100.0),
@@ -116,10 +102,6 @@ fn lp_to_len_percent(lp: &LengthPercentage, ctx: &EvalContext) -> Option<LenPerc
     })
 }
 
-/// `calc()` 求值到 px/percent 两态。min()/max()/clamp() 只在参数可完全
-/// 化简为单一 px（或单一 percent）时求值——混合 px/% 的比较依赖宿主
-/// 尺寸，级联期无载体，保守放弃（语料 clamp 均为 px 形态，如
-/// `clamp(110px, 16vw, 180px)`）。
 fn calc_len_percent(
     calc: &lightningcss::values::calc::Calc<LengthPercentage>,
     ctx: &EvalContext,
@@ -171,7 +153,6 @@ fn lp_to_px(lp: &LengthPercentage, ctx: &EvalContext) -> Option<f32> {
     }
 }
 
-/// [`Length`]（可含 calc()）→ px。eval 层已化简常规 calc；残余形态按 0 处理。
 fn len_to_px(len: &Length, ctx: &EvalContext) -> f32 {
     match len {
         Length::Value(v) => length_value_to_px(v, ctx),
@@ -196,17 +177,11 @@ fn number_or_percentage(n: &NumberOrPercentage) -> f32 {
     }
 }
 
-/// 主入口：把一条类型化声明写进 NodeStyle。刻意不做 `use Property::*`——
-/// 变体名与 style.rs 的类型名大量同名（FlexDirection/Display/…），
-/// 全限定避免遮蔽。
 pub fn apply_property(
     style: &mut crate::style::NodeStyle,
     prop: &Property<'static>,
     ctx: &EvalContext,
 ) {
-    // SVG 绘制属性（可继承）原文留底：内联 `<svg>` 的根元素注入用
-    // （NodeStyle::svg_paint_css）。按层叠序追加，同属性后者胜出。按属性 id
-    // 判定：`stroke-width: 1.8` 这类无单位值走 Unparsed 变体，同样留底。
     if matches!(
         prop.property_id(),
         PropertyId::Fill
@@ -227,14 +202,11 @@ pub fn apply_property(
         slot.push(';');
     }
     match prop {
-        // ---- 布局 ----
         Property::Display(d) => match d {
             Display::Pair(pair) => {
                 style.is_flex = matches!(pair.inside, DisplayInside::Flex(_));
                 style.is_grid = matches!(pair.inside, DisplayInside::Grid);
                 style.inline_level = pair.outside == DisplayOutside::Inline;
-                // inline 的内部类型是 flow 才是可断行的行内盒；flow-root
-                // （inline-block）/flex/grid/table 都是原子盒。
                 style.inline_atomic =
                     style.inline_level && !matches!(pair.inside, DisplayInside::Flow);
                 style.display_block_level = !style.inline_level;
@@ -260,7 +232,6 @@ pub fn apply_property(
                 CssVa::Keyword(K::Bottom) => Va::Bottom,
                 CssVa::Keyword(K::TextTop) => Va::TextTop,
                 CssVa::Keyword(K::TextBottom) => Va::TextBottom,
-                // sub/super 的偏移依字体度量，按基线近似。
                 CssVa::Keyword(_) => Va::Baseline,
                 CssVa::Length(lp) => lp_to_px(lp, ctx).map_or(Va::Baseline, Va::Shift),
             });
@@ -283,7 +254,6 @@ pub fn apply_property(
         Property::FlexGrow(v, _) => style.flex_grow = Some(*v),
         Property::FlexShrink(v, _) => style.flex_shrink = Some(*v),
         Property::FlexBasis(v, _) => style.flex_basis = lpoa_to_cat(v, ctx),
-        // `flex` 简写展开（tailwind `flex-1` / `flex-none`）。
         Property::Flex(flex, _) => {
             style.flex_grow = Some(flex.grow);
             style.flex_shrink = Some(flex.shrink);
@@ -339,7 +309,6 @@ pub fn apply_property(
         Property::PaddingRight(v) => padding_longhand(&mut style.padding_right, v, ctx),
         Property::PaddingBottom(v) => padding_longhand(&mut style.padding_bottom, v, ctx),
         Property::PaddingLeft(v) => padding_longhand(&mut style.padding_left, v, ctx),
-        // tailwind v4 产物用逻辑属性承载 px-/py- 类（padding-inline/block）。
         Property::PaddingBlock(v) => {
             padding_longhand(&mut style.padding_top, &v.block_start, ctx);
             padding_longhand(&mut style.padding_bottom, &v.block_end, ctx);
@@ -361,7 +330,6 @@ pub fn apply_property(
         Property::MarginLeft(v) => style.margin_left = lpoa_to_cat(v, ctx),
         Property::MarginInlineEnd(v) => style.margin_right = lpoa_to_cat(v, ctx),
         Property::Position(v) => {
-            // static 是初始值，记 None（非包含块）；relative 才是显式定位。
             style.position = match v {
                 CssPosition::Absolute | CssPosition::Fixed => {
                     Some(crate::style::Position::Absolute)
@@ -376,7 +344,6 @@ pub fn apply_property(
         Property::Bottom(v) => style.inset_bottom = lpoa_to_cat(v, ctx),
         Property::Left(v) => style.inset_left = lpoa_to_cat(v, ctx),
         Property::Inset(v) => {
-            // `inset: 0` 这类简写（tailwind 的 inset-0/ inset-x-* 都会产生）。
             style.inset_top = lpoa_to_cat(&v.top, ctx);
             style.inset_right = lpoa_to_cat(&v.right, ctx);
             style.inset_bottom = lpoa_to_cat(&v.bottom, ctx);
@@ -401,7 +368,6 @@ pub fn apply_property(
                 !matches!(v.y, OverflowKeyword::Hidden | OverflowKeyword::Clip);
             style.overflow_visible = matches!(v.x, OverflowKeyword::Visible);
         }
-        // 单轴长写（打字揭示 `overflow-x:clip; overflow-y:visible`）。
         Property::OverflowX(k) => {
             style.overflow_hidden = matches!(k, OverflowKeyword::Hidden | OverflowKeyword::Clip);
             if matches!(k, OverflowKeyword::Visible) {
@@ -413,22 +379,15 @@ pub fn apply_property(
                 !matches!(k, OverflowKeyword::Hidden | OverflowKeyword::Clip);
         }
         Property::BackgroundColor(c) => style.bg_color = color_token(c),
-        // `background` 简写（hyperframes 页面的主力写法：`background:#010101`
-        // / `background:repeating-linear-gradient(...)`）。lightningcss 只
-        // 在 longhand 才拆成 BackgroundColor/BackgroundImage，简写整条进这里。
         Property::Background(layers) => {
             for (index, bg) in layers.iter().enumerate() {
                 style.bg_color = color_token(&bg.color);
                 if index == 0 {
-                    // 简写同时重置位图层的尺寸/定位/平铺长写。
                     style.bg_image_size = Some(bg_image_size(&bg.size));
                     style.bg_position = Some(bg_position_parts(&bg.position));
                     style.bg_repeat = Some(bg_repeat_axes(&bg.repeat));
                 }
                 if let Some(mut fill) = image_to_fill(&bg.image) {
-                    // 渐变层的 position/size/no-repeat 同样要落层
-                    // （`linear-gradient(...) center / 100% 2px no-repeat`
-                    // 的细线条带语义），与 var 展开兜底分支一致。
                     apply_shorthand_box(&mut fill, bg);
                     style.background_layers.push(fill);
                 }
@@ -461,8 +420,6 @@ pub fn apply_property(
                 style.bg_image_size = Some(bg_image_size(size));
             }
             if let Some(BackgroundSize::Explicit { width, height }) = sizes.first() {
-                // 百分比尺寸解析期没有盒子，按口径原样留存（占盒比例），
-                // `apply_background_size_to_layers` 回填进层的 `size_pct`。
                 let side = |v: &LengthPercentageOrAuto| match v {
                     LengthPercentageOrAuto::LengthPercentage(lp) => lp_to_len_percent(lp, ctx),
                     LengthPercentageOrAuto::Auto => None,
@@ -478,8 +435,6 @@ pub fn apply_property(
                 }
             }
         }
-        // `border-color: a b c d` 展开成四条边的槽位；`border_top_color` 等
-        // 都是 `Option`，没声明的边走 `border_color` 的统一色。
         Property::BorderColor(v) => {
             style.border_color = color_token(&v.top);
             style.border_top_color = color_token(&v.top);
@@ -493,8 +448,6 @@ pub fn apply_property(
         Property::BorderBottomWidth(v) => border_side(&mut style.border_bottom_width, v, ctx),
         Property::BorderLeftWidth(v) => border_side(&mut style.border_left_width, v, ctx),
         Property::BorderStyle(v) => style.border_style = line_style_to_cat(&v.top),
-        // 分边单属性：tailwind 的 `border-t` / `border-b-[#232326]` 产出这些
-        // 形态，颜色/宽度按边落位。
         Property::BorderTopColor(v) => style.border_top_color = color_token(v),
         Property::BorderRightColor(v) => style.border_right_color = color_token(v),
         Property::BorderBottomColor(v) => style.border_bottom_color = color_token(v),
@@ -505,7 +458,6 @@ pub fn apply_property(
         Property::BorderLeftStyle(v) => style.border_style = line_style_to_cat(v),
         Property::Border(v) => apply_border(style, v, ctx),
         Property::BorderRadius(v, _) => apply_border_radius(style, v, ctx),
-        // 后声明的 box-shadow 整体替换先前的（层叠语义），不累加。
         Property::BoxShadow(shadows, _) => {
             style.box_shadow.clear();
             style.inset_shadow.clear();
@@ -528,9 +480,6 @@ pub fn apply_property(
         }
         Property::ListStylePosition(_) => {}
         Property::Filter(list, _) => style.css_filter = filter_list_to_css_filter(list, ctx),
-        // `clip-path: inset(...)`（s4 均衡器的揭示裁切）。序列化回 CSS 文本
-        // 再走 `ClipPath::parse_css`——只在脚本通道里存在的能力，样式表
-        // 此前整条落空，被裁的元素从头到尾全露。
         Property::ClipPath(clip, _) => {
             if let Ok(css) = clip.to_css_string(PrinterOptions::default()) {
                 style.clip_path = crate::style::ClipPath::parse_css(&css);
@@ -540,14 +489,9 @@ pub fn apply_property(
             if let FilterList::Filters(filters) = list {
                 for filter in filters {
                     match filter {
-                        // 浏览器语义：backdrop-filter 的 blur px 直用。
-                        // blur 单独走 `backdrop_blur_sigma`（两遍法要用 sigma），
-                        // 不进 `backdrop_filter`，否则会被应用两次。
                         Filter::Blur(radius) => {
                             style.backdrop_blur_sigma = Some(len_to_px(radius, ctx));
                         }
-                        // 其余算子按声明顺序折叠进 `backdrop_filter`，由
-                        // `css_filter_image_filter` 在合成层上还原。
                         Filter::Brightness(n) => style
                             .backdrop_filter
                             .push(CssFilterKind::Brightness, number_or_percentage(n)),
@@ -575,11 +519,6 @@ pub fn apply_property(
             }
         }
         Property::Transform(list, _) => apply_transform(style, list, ctx),
-        // 独立 `translate` 属性（CSS Transforms 2）：hyperframes 语料的
-        // studio 偏移走 `translate: var(--hf-studio-offset-x, 0px) ...`，
-        // 不消费即整条丢弃、元素少一个 px 级位移。规范合成序 = translate
-        // 最外层（先于 `transform` 列表），与声明先后无关——入独立向量，
-        // 合成时置于 `transform` 列表之前，脚本写 transform 不波及。
         Property::Translate(translate) => {
             use lightningcss::properties::transform::Translate;
             if let Translate::XYZ { x, y, z } = translate {
@@ -593,8 +532,6 @@ pub fn apply_property(
                 style.transforms_indep.append(&mut added);
             }
         }
-        // 独立变换属性（CSS Transforms 2）。tailwind v4 的 `rotate-[x]` /
-        // `scale-[x]` 直接产出它们，不是 `transform` 简写的一部分。
         Property::Rotate(rotate) => {
             use lightningcss::properties::transform::Rotate;
             if let Rotate::XYZ { x, y, z, angle } = rotate
@@ -610,8 +547,6 @@ pub fn apply_property(
             use lightningcss::properties::transform::Scale;
             if let Scale::XYZ { x, y, .. } = scale {
                 let (sx, sy) = (number_or_percentage(x), number_or_percentage(y));
-                // 内部 `Scale` 只有一个值：等比例时直接用它，非等比拆成
-                // 两个单轴缩放（渲染顺序 x→y 与 CSS 的 `scale(sx, sy)` 等价）。
                 if (sx - sy).abs() < 1e-6 {
                     style.transforms_indep.push(CatTransform::Scale { value: sx });
                 } else {
@@ -637,9 +572,6 @@ pub fn apply_property(
             style.backface_visibility_hidden =
                 Some(matches!(visibility, BackfaceVisibility::Hidden));
         }
-        // lightningcss 1.0.0-alpha.72 的 `enum_property!` 按 kebab 拼关键字，
-        // 把 `Preserve3d` 拼成 `preserve3d`，与规范的 `preserve-3d` 不符，
-        // 于是这个值落到 Unparsed。按原文补救。
         Property::Unparsed(unparsed) => {
             if matches!(unparsed.property_id, PropertyId::TransformStyle(_))
                 && serialize_tokens(&unparsed.value).as_deref() == Some("preserve-3d")
@@ -650,13 +582,11 @@ pub fn apply_property(
             }
         }
 
-        // ---- 文本 ----
         Property::Color(c) => style.text_color = color_token(c),
         Property::FontSize(size) => {
             if let FontSize::Length(lp) = size {
                 match lp_to_len_percent(lp, ctx) {
                     Some(LenPercent::Px(px)) => style.text_px = Some(px),
-                    // 字号百分比相对父字号（级联第一段 em_base = 父字号）。
                     Some(LenPercent::Pct(p)) => style.text_px = Some(ctx.em_base * p),
                     None => warn_unsupported(PropertyId::FontSize, "calc"),
                 }
@@ -682,9 +612,6 @@ pub fn apply_property(
             });
         }
         Property::FontFamily(list) => {
-            // 整条族栈按声明顺序留存：排版层按「第一个装了的族」选面，与
-            // 浏览器一致（k3 的 `"Inter","Helvetica Neue",Arial,sans-serif`
-            // 要落到 Arial，而不是随便挑一个 generic 面）。
             style.font_stack = list
                 .iter()
                 .filter_map(|f| match f {
@@ -695,26 +622,17 @@ pub fn apply_property(
                     CssFontFamily::Generic(_) => None,
                 })
                 .collect();
-            // 栈首是通用族（`ui-sans-serif`/`system-ui`/`sans-serif`）表示
-            // 「系统默认族」——tailwind `font-sans` 展开后正是这种形态。
-            // 这类栈交给文档字体清单里 role=sans 的 face 接管。
             if matches!(list.first(), Some(CssFontFamily::Generic(_))) {
                 if is_generic_sans_stack(list) {
                     style.use_document_default_font = true;
                 }
             } else if let Some(CssFontFamily::FamilyName(name)) = list.first() {
-                // 显式族名（`font-[display]` 的产物是 `font-family: display`）
-                // 与 manifest face id 同形时落 face 通道；
-                // apply_font_refs_to_styles 会把可解析的 id 换成真实 family，
-                // 解析不了的原样保留为字面 family。
                 if let Ok(s) = name.to_css_string(PrinterOptions::default()) {
                     let cleaned = s.trim_matches(|c| c == '"' || c == '\'');
                     style.font_face_id = Some(cleaned.to_string());
                     style.font_family = Some(cleaned.to_string());
                 }
             }
-            // 通用族尾（`font-[mono4,monospace]` 的 `monospace`）只在本节点
-            // 明确指定了字体栈时生效，不覆盖文档默认族。
             if !style.use_document_default_font
                 && let Some(g) = list.iter().find_map(|f| match f {
                     CssFontFamily::Generic(g) => generic_to_cat(g),
@@ -726,10 +644,6 @@ pub fn apply_property(
         }
         Property::LineHeight(v) => match v {
             CssLineHeight::Number(n) => style.line_height = Some(*n),
-            // `line-height: <em|%>` 是与本元素字号挂钩的倍数。级联期折成
-            // px 会把当时字号焊死：脚本随后改 `font-size`（heygen `.txt`
-            // 的 `line-height:1em` + JS 设 60px），行盒停在 16px，字顶被
-            // 顶出盒外 20px。存倍数，按 text_px 折算。
             CssLineHeight::Length(lp) => match lp {
                 LengthPercentage::Dimension(LengthValue::Em(n)) => style.line_height = Some(*n),
                 LengthPercentage::Percentage(p) => style.line_height = Some(p.0 / 100.0),
@@ -743,9 +657,6 @@ pub fn apply_property(
                 style.letter_spacing_em = None;
             }
             Spacing::Length(len) => {
-                // em 相对本元素字号（tracking-[-0.02em] 在 108px 字号下是
-                // -2.16px）；走 letter_spacing_em 由 resolve_text_style 按
-                // text_px 折算，rem/其余单位按根基准换 px。
                 match len {
                     Length::Value(LengthValue::Em(n)) => {
                         style.letter_spacing_em = Some(*n);
@@ -771,10 +682,6 @@ pub fn apply_property(
             lightningcss::properties::text::TextDecoration { line: lines, .. },
             _,
         ) => {
-            // 简写 `text-decoration: underline` 产 TextDecoration 变体（lightningcss
-            // finalize 拼装），子属性产 TextDecorationLine——两条都要接。
-            // 下划线与 line-through 都有渲染载体（字形基线 + post 表
-            // underlinePosition/Thickness）；overline 暂无。
             style.line_through = lines.contains(TextDecorationLine::LineThrough);
             style.underline = lines.contains(TextDecorationLine::Underline);
         }
@@ -790,7 +697,6 @@ pub fn apply_property(
                 .collect();
         }
         Property::WhiteSpace(v) => {
-            // `pre` 同样不自动折行（只在源文本的换行处断）。
             style.no_wrap = matches!(v, WhiteSpace::NoWrap | WhiteSpace::Pre);
             style.wrap_text = matches!(v, WhiteSpace::Normal | WhiteSpace::PreWrap);
         }
@@ -810,7 +716,6 @@ pub fn apply_property(
             });
         }
 
-        // ---- SVG ----
         Property::Fill(paint) => match paint {
             SVGPaint::Color(c) => {
                 style.fill_color = color_token(c);
@@ -820,7 +725,6 @@ pub fn apply_property(
                 style.fill_color = None;
                 style.fill_none = true;
             }
-            // `url(#gradient)` / `context-fill` 没有渲染载体；保持上一次的值。
             _ => {}
         },
         Property::Stroke(paint) => {
@@ -831,8 +735,6 @@ pub fn apply_property(
         Property::StrokeWidth(v) => style.stroke_width = lp_to_px(v, ctx),
         Property::StrokeDasharray(v) => {
             if let lightningcss::properties::svg::StrokeDasharray::Values(pattern) = v {
-                // 引擎载体是「实线段 + 空白段」两值，即 SVG 的 dash/gap 语义。
-                // 单值写法按 CSS 规则复制成 [v, v]（等距虚线）。
                 if let Some(dash) = pattern.first().and_then(|first| lp_to_px(first, ctx)) {
                     let gap = pattern
                         .get(1)
@@ -844,15 +746,12 @@ pub fn apply_property(
         }
         Property::StrokeDashoffset(v) => style.stroke_dashoffset = lp_to_px(v, ctx),
 
-        // lightningcss alpha.72 属性表缺项（object-fit 等）解析为 Custom，
-        // 这里逐个识别引擎支持的；未知项照常告警。
         Property::Custom(cp) => apply_custom_property(style, cp, &EmptyVars, ctx),
 
         other => warn_unsupported(other.property_id(), "第一阶段未接入"),
     }
 }
 
-/// 无变量可查的 var 源（自定义属性分支的兜底）。
 struct EmptyVars;
 
 impl VarSource for EmptyVars {
@@ -861,7 +760,6 @@ impl VarSource for EmptyVars {
     }
 }
 
-/// lightningcss 属性表缺项的属性（Custom）落到 NodeStyle。
 pub fn apply_custom_property<V: VarSource + ?Sized>(
     style: &mut crate::style::NodeStyle,
     cp: &CustomProperty<'static>,
@@ -909,10 +807,6 @@ pub fn apply_custom_property<V: VarSource + ?Sized>(
                 });
             }
         }
-        // `-webkit-text-stroke: <length> <color>`：webkit 专有属性，
-        // lightningcss 属性表无此项（落 Custom）。描边画在填充之下（webkit
-        // 绘制序），渲染端已有通路，缺的只是这里的一次搬运。语料 9 处
-        // （texture 4 / frame-md 3 / spacex 1 / claude-paper 1）。
         "-webkit-text-stroke" | "text-stroke" => {
             apply_text_stroke(style, cp, vars, ctx);
         }
@@ -959,11 +853,6 @@ pub fn apply_custom_property<V: VarSource + ?Sized>(
     }
 }
 
-/// `-webkit-text-stroke` → `NodeStyle::text_stroke`。
-///
-/// 语法：`<length> <color>`。宽度可省（`-webkit-text-stroke: 0` = 无描边）；
-/// 颜色可省（= currentcolor，描边宽度为 0 时无差别）。颜色可以是
-/// `rgb()/rgba()` 函数、十六进制、具名色，或 `var(--x)`（取自定义属性）。
 fn apply_text_stroke<V: VarSource + ?Sized>(
     style: &mut crate::style::NodeStyle,
     cp: &CustomProperty<'static>,
@@ -977,7 +866,6 @@ fn apply_text_stroke<V: VarSource + ?Sized>(
             TokenOrValue::Token(Token::Dimension { value, unit, .. }) if width.is_none() => {
                 width = dimension_to_px(*value, unit, ctx);
             }
-            // 无单位数字当 px（`-webkit-text-stroke: 0`）。
             TokenOrValue::Token(Token::Number { value, .. }) if width.is_none() => {
                 width = Some(*value);
             }
@@ -995,7 +883,6 @@ fn apply_text_stroke<V: VarSource + ?Sized>(
         return;
     };
     if width <= 0.0 {
-        // 宽度 0 = 不描边（`text-stroke: 0` 是显式关闭）。
         style.text_stroke = None;
         return;
     }
@@ -1003,8 +890,6 @@ fn apply_text_stroke<V: VarSource + ?Sized>(
     style.text_stroke = Some(crate::style::TextStroke { width, color });
 }
 
-/// `rgb()/rgba()` 函数 → 颜色。自定义属性的值是原始 token 列表，函数体
-/// 没有被 lightningcss 解析成 `CssColor`，这里自己读分量。
 fn color_from_function(f: &Function<'static>) -> Option<ColorToken> {
     let name = f.name.0.to_ascii_lowercase();
     if name != "rgb" && name != "rgba" {
@@ -1037,7 +922,6 @@ fn color_from_function(f: &Function<'static>) -> Option<ColorToken> {
     ))
 }
 
-/// `var(--x)` → 颜色：查自定义属性表，再按同样的 token 规则读色。
 fn color_from_var<V: VarSource + ?Sized>(v: &Variable<'static>, vars: &V) -> Option<ColorToken> {
     let key = v.name.ident.0.trim_start_matches("--");
     let list = vars.var(key)?;
@@ -1053,7 +937,6 @@ fn color_from_var<V: VarSource + ?Sized>(v: &Variable<'static>, vars: &V) -> Opt
     None
 }
 
-/// `#rgb` / `#rrggbb` → 颜色。
 fn hex_color(hex: &str) -> Option<ColorToken> {
     let h = hex.trim_start_matches('#');
     let byte = |s: &str| u8::from_str_radix(s, 16).ok();
@@ -1081,7 +964,6 @@ fn hex_color(hex: &str) -> Option<ColorToken> {
     }
 }
 
-/// `border: W S C` 简写 → 三通道字段。
 fn apply_border(style: &mut crate::style::NodeStyle, v: &Border, ctx: &EvalContext) {
     border_side(&mut style.border_width, &v.width, ctx);
     style.border_style = line_style_to_cat(&v.style);
@@ -1137,7 +1019,6 @@ fn line_style_to_cat(v: &LineStyle) -> Option<crate::style::BorderStyle> {
     })
 }
 
-/// CSS 分布关键字 → cat 枚举（justify/align 共用 NodeStyle::JustifyContent 载体）。
 fn content_distribution_to_cat(d: &ContentDistribution) -> Option<JustifyContent> {
     Some(match d {
         ContentDistribution::SpaceBetween => JustifyContent::Between,
@@ -1203,10 +1084,6 @@ fn apply_border_radius(
     v: &CssBorderRadius,
     ctx: &EvalContext,
 ) {
-    // 字段是 Size2D<LengthPercentage>（x, y 圆角）；x、y 不同的椭圆角记录 y，
-    // 相同则不记（圆形旧路径）。百分比圆角在这里还没有盒尺寸可依，按「贴到半高/半宽」
-    // 处理：给一个远大于任何盒的 px，绘制侧按像素圆角裁到半尺寸即为浏览器
-    // 的 50% 圆/椭圆。
     let corner = |lp: &LengthPercentage| match lp {
         LengthPercentage::Percentage(_) => Some(1.0e4),
         _ => lp_to_px(lp, ctx),
@@ -1236,8 +1113,6 @@ fn apply_border_radius(
 
 fn apply_box_shadow(style: &mut crate::style::NodeStyle, s: &CssBoxShadow, ctx: &EvalContext) {
     let color = color_token(&s.color).unwrap_or(ColorToken::Custom(0, 0, 0, 102));
-    // tailwind v4 的 box-shadow var 链给未用分量填 `0 0 #0000` 占位；
-    // alpha 0 无绘制语义，跳过（与浏览器对透明阴影的渲染一致）。
     if matches!(color, ColorToken::Custom(_, _, _, 0)) {
         return;
     }
@@ -1293,8 +1168,6 @@ fn filter_list_to_css_filter(list: &FilterList<'static>, ctx: &EvalContext) -> C
     if let FilterList::Filters(filters) = list {
         for filter in filters {
             let op = match filter {
-                // CSS filter: blur(x) 的 x 就是标准差，直用；折半的是
-                // box/text-shadow 的 blur radius（σ≈radius/2）。
                 Filter::Blur(radius) => {
                     CssFilterOp::new(CssFilterKind::Blur, len_to_px(radius, ctx))
                 }
@@ -1317,9 +1190,6 @@ fn filter_list_to_css_filter(list: &FilterList<'static>, ctx: &EvalContext) -> C
                 Filter::HueRotate(angle) => {
                     CssFilterOp::new(CssFilterKind::HueRotate, angle.to_degrees())
                 }
-                // CSS `filter: drop-shadow(dx dy blur color)`：blur 是模糊
-                // 半径，σ = radius/2（与 box-shadow 同一规则）。Skia 的
-                // `drop_shadow` 收 σ，故此处折半。
                 Filter::DropShadow(shadow) => {
                     let color =
                         color_token(&shadow.color).unwrap_or(ColorToken::Custom(0, 0, 0, 255));
@@ -1339,13 +1209,9 @@ fn filter_list_to_css_filter(list: &FilterList<'static>, ctx: &EvalContext) -> C
 }
 
 fn apply_transform(style: &mut crate::style::NodeStyle, list: &TransformList, ctx: &EvalContext) {
-    // 百分比分量：解析期没有盒子尺寸，落 TranslateX/YPercent 变体，
-    // display build 折算成 px（参考长度 = 元素边界盒）。
     fn lp_component(lp: &LengthPercentage, ctx: &EvalContext) -> Option<TransformComponent> {
         Some(match lp_to_len_percent(lp, ctx)? {
             LenPercent::Px(px) => TransformComponent::Px(px),
-            // `TranslateXPercent` 存百分数（-50 = -50%，与 gsap 写入、内联
-            // 解析同约定，display build 除以 100）；lightningcss 给的是分数。
             LenPercent::Pct(pct) => TransformComponent::Pct(pct * 100.0),
         })
     }
@@ -1446,9 +1312,6 @@ fn apply_transform(style: &mut crate::style::NodeStyle, list: &TransformList, ct
 }
 
 fn position_to_origin(pos: &CssPositionValue, ctx: &EvalContext) -> Option<TransformOrigin> {
-    // transform-origin 每轴归一为（盒子分数, px 偏移）：百分比进分数，长度
-    // 进偏移，关键字映射端点；`side offset` 沿 CSS 语义自该侧起算（右/下侧
-    // 的偏移朝内取负）。
     fn axis(lp: &LengthPercentage, ctx: &EvalContext) -> Option<(f32, f32)> {
         match lp_to_len_percent(lp, ctx)? {
             LenPercent::Pct(p) => Some((p, 0.0)),
@@ -1490,8 +1353,6 @@ fn position_to_origin(pos: &CssPositionValue, ctx: &EvalContext) -> Option<Trans
     ))
 }
 
-/// 字体栈是否以通用 `sans-serif` 结尾（tailwind `font-sans` 的产物形态）。
-/// 是则交给文档默认族，与 `font-sans` 的既有语义一致。
 fn is_generic_sans_stack(list: &[CssFontFamily]) -> bool {
     list.iter()
         .any(|f| matches!(f, CssFontFamily::Generic(GenericFontFamily::SansSerif)))
@@ -1506,12 +1367,7 @@ fn generic_to_cat(generic: &GenericFontFamily) -> Option<GenericFamily> {
     })
 }
 
-/// CSS 里 `background-size` 与 `background-image` 是独立声明，声明顺序不固定
-/// （tailwind 产出的 `bg-[...] bg-[length:...]` 类之间没有顺序保证）。因此
-/// 尺寸不能在 `BackgroundSize` 分支里就地写进渐变，而是在整份声明应用完后
-/// 统一回填：缺 size 的渐变层补上盒子的 tile 尺寸。
 pub fn apply_background_size_to_layers(style: &mut crate::style::NodeStyle) {
-    // 位图层：长写按层叠结果整组覆盖（层本身只带 src 与初始值）。
     for layer in &mut style.background_layers {
         if let BackgroundFill::Image { image } = layer {
             if let Some(size) = style.bg_image_size {
@@ -1533,7 +1389,6 @@ pub fn apply_background_size_to_layers(style: &mut crate::style::NodeStyle) {
     for layer in &mut style.background_layers {
         if let BackgroundFill::ArbitraryGradient { gradient } = layer {
             match gradient {
-                // 只有线性层带 `size_pct`/定位语义；其余变体只回填 px tile。
                 ArbitraryGradient::LinearGradient { size, size_pct, .. } => {
                     if size.is_none() {
                         *size = px;
@@ -1562,7 +1417,6 @@ fn image_to_fill(image: &Image) -> Option<BackgroundFill> {
     match image {
         Image::Gradient(g) => gradient_to_fill(g),
         Image::Url(url) => {
-            // data: URI 不走资源通道（宿主按定位串取字节），跳过。
             let src = url.url.trim();
             (!src.is_empty() && !src.starts_with("data:")).then(|| BackgroundFill::Image {
                 image: crate::style::BackgroundImage {
@@ -1575,15 +1429,12 @@ fn image_to_fill(image: &Image) -> Option<BackgroundFill> {
     }
 }
 
-/// `mask-image` 的第一层渐变。CSS 遮罩用图像的 alpha 通道；标准线性渐变
-/// 的黑/透明色标直接给出 alpha 曲线，复用背景渐变的求值结构。
 pub fn mask_image_from_css(image: Option<&Image>) -> Option<crate::style::MaskImage> {
     image
         .and_then(image_to_fill)
         .map(|fill| crate::style::MaskImage { fill })
 }
 
-/// `background-size` → 位图层尺寸。
 fn bg_image_size(size: &BackgroundSize) -> crate::style::BackgroundImageSize {
     use crate::style::BackgroundImageSize as S;
     let side = |v: &LengthPercentageOrAuto| match v {
@@ -1603,8 +1454,6 @@ fn bg_image_size(size: &BackgroundSize) -> crate::style::BackgroundImageSize {
     }
 }
 
-/// `background-position` → 每轴 `[比例, 像素]`（比例落在「盒 − 图」的剩余
-/// 空间里；`right 10px` 是 `100% − 10px`）。
 fn bg_position_parts(
     position: &lightningcss::properties::background::BackgroundPosition,
 ) -> [[f32; 2]; 2] {
@@ -1691,7 +1540,6 @@ fn list_style_type_to_cat(
     })
 }
 
-/// `background-repeat` → `[repeat-x, repeat-y]`（space/round 近似为 repeat）。
 fn bg_repeat_axes(repeat: &lightningcss::properties::background::BackgroundRepeat) -> [bool; 2] {
     use lightningcss::properties::background::BackgroundRepeatKeyword as K;
     [
@@ -1797,8 +1645,6 @@ fn radial_to_fill(
         ),
     };
 
-    // `center` 位置是单位盒内的比例；像素位置暂按比例近似（径向中心实际
-    // 只用到百分比形态）。
     let center = css_position_ratio(&rg.position);
 
     Some(BackgroundFill::ArbitraryGradient {
@@ -1814,8 +1660,6 @@ fn radial_to_fill(
     })
 }
 
-/// CSS `at <position>` 解析为单位盒内比例（与 radial/conic 共用；像素位置
-/// 暂按比例近似，语料只用到百分比形态）。
 fn css_position_ratio(position: &lightningcss::values::position::Position) -> [f32; 2] {
     use lightningcss::values::position::{PositionComponent, VerticalPositionKeyword};
     let x = match &position.x {
@@ -1869,8 +1713,6 @@ fn conic_to_fill(
     })
 }
 
-/// conic 的色标位置是角度（deg）或比例；长度单位在 conic 里不合法，含 calc
-/// 的色标整段丢弃（与 linear 分支对未知形态的 `continue` 一致）。
 fn conic_items_to_stops(
     items: &[lightningcss::values::gradient::GradientItem<
         lightningcss::values::angle::AnglePercentage,
@@ -1965,7 +1807,6 @@ fn length_value_to_px(v: &LengthValue, ctx: &EvalContext) -> f32 {
         LengthValue::Px(x) => *x,
         LengthValue::Rem(x) => x * ctx.rem_base,
         LengthValue::Em(x) => x * ctx.em_base,
-        // 1ch ≈ 0.6em（等宽字体 "0" 的 advance，见 lp_to_len_percent 注释）。
         LengthValue::Ch(x) => x * 0.6 * ctx.em_base,
         LengthValue::Vw(x) => x * ctx.viewport.0 / 100.0,
         LengthValue::Vh(x) => x * ctx.viewport.1 / 100.0,
@@ -1994,7 +1835,6 @@ fn length_value_to_px(v: &LengthValue, ctx: &EvalContext) -> f32 {
     }
 }
 
-/// 长度/百分比拆成「比例部分 + 像素部分」。
 fn lp_split(lp: &LengthPercentage) -> (f32, f32) {
     match lp {
         LengthPercentage::Percentage(p) => (p.0, 0.0),
@@ -2003,17 +1843,10 @@ fn lp_split(lp: &LengthPercentage) -> (f32, f32) {
     }
 }
 
-/// 把 `background` 简写里逐层的 `background-position` / `background-size`
-/// / `no-repeat` 补到线性渐变层上。
-///
-/// 只处理不重复的层：平铺层本来就铺满节点，定位与尺寸没有观测意义。百分比
-/// 位置落在「盒减图像」的剩余空间里（`0 0`/`100% 100%` 是关键用例），像素
-/// 位置是绝对值；两者分开存，绘制侧相加。
 fn apply_shorthand_box(fill: &mut crate::style::BackgroundFill, bg: &Background) {
     use crate::style::ArbitraryGradient;
     use lightningcss::properties::background::{BackgroundRepeatKeyword, BackgroundSize};
 
-    // 位图层：简写的尺寸/定位/平铺整组落到层上。
     if let crate::style::BackgroundFill::Image { image } = fill {
         image.size = bg_image_size(&bg.size);
         image.position = bg_position_parts(&bg.position);
@@ -2050,15 +1883,12 @@ fn apply_shorthand_box(fill: &mut crate::style::BackgroundFill, bg: &Background)
                     pct[i] = f;
                     px[i] = p;
                 }
-                // auto = 用图像固有尺寸（渐变即整盒），退回铺满。
                 LengthPercentageOrAuto::Auto => auto = true,
             }
         }
         if auto {
             return;
         }
-        // pct 与 px 两段独立保留（`center / 100% 2px` = 宽 100% 高 2px 的
-        // 混合形态），绘制侧 `extent * frac + px` 合成。
         *size = Some(px);
         *size_pct = pct.iter().any(|f| *f != 0.0).then_some(pct);
     }
@@ -2068,11 +1898,6 @@ fn apply_shorthand_box(fill: &mut crate::style::BackgroundFill, bg: &Background)
     *position_px = Some([x[1], y[1]]);
 }
 
-/// 脚本按帧写进 `el.style.background` 的 CSS 文本 → 颜色 + 背景层。
-///
-/// 静态树只带一份样式，渐变/瓦片背景只能靠每帧 mutation 通道送进来。
-/// lightningcss 的 `Property::parse_string` 要求 `'static` 输入，因此按文本
-/// 缓存：同一串只泄漏一次，条目过多时整体丢弃重建（渐变的字符串集合很小）。
 pub fn background_from_css(
     value: &str,
 ) -> (
@@ -2134,8 +1959,6 @@ pub fn background_from_css(
     out
 }
 
-/// 脚本写的 CSS `box-shadow` 原文 → 外阴影 + 内阴影两组（gsap `boxShadow`
-/// 补间每帧写插值串）。解析不了返回两组空。
 pub fn box_shadow_from_css(value: &str) -> (Vec<CatBoxShadow>, Vec<InsetShadow>) {
     let mut style = crate::style::NodeStyle::default();
     if let Ok(Property::BoxShadow(shadows, _)) = Property::parse_string(

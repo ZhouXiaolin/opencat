@@ -1,26 +1,3 @@
-// ---------------------------------------------------------------------------
-// Versioned DrawOp wire protocol (OCIR envelope) — canonical self-contained
-// encoding (issue #45).
-//
-// Single Skia-compatible binary contract owned by core (issue #22):
-//
-//   header: magic "OCIR" | version u32 | section_count u32
-//   section directory: section_count × { id u32, offset u32, len u32 }
-//   payloads: 4-byte aligned sections for ops, pools, paints, paths, ...
-//
-// The envelope is a pure function of RenderFrame: encode(RenderFrame) produces
-// byte-identical output for the same RenderFrame, requires no epoch/delta/
-// history state, and a fresh decoder can independently decode any single frame.
-// Generated-image RGBA is fully encoded every frame (section 12).
-//
-// Ops layout (section 1, v6):
-//   [opcode: u8] [payload...]   payload length fixed per opcode, no length
-//   field, no alignment padding. A decoder advances by
-//   1 + OPCODE_PAYLOAD_LEN[opcode] and may read at any byte offset.
-//
-// WASM transport only copies these bytes to JS — it does not re-encode
-// protocol semantics. TypeScript decodeFrame must match this schema field-for-field.
-// ---------------------------------------------------------------------------
 
 use super::draw_op::*;
 use super::draw_types::*;
@@ -32,42 +9,11 @@ use crate::canvas::paint::{
 };
 use crate::ir::RenderFrame;
 
-// ---------------------------------------------------------------------------
-// Magic, version, sections
-// ---------------------------------------------------------------------------
 
-/// Magic bytes for the unified DrawOp wire envelope.
 pub const IR_MAGIC: [u8; 4] = *b"OCIR";
 
-/// Wire protocol version.
-///
-/// v6 (issue #46): Dense op packing. The 8-byte op header
-/// (`opcode u16 | flags u16 | payload_len u32`) and 4-byte alignment padding
-/// are gone. Every op is now `[opcode: u8][payload]` where the payload length
-/// is derived from [`opcode::OPCODE_PAYLOAD_LEN`] — no length field, no
-/// padding, ops are unpacked op-by-op and may straddle any byte offset (the JS
-/// decoder reads through `DataView`, which is offset-agnostic). `PathOp` is no
-/// longer a sub-typed `PATH_OP` op; each path command is promoted to its own
-/// top-level opcode (40..=48). Still byte-deterministic and self-contained
-/// (no epoch/delta/history): encode(RenderFrame) is a pure function.
-///
-/// v5 (issue #45): No pipeline_epoch in the header. OCIR is a pure, self-
-/// contained encoding of RenderFrame: encode(RenderFrame) is a pure function,
-/// requires no epoch/delta/history state, and a fresh decoder can independently
-/// decode any single frame. Generated-image RGBA is fully encoded every frame
-/// in SECTION_GENERATED_IMAGES (12). Section 12 is always present (count may be 0).
-///
-/// v4: pipeline_epoch in the header + SECTION_GENERATED_IMAGES (12) for the
-/// per-frame generated-image delta.
-///
-/// v8: SAVE_BACKDROP_LAYER payload grows by 4×f32 border-box corner radii
-/// (CSS clips the filtered backdrop to the rounded border box).
-///
-/// v9 (GPU 协议面): SECTION_GPU_STREAMS (13) — WebGL2 命令流段，承载
-/// `getContext('webgl2')` 录制面的位编码命令（见 `ir::gpu_stream`）。
 pub const IR_VERSION: u32 = 11;
 
-/// Section identifiers in the OCIR directory.
 pub mod section {
     pub const OPS: u32 = 1;
     pub const F32_POOL: u32 = 2;
@@ -84,7 +30,6 @@ pub mod section {
     pub const GPU_STREAMS: u32 = 13;
 }
 
-/// Encoding failure (unknown required string id, oversized envelope, …).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodeError(pub String);
 
@@ -96,10 +41,7 @@ impl std::fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
-/// Opcode assignments — each DrawOp variant gets a unique u16.
-/// These MUST match the opcode constants in the TypeScript decoder.
 pub mod opcode {
-    // DrawOp opcodes
     pub const SAVE: u16 = 0;
     pub const SAVE_LAYER: u16 = 1;
     pub const RESTORE: u16 = 2;
@@ -140,11 +82,8 @@ pub mod opcode {
     pub const REPLAY_RANGE: u16 = 37;
     pub const DRAW_SUBTREE_PICTURE: u16 = 38;
     pub const LOTTIE_RECT: u16 = 39;
-    /// v7 extension of the v6 stream: CSS `backdrop-filter` layer. Same
-    /// 25-byte payload layout as `SAVE_LAYER` (alpha always written as 1.0).
     pub const SAVE_BACKDROP_LAYER: u16 = 49;
 
-    // PathOp sub-opcodes (embedded in PATH_OP payload)
     pub const PATH_MOVE_TO: u16 = 0;
     pub const PATH_LINE_TO: u16 = 1;
     pub const PATH_QUAD_TO: u16 = 2;
@@ -155,10 +94,6 @@ pub mod opcode {
     pub const PATH_ADD_OVAL: u16 = 7;
     pub const PATH_ADD_ARC: u16 = 8;
 
-    // v6: PathOp sub-opcodes promoted to top-level opcodes (40..=48). In v6 an
-    // opcode is a u8 on the wire; these replace the old `PATH_OP` (19) op with
-    // its embedded u16 sub-opcode, so a path command costs 1 byte of header
-    // instead of 10.
     pub const PATH_MOVE_TO_OP: u16 = 40;
     pub const PATH_LINE_TO_OP: u16 = 41;
     pub const PATH_QUAD_TO_OP: u16 = 42;
@@ -168,51 +103,21 @@ pub mod opcode {
     pub const PATH_ADD_RRECT_OP: u16 = 46;
     pub const PATH_ADD_OVAL_OP: u16 = 47;
     pub const PATH_ADD_ARC_OP: u16 = 48;
-    /// svg `<pattern>` fill: tile picture recording + tile metadata.
     pub const FILL_PATTERN: u16 = 50;
-    /// svg `<pattern>` stroke: same tile layout + inline stroke params.
     pub const STROKE_PATTERN: u16 = 52;
-    /// context2d 批量椭圆填充（halftone 点阵快路）：payload 定宽 4×u32 =
-    /// [rectOff][rectLen][colorOff][colorLen]，rects 挂 F32_POOL、colors 挂
-    /// BYTES 段（绝对偏移）。落流语义与逐点 SetFillStyle+BeginPath+AddOval+
-    /// FillPath 序列逐位一致（context2d.js batchFlush 保证状态先行）。
     pub const FILL_OVAL_BATCH: u16 = 51;
-    /// svg `<mask>`: content subtree → per-pixel coverage clip.
     pub const MASK_CLIP: u16 = 53;
-    /// Script linear gradient paint (CSS createLinearGradient): fill or
-    /// stroke paint switch + gradient geometry; stop colors live in the
-    /// f32 pool (flat offset,r,g,b,a quintuples).
     pub const SET_STYLE_LINEAR_GRADIENT: u16 = 54;
-    /// Script radial gradient paint (CSS createRadialGradient): same stop
-    /// encoding, geometry is two circles [x0,y0,r0] / [x1,y1,r1].
     pub const SET_STYLE_RADIAL_GRADIENT: u16 = 55;
-    /// Canvas 2D `globalCompositeOperation` sticky state (u8 wire blend enum).
     pub const SET_BLEND_MODE: u16 = 56;
     pub const BACKDROP_ROOT_START: u16 = 57;
     pub const BACKDROP_ROOT_END: u16 = 58;
 
-    /// One payload field of a v6 op: wire name + fixed byte width. Order in
-    /// the slice is the wire order; `write_*` calls in `encode_op` must
-    /// follow exactly this sequence.
     pub struct OpField {
         pub name: &'static str,
         pub bytes: u16,
     }
 
-    /// Per-op payload field layout for the v6 dense op stream, indexed by
-    /// opcode. This is the single source of truth for the wire: every
-    /// optional-looking payload (SaveLayer bounds/paint, Image/ImageRect src)
-    /// writes its fields unconditionally and signals absence via a flag byte,
-    /// and `ImageRef` always writes tag(1) + id-slot(12), so every slice sums
-    /// to a fixed byte count — which is what [`OPCODE_PAYLOAD_LEN`] derives
-    /// from. Compliance of `encode_op` with this table is checked two ways:
-    /// regular ops go through `ocir_regular_op!`, whose const assertion
-    /// verifies the declared field list (names, order, widths) against this
-    /// table **at compile time**; the irregular arms (`SAVE_LAYER`,
-    /// `SAVE_BACKDROP_LAYER`, `FILL_OVAL_BATCH`, `IMAGE`, `IMAGE_RECT`,
-    /// `FILL_PATTERN`) remain runtime-checked by the [`OpWriter`] drop
-    /// assertion (payload length per arm). `schema_gen` consumes the same
-    /// table to emit the TypeScript `OPCODE_FIELDS` layout description.
     pub const OP_FIELDS: [&[OpField]; 59] = [
         &[],                                                             // 0  SAVE
         &[f("flags", 1), f("bounds", 16), f("paint", 4), f("alpha", 4)], // 1  SAVE_LAYER
@@ -390,69 +295,32 @@ pub mod opcode {
         out
     }
 
-    /// Per-opcode payload length in bytes for the v6 dense op stream —
-    /// **derived** from [`OP_FIELDS`] (sum of field widths), never hand-written.
-    /// An op is encoded as `[opcode: u8][N payload bytes]` with no length
-    /// field and no padding.
     pub const OPCODE_PAYLOAD_LEN: [u16; OP_FIELDS.len()] = build_opcode_payload_len();
 
-    /// Highest opcode in use. v6 encoders never emit an opcode above this, so
-    /// it must fit in the wire's 1-byte opcode field.
     pub const MAX_OPCODE: u16 = BACKDROP_ROOT_END;
 
-    /// Number of f32 values for each PathOp sub-opcode by its stored kind.
-    /// Indexed by PATH_* value (0=MoveTo … 8=AddArc). Retained for the
-    /// section-8 PATHS table (whose path commands still use the u16 sub-opcode).
     pub const PATH_OP_F32_WIDTHS: [u8; 9] = [2, 2, 4, 6, 0, 4, 5, 4, 6];
 }
 
-// ---------------------------------------------------------------------------
-// ImageRef wire layout (tag + id-slot)
-// ---------------------------------------------------------------------------
 
-/// Wire tag of `ImageRef::Static`.
 pub const IMAGE_REF_STATIC: u8 = 0;
-/// Wire tag of `ImageRef::VideoFrame`.
 pub const IMAGE_REF_VIDEO_FRAME: u8 = 1;
-/// Wire tag of `ImageRef::Generated`.
 pub const IMAGE_REF_GENERATED: u8 = 2;
-/// Wire tag of `ImageRef::Encoded`.
 pub const IMAGE_REF_ENCODED: u8 = 3;
 
-/// Bytes of the ImageRef id-slot that follows the 1-byte tag.
 pub const IMAGE_REF_ID_SLOT_BYTES: u16 = 12;
 
-/// One field of an ImageRef id-slot.
 pub struct ImageRefSlotField {
-    /// Field name — also the key of the generated TypeScript metadata.
     pub name: &'static str,
-    /// Field width in bytes (4 or 8).
     pub bytes: u16,
 }
 
-/// The wire tag + id-slot layout of one ImageRef variant.
 pub struct ImageRefTagSpec {
-    /// Variant name — the generated TypeScript key (`STATIC`, ...).
     pub name: &'static str,
-    /// Wire tag value.
     pub tag: u8,
-    /// Id-slot fields, in wire order.
     pub fields: &'static [ImageRefSlotField],
 }
 
-/// The ImageRef wire layout table — the single source of truth shared by the
-/// Rust encoder ([`encode_image_ref_slot`]) and the TypeScript schema
-/// generator (`schema_gen`). Every variant is `tag(1) + id-slot(12)`; only
-/// the slot content differs:
-///
-/// | variant    | tag | id-slot                          |
-/// |------------|-----|----------------------------------|
-/// | Static     |  0  | string_id(4) + time_micros(8)    |
-/// | VideoFrame |  1  | string_id(4) + time_micros(8)    |
-/// | Generated  |  2  | generated_id(8) + reserved(4)    |
-/// | Encoded    |  3  | byte_range_id(4) + reserved(8)  |
-///
-/// The table is indexed by tag value (`IMAGE_REF_LAYOUT[tag]`).
 pub const IMAGE_REF_LAYOUT: &[ImageRefTagSpec] = &[
     ImageRefTagSpec {
         name: "STATIC",
@@ -512,14 +380,7 @@ pub const IMAGE_REF_LAYOUT: &[ImageRefTagSpec] = &[
     },
 ];
 
-// ---------------------------------------------------------------------------
-// Intermediate section payloads (not a second on-wire envelope)
-// ---------------------------------------------------------------------------
 
-/// Binary section payloads produced before packing the OCIR envelope.
-///
-/// This is an encoder intermediate — not the dual OCDF protocol deleted in #22.
-/// Tests inspect these fields; hosts only ever receive the packed `Vec<u8>`.
 #[derive(Clone, Debug, Default)]
 pub struct EncodedDrawSections {
     pub ops: Vec<u8>,
@@ -531,10 +392,6 @@ pub struct EncodedDrawSections {
     pub string_ranges: Vec<TableRange>,
 }
 
-/// Encode DrawOpFrame tables into section payloads, reusing scratch buffers.
-///
-/// Does **not** encode paints/paths/children/effects — those are packed from
-/// the typed frame when building the envelope (see [`encode_ir_envelope`]).
 pub fn encode_draw_sections(
     frame: &super::draw_frame::DrawOpFrame,
     scratch: &mut super::draw_frame::DrawFrameScratch,
@@ -544,8 +401,6 @@ pub fn encode_draw_sections(
     scratch.f32_pool.extend_from_slice(&frame.f32_pool);
 
     let encoded_ops = &mut scratch.encoded_ops;
-    // bytes 池以 frame.bytes 为基（FillOvalBatch 的 colors 绝对偏移直接可
-    // 用，无需另配 range 表）。
     let mut bytes_pool = frame.bytes.clone();
     for op in &frame.ops {
         encode_op(
@@ -599,8 +454,6 @@ pub fn encode_draw_sections(
     }
 }
 
-/// Intern asset_id / bundle_id strings referenced by image and Lottie ops so
-/// binary image refs can address them via the string table.
 pub fn intern_image_strings(draw: &mut super::draw_frame::DrawOpFrame) {
     fn push_unique(strings: &mut Vec<String>, asset_id: &str) {
         if !strings.iter().any(|item| item == asset_id) {
@@ -642,44 +495,32 @@ pub fn intern_image_strings(draw: &mut super::draw_frame::DrawOpFrame) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Low-level encoding helpers
-// ---------------------------------------------------------------------------
 
-/// Write a f32 into a u8 buffer in little-endian.
 #[inline]
 fn write_f32(buf: &mut Vec<u8>, v: f32) {
     buf.extend_from_slice(&v.to_le_bytes());
 }
 
-/// Write a u32 into a u8 buffer in little-endian.
 #[inline]
 fn write_u32(buf: &mut Vec<u8>, v: u32) {
     buf.extend_from_slice(&v.to_le_bytes());
 }
 
-/// Write a u64 into a u8 buffer in little-endian.
 #[inline]
 fn write_u64(buf: &mut Vec<u8>, v: u64) {
     buf.extend_from_slice(&v.to_le_bytes());
 }
 
-/// Write a u8 into a u8 buffer.
 #[inline]
 fn write_u8(buf: &mut Vec<u8>, v: u8) {
     buf.push(v);
 }
 
-/// Write an i32 into a u8 buffer in little-endian.
 #[inline]
 fn write_i32(buf: &mut Vec<u8>, v: i32) {
     buf.extend_from_slice(&v.to_le_bytes());
 }
 
-/// Write a v6 op header: a single `[opcode: u8]`. The payload that follows is
-/// exactly `OPCODE_PAYLOAD_LEN[opcode]` bytes (see [`opcode`]); there is no
-/// length field and ops are not padded, so a decoder advances by
-/// `1 + OPCODE_PAYLOAD_LEN[opcode]` and ops may straddle any byte offset.
 #[inline]
 fn write_op_header(buf: &mut Vec<u8>, op: u16) {
     debug_assert!(
@@ -690,15 +531,6 @@ fn write_op_header(buf: &mut Vec<u8>, op: u16) {
     buf.push(op as u8);
 }
 
-/// RAII payload guard: every arm of `encode_op` / `encode_path_op` opens one
-/// right after its op header, writes the payload through the guard's
-/// `DerefMut<Vec<u8>>`, and the guard checks on drop that the arm emitted
-/// exactly `1 + OPCODE_PAYLOAD_LEN[opcode]` bytes. This is the enforcement
-/// the [`OP_FIELDS`] doc comment used to promise as "compile-time": the table
-/// itself cannot see the hand-written arms, so the check has to sit between
-/// them — any drift between `OP_FIELDS`, `OPCODE_PAYLOAD_LEN`, `schema_gen`
-/// output and the encode arms now panics at encode time instead of silently
-/// corrupting the stream for every consumer.
 struct OpWriter<'a> {
     buf: &'a mut Vec<u8>,
     start: usize,
@@ -745,14 +577,11 @@ impl std::ops::DerefMut for OpWriter<'_> {
 }
 
 
-/// Encode a ColorU8 as a packed u32: R | G<<8 | B<<16 | A<<24.
 #[inline]
 fn encode_color_u8(c: ColorU8) -> u32 {
     (c.r as u32) | ((c.g as u32) << 8) | ((c.b as u32) << 16) | ((c.a as u32) << 24)
 }
 
-/// Encode a LineCap variant as its u32 discriminant.
-/// Mapping: 0=Butt, 1=Round, 2=Square.
 #[inline]
 pub(crate) fn encode_line_cap(cap: LineCap) -> u32 {
     match cap {
@@ -762,8 +591,6 @@ pub(crate) fn encode_line_cap(cap: LineCap) -> u32 {
     }
 }
 
-/// Encode a LineJoin variant as its u32 discriminant.
-/// Mapping: 0=Miter, 1=Round, 2=Bevel.
 #[inline]
 pub(crate) fn encode_line_join(join: LineJoin) -> u32 {
     match join {
@@ -773,8 +600,6 @@ pub(crate) fn encode_line_join(join: LineJoin) -> u32 {
     }
 }
 
-/// Encode a PointMode variant as its u32 discriminant.
-/// Mapping: 0=Points, 1=Lines, 2=Polygon.
 #[inline]
 pub(crate) fn encode_point_mode(mode: PointMode) -> u32 {
     match mode {
@@ -784,7 +609,6 @@ pub(crate) fn encode_point_mode(mode: PointMode) -> u32 {
     }
 }
 
-/// Write a Rect4 into the buffer as 4 x f32 (x, y, width, height).
 #[inline]
 fn write_rect4(buf: &mut Vec<u8>, r: Rect4) {
     write_f32(buf, r.x);
@@ -793,7 +617,6 @@ fn write_rect4(buf: &mut Vec<u8>, r: Rect4) {
     write_f32(buf, r.height);
 }
 
-/// Write a Radii4 into the buffer as 8 x f32, per corner (x, y) interleaved.
 #[inline]
 fn write_radii4(buf: &mut Vec<u8>, r: Radii4) {
     write_f32(buf, r.top_left);
@@ -806,15 +629,12 @@ fn write_radii4(buf: &mut Vec<u8>, r: Radii4) {
     write_f32(buf, r.bottom_left_y);
 }
 
-/// Write a DRRectSpec into the buffer: rect (4xf32) + radii (8xf32) = 48 bytes.
 #[inline]
 fn write_drrect_spec(buf: &mut Vec<u8>, s: DRRectSpec) {
     write_rect4(buf, s.rect);
     write_radii4(buf, s.radii);
 }
 
-/// Look up an asset_id string in frame.strings, returning its index as u32.
-/// Panics if the string is not found (should never happen with well-formed frames).
 fn lookup_string_id(strings: &[String], s: &str) -> u32 {
     strings
         .iter()
@@ -823,17 +643,7 @@ fn lookup_string_id(strings: &[String], s: &str) -> u32 {
         as u32
 }
 
-// ---------------------------------------------------------------------------
-// OCIR section encoders + envelope packer
-// ---------------------------------------------------------------------------
 
-/// Pack a typed render frame into the single self-contained OCIR envelope.
-///
-/// Canonical encoding (issue #45): the same `RenderFrame` always produces
-/// byte-identical output; no epoch/delta/history state is needed.
-///
-/// Callers that need image/Lottie string ids in the table should run
-/// [`intern_image_strings`] on the frame's draw first.
 pub fn encode_ir_envelope(
     render_frame: &RenderFrame,
     scratch: &mut super::draw_frame::DrawFrameScratch,
@@ -847,7 +657,6 @@ pub fn encode_ir_envelope(
     )
 }
 
-/// Pack pre-encoded op/string sections with paints/paths/… into OCIR bytes.
 pub fn pack_ir_envelope(
     draw: &super::draw_frame::DrawOpFrame,
     generated_images: &[FrameGeneratedImage],
@@ -921,10 +730,6 @@ fn encode_generated_images(delta: &[FrameGeneratedImage]) -> Vec<u8> {
     out
 }
 
-/// GPU 命令流段（section 13）：
-/// `u32 count` × per stream `{ u64 image_id, str target_id, u32 w, u32 h,
-/// u8 backend, u8 attr_bits, u32 ops_len + ops, u32 bytes_len + bytes,
-/// u32 ranges_count + (u32 start, u32 len)×n }`。
 fn encode_gpu_streams(gpu: Option<&super::gpu_stream::GpuSection>) -> Vec<u8> {
     let mut out = Vec::new();
     match gpu {
@@ -1159,10 +964,6 @@ fn encode_image_filter(out: &mut Vec<u8>, filter: &ImageFilterSpec) -> Result<()
     Ok(())
 }
 
-/// FilterChainSpec wire 格式（P4，engine 端在消费点展开成 skia filter 树）：
-/// `u8 has_source_crop + [4xf32]`、`u16 output`、`u32 n`、随后 n 个
-/// primitive（crop 前缀 + srgb + kind tag + 字段）。Input 统一 `u8 tag`
-/// （0 SourceGraphic / 1 SourceAlpha / 2 Prim+u16）。
 fn encode_filter_chain(out: &mut Vec<u8>, chain: &FilterChainSpec) -> Result<(), EncodeError> {
     match chain.source_crop {
         Some(r) => {
@@ -1640,26 +1441,12 @@ fn encode_image_ref(
     encode_image_ref_slot(out, image, |s| lookup_string_id_checked(strings, s))
 }
 
-/// A value written into one ImageRef id-slot field.
 #[derive(Clone, Copy)]
 enum ImageRefSlotValue {
     U32(u32),
     U64(u64),
 }
 
-/// Write one ImageRef wire record: `tag(1) + id-slot(12)`.
-///
-/// The single encoder for all four variants — the op payload path (IMAGE /
-/// IMAGE_RECT) and the runtime-effect children path both go through it, so
-/// the two can no longer drift apart. The slot content comes from
-/// [`IMAGE_REF_LAYOUT`], the same table the TypeScript decoder is generated
-/// from.
-///
-/// `resolve_string` maps an asset id to its frame string-table index. The op
-/// path passes the fail-hard lookup ([`lookup_string_id`], panics on a
-/// missing intern); the children path passes the checked one
-/// ([`lookup_string_id_checked`], returns [`EncodeError`]). Each path keeps
-/// its original error behaviour.
 fn encode_image_ref_slot(
     out: &mut Vec<u8>,
     image: &ImageRef,
@@ -1869,7 +1656,6 @@ pub(crate) fn encode_stroke_join(join: StrokeJoin) -> u8 {
     }
 }
 
-/// Blend mode 的 wire 编号表（编码/解码共源；序号即 wire 值）。
 const BLEND_MODE_WIRE: [BlendMode; 29] = [
     BlendMode::Clear,
     BlendMode::Src,
@@ -1906,7 +1692,6 @@ pub(crate) fn encode_blend_mode(mode: BlendMode) -> u8 {
     BLEND_MODE_WIRE.iter().position(|m| *m == mode).unwrap_or(3) as u8
 }
 
-/// `encode_blend_mode` 的逆映射（script 绑定从 wire 编号还原枚举）。
 pub(crate) fn decode_blend_mode(v: u8) -> Option<BlendMode> {
     BLEND_MODE_WIRE.get(v as usize).copied()
 }
@@ -1936,19 +1721,8 @@ pub(crate) fn encode_path_fill_type(fill_type: FillType) -> u8 {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Per-op encoder
-// ---------------------------------------------------------------------------
 
-/// Write a single DrawOp into the binary ops buffer with header format:
-/// [opcode: u16 LE] [flags: u16 LE] [payload_len: u32 LE] [payload...]
-/// v6: each op is `[opcode: u8][fixed-length payload]` with no padding.
-/// `bytes_pool` 以 `frame.bytes` 为基（偏移绝对对齐 TS 侧 BYTES 段）。
-// ---------------------------------------------------------------------------
-// 规整 op 的表驱动编码（M3-④ Step2）
-// ---------------------------------------------------------------------------
 
-/// const 可用的 &str 相等比较（str 的 PartialEq 非 const）。
 const fn ocir_str_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
@@ -1964,9 +1738,6 @@ const fn ocir_str_eq(a: &str, b: &str) -> bool {
     true
 }
 
-/// 编译期看守：宏臂声明的字段清单（名+序+宽）必须与 OP_FIELDS[opcode]
-/// 逐项一致。OP_FIELDS ↔ encode_op 的漂移从「运行时 drop 断言」升级为
-/// 「编译失败」。
 const fn ocir_fields_match(opcode: u16, declared: &[(&str, u16)]) -> bool {
     let table = opcode::OP_FIELDS[opcode as usize];
     if table.len() != declared.len() {
@@ -1982,7 +1753,6 @@ const fn ocir_fields_match(opcode: u16, declared: &[(&str, u16)]) -> bool {
     true
 }
 
-/// kind → 线上字节数（与 ocir_write_field 的写入宽度单点绑定）。
 macro_rules! ocir_field_bytes {
     (f32) => { 4u16 };
     (f32s2) => { 8u16 };
@@ -1998,7 +1768,6 @@ macro_rules! ocir_field_bytes {
     (colorf32) => { 16u16 };
 }
 
-/// kind → 定宽 write 调用（宽度与 ocir_field_bytes 一一对应）。
 macro_rules! ocir_write_field {
     ($w:expr, f32, $e:expr) => { write_f32($w, $e) };
     ($w:expr, f32s2, $e:expr) => { write_f32_array::<2>($w, $e) };
@@ -2019,10 +1788,6 @@ macro_rules! ocir_write_field {
     }};
 }
 
-/// 规整编码臂：单点声明 opcode + 字段序列 `(名, kind, 值)`，展开为
-/// ① OP_FIELDS 编译期对账（名/序/宽）+ ② OpWriter 定宽写入。任一侧
-/// 漂移（改表不改臂、改臂不改表、字段重排）都是编译失败。
-/// `$buf` 显式传参：macro_rules 自由标识符按定义点作用域解析。
 macro_rules! ocir_regular_op {
     ($buf:expr, $opcode:path, { $( ($name:literal, $kind:ident, $e:expr) ),* $(,)? }) => {{
         const _: () = assert!(
@@ -2043,22 +1808,8 @@ fn encode_op(
     strings: &[String],
 ) {
     match op {
-        // ===================================================================
-        // 规整 op：字段清单由 ocir_regular_op! 与 OP_FIELDS 编译期对账。
-        // 异形 op（条件占位 / 池副作用 / tag 分支）保持手写：
-        // SAVE_LAYER、SAVE_BACKDROP_LAYER、FILL_OVAL_BATCH、IMAGE、
-        // IMAGE_RECT、FILL_PATTERN、DrawSubtreePicture(unreachable)。
-        // ===================================================================
-        // ===================================================================
-        // Stack management — zero payload
-        // ===================================================================
         DrawOp::Save => ocir_regular_op!(buf, opcode::SAVE, {}),
 
-        // ===================================================================
-        // SaveLayer — fixed 25-byte payload
-        //   [u8 flags] [4xf32 bounds] [u32 paint_id] [f32 alpha]
-        //   flags: bit 0 = has_bounds, bit 1 = has_paint, bit 2 = backdrop
-        // ===================================================================
         DrawOp::SaveLayer {
             bounds,
             paint,
@@ -2080,7 +1831,6 @@ fn encode_op(
             if let Some(b) = bounds {
                 write_rect4(&mut w, *b);
             } else {
-                // Write zeroed bounds
                 write_f32(&mut w, 0.0);
                 write_f32(&mut w, 0.0);
                 write_f32(&mut w, 0.0);
@@ -2090,12 +1840,6 @@ fn encode_op(
             write_f32(&mut w, *alpha);
         }
 
-        // ===================================================================
-        // SaveBackdropLayer — fixed 41-byte payload: the SAVE_LAYER layout
-        // (alpha always 1.0) followed by the element's border-box corner
-        // radii (tl, tr, br, bl) — CSS clips the filtered backdrop to the
-        // rounded border box.
-        // ===================================================================
         DrawOp::SaveBackdropLayer {
             bounds,
             radius,
@@ -2113,7 +1857,6 @@ fn encode_op(
             if let Some(b) = bounds {
                 write_rect4(&mut w, *b);
             } else {
-                // Write zeroed bounds
                 write_f32(&mut w, 0.0);
                 write_f32(&mut w, 0.0);
                 write_f32(&mut w, 0.0);
@@ -2160,17 +1903,10 @@ fn encode_op(
             ("matrix", f32s9, matrix),
         }),
 
-        // ===================================================================
-        // Paint state setters
-        // ===================================================================
         DrawOp::SetFillStyle { color } => ocir_regular_op!(buf, opcode::SET_FILL_STYLE, {
             ("color", coloru8, *color),
         }),
 
-        // 批量椭圆：数据挂池（rects→f32_pool，colors→bytes_pool），op 本体
-        // 定宽 4×u32 引用。逐点展开会让 halftone 语料每帧 ~33 万 op 过
-        // CanvasKit 逐点重放（ANGLE-vulkan 实测 2.3s/帧）；批 op + 消费侧
-        // 按色分组是引擎 draw_oval 循环的 web 同构。
         DrawOp::FillOvalBatch {
             rects,
             colors,
@@ -2251,7 +1987,6 @@ fn encode_op(
 
         DrawOp::BeginPath => ocir_regular_op!(buf, opcode::BEGIN_PATH, {}),
 
-        // PathOp 子命令在 encode_path_op 派发（同样表驱动）。
         DrawOp::Path(path_op) => encode_path_op(buf, path_op),
 
         DrawOp::FillPath => ocir_regular_op!(buf, opcode::FILL_PATH, {}),
@@ -2356,21 +2091,8 @@ fn encode_op(
             ("paint", u32, paint.0),
         }),
 
-        // ===================================================================
-        // Image — tag(1) + id-slot(12) + x(4) + y(4) + paint_id(4)
-        //   id-slot layout depends on the tag:
-        //     Static    -> string_id(4) + time_micros=0(8)
-        //     VideoFrame -> string_id(4) + time_micros(8)
-        //     Generated  -> generated_id(8) + reserved(4)   [resolves RGBA via delta]
-        //     Encoded    -> byte_range_id(4) + reserved(8)
-        // ===================================================================
         DrawOp::Image { image, x, y, paint } => {
-            // Payload: 1 + 12 + 4 + 4 + 4 = 25
             let mut w = OpWriter::new(buf, opcode::IMAGE);
-            // tag 2 = Generated: RGBA is published separately via the
-            // generated-image delta (see issue #10); the JS decoder resolves
-            // the image from its id. tag 3 = Encoded: bytes-range id into the
-            // frame byte table; the consumer owns decoding.
             encode_image_ref_slot(&mut w, image, |s| Ok(lookup_string_id(strings, s)))
                 .expect("OCIR image slot encoding failed (layout table drift)");
             write_f32(&mut w, *x);
@@ -2378,17 +2100,12 @@ fn encode_op(
             write_u32(&mut w, paint.map(|p| p.0).unwrap_or(0xFFFF_FFFF));
         }
 
-        // ===================================================================
-        // ImageRect — tag(1) + id-slot(12) + has_src(1) + src(16) + dst(16) + paint_id(4)
-        //   id-slot layout: see DrawOp::Image (the IMAGE_REF_LAYOUT table).
-        // ===================================================================
         DrawOp::ImageRect {
             image,
             src,
             dst,
             paint,
         } => {
-            // Payload: 1 + 12 + 1 + 16 + 16 + 4 = 50
             let mut w = OpWriter::new(buf, opcode::IMAGE_RECT);
             encode_image_ref_slot(&mut w, image, |s| Ok(lookup_string_id(strings, s)))
                 .expect("OCIR image slot encoding failed (layout table drift)");
@@ -2457,8 +2174,6 @@ fn encode_op(
                 write_f32(&mut w, *v);
             }
             write_f32(&mut w, *opacity);
-            // 位图语义的固定光栅化分辨率；None 时占位 0（web 端按 flags 回退
-            // 设备密度行为）。
             write_u8(&mut w, u8::from(rasterize_at.is_some()));
             let [rx, ry] = rasterize_at.unwrap_or([0.0, 0.0]);
             write_f32(&mut w, rx);
@@ -2501,20 +2216,9 @@ fn encode_op(
             );
         }
     }
-    // v6: no trailing pad — the next op starts immediately after this op's
-    // fixed-length payload.
 }
 
-// ---------------------------------------------------------------------------
-// PathOp sub-encoder
-// ---------------------------------------------------------------------------
 
-/// Encode a PathOp as a top-level v6 op.
-///
-/// v6 promotes each path command to its own opcode (`PATH_MOVE_TO_OP` …), so the
-/// wire layout is the same as any other op — `[opcode: u8][f32 payload]` — with
-/// no embedded u16 sub-opcode. The section-8 PATHS table still uses the u16
-/// sub-opcode form via [`encode_section_path_op`]; only the op stream changes.
 fn encode_path_op(buf: &mut Vec<u8>, path_op: &PathOp) {
     match path_op {
         PathOp::MoveTo { x, y } => ocir_regular_op!(buf, opcode::PATH_MOVE_TO_OP, {
@@ -2600,7 +2304,4 @@ fn encode_path_op(buf: &mut Vec<u8>, path_op: &PathOp) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 

@@ -9,7 +9,6 @@ use crate::style::{
     Position, TextAlign, Transform,
 };
 
-// ── Node style mutations ──────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,31 +43,22 @@ pub struct NodeStyleMutations {
     pub inset_top: Option<f32>,
     pub inset_right: Option<f32>,
     pub inset_bottom: Option<f32>,
-    /// 脚本写的百分比 inset（包含块的分数，`"87%"` → 0.87），与 px inset
-    /// 互斥。镜像 `width_pct`/`height_pct` 先例。
     pub inset_left_pct: Option<f32>,
     pub inset_top_pct: Option<f32>,
     pub inset_right_pct: Option<f32>,
     pub inset_bottom_pct: Option<f32>,
     pub width: Option<f32>,
     pub height: Option<f32>,
-    /// 脚本写的百分比尺寸（包含块的分数，`"70%"` → 0.7），与 px 尺寸互斥。
     pub width_pct: Option<f32>,
     pub height_pct: Option<f32>,
-    /// 脚本写 `width: auto`（打字机揭示收尾的 GSAP 收笔）。三个尺寸字段
-    /// 都为 None 表示「没写」，只有这个标志显式把宽度还原成 auto——否则
-    /// 样式表的 `width: 0` 继续生效，打出来的字整段不可见。
     #[serde(default)]
     pub width_auto: bool,
     pub padding: Option<f32>,
-    /// 脚本单边写 `padding*`（CSS 标准面补齐，gsap 通用 CSS 通道）。
     pub padding_left: Option<f32>,
     pub padding_top: Option<f32>,
     pub padding_right: Option<f32>,
     pub padding_bottom: Option<f32>,
     pub margin: Option<f32>,
-    /// 脚本单边写 `margin*`（`marginBottom`/`marginRight` 语料活补间；
-    /// `marginLeft`/`marginTop` gsap 网格负 margin 居中）。
     pub margin_left: Option<f32>,
     pub margin_top: Option<f32>,
     pub margin_right: Option<f32>,
@@ -79,27 +69,16 @@ pub struct NodeStyleMutations {
     pub gap: Option<f32>,
     pub flex_grow: Option<f32>,
     pub opacity: Option<f32>,
-    /// 脚本写的 `display`：`Some(true)` = none（整子树退出布局与绘制，同可见
-    /// 窗占位语义）；其余取值 `Some(false)` 撤销脚本隐藏。
     pub display_none: Option<bool>,
-    /// 脚本写的 `visibility`（gsap `autoAlpha` 写 `hidden`/`inherit`）。
     pub visibility: Option<crate::style::Visibility>,
-    /// 脚本写的 `z-index`（gsap `set(el, {zIndex})` 切场景层级）。
     pub z_index: Option<i32>,
     #[serde(default)]
     pub blend_mode: Option<BlendMode>,
     pub bg_color: Option<ColorToken>,
-    /// 脚本按帧写入的 CSS `background` 原文（渐变/瓦片背景）。静态树只带一份
-    /// 样式，动不了的背景层从这条通道进；纯色仍走 `bg_color`。
     pub bg_image: Option<String>,
-    /// 脚本按帧写入的 CSS `background-position` 原文（gsap 的
-    /// `backgroundPosition` 补间）。套到已有背景层上，见 `apply_bg_position_to_layers`。
     pub bg_position: Option<String>,
-    /// 脚本按帧写入的 CSS `box-shadow` 原文（gsap `boxShadow` 补间）。内联
-    /// 样式语义：整体替换 class 层的外/内阴影，不叠加。
     pub box_shadow_css: Option<String>,
     pub fill_color: Option<ColorToken>,
-    /// `fill: none`（见 `NodeStyle::fill_none`）。
     pub fill_none: bool,
     pub stroke_color: Option<ColorToken>,
     pub stroke_width: Option<f32>,
@@ -119,12 +98,7 @@ pub struct NodeStyleMutations {
     pub border_style: Option<BorderStyle>,
     pub object_fit: Option<ObjectFit>,
     pub transforms: Vec<Transform>,
-    /// 整串 `style.transform = "..."` 写入的原文（gsap CSSPlugin 的写法）。
-    /// 它是内联样式：覆盖样式表声明的变换，而不是叠加在其上。
     pub transform_css: Option<String>,
-    /// Script-writable `transform-origin` (GSAP `transformOrigin`/`svgOrigin`).
-    /// Fractions of the node's box, same convention as the static style value.
-    /// Written per frame like GSAP's origin properties; the last write wins.
     pub transform_origin: Option<crate::style::TransformOrigin>,
     pub perspective: Option<f32>,
     pub transform_style_preserve_3d: Option<bool>,
@@ -132,7 +106,6 @@ pub struct NodeStyleMutations {
     pub text_color: Option<ColorToken>,
     pub text_px: Option<f32>,
     pub font_family: Option<String>,
-    /// 脚本写入 `font-family` 成功解析出的完整族栈；`None` 表示沿用声明值。
     pub font_stack: Option<Vec<String>>,
     pub font_weight: Option<FontWeight>,
     pub letter_spacing: Option<f32>,
@@ -150,19 +123,9 @@ pub struct NodeStyleMutations {
     pub css_filter: CssFilter,
     pub backdrop_blur_sigma: Option<f32>,
     pub clip_path: Option<ClipPath>,
-    /// Overwrite semantics (unlike the push-style `box_shadow`/`drop_shadow`):
-    /// scripts set the *whole* text-shadow stack per frame, e.g. to grow the
-    /// shadow with a scale animation the way CSS `filter: drop-shadow` does in
-    /// Chrome — the filter is applied in the element's local space and the
-    /// result is then scaled by ancestor transforms.
     pub text_shadows: Option<Vec<crate::style::TextShadow>>,
-    /// 脚本写入的自定义属性（`style.setProperty('--x', v)`、gsap 补间
-    /// `{"--x": v}`），键带 `--`，后写覆盖。resolve 期挂到变量继承链上，
-    /// 引用它的 var() 声明随之重算。
     #[serde(default)]
     pub custom_props: Vec<(String, String)>,
-    /// 单角圆角（左上/右上/右下/左下）：gsap 的 `borderRadius` 补间展开成
-    /// 四个角的长写逐个写入。叠在 `border_radius` 之上。
     #[serde(default)]
     pub corner_radii: [Option<f32>; 4],
     #[serde(default)]
@@ -171,7 +134,6 @@ pub struct NodeStyleMutations {
     pub corner_radius_text: [Option<String>; 4],
 }
 
-/// 单角圆角长写，次序同 [`NodeStyleMutations::corner_radii`]。
 pub const CORNER_RADIUS_KEYS: [&str; 4] = [
     "borderTopLeftRadius",
     "borderTopRightRadius",
@@ -179,11 +141,6 @@ pub const CORNER_RADIUS_KEYS: [&str; 4] = [
     "borderBottomLeftRadius",
 ];
 
-/// Parse a GSAP-flavoured transform origin into box fractions.
-///
-/// Delegates to the static [`crate::style::TransformOrigin::parse`] grammar
-/// (keywords, percentages, px lengths, bare `0`) and additionally accepts the
-/// `0em` spelling for the element corner.
 fn parse_transform_origin(value: &str) -> Option<crate::style::TransformOrigin> {
     let normalized = value
         .split_whitespace()
@@ -200,9 +157,6 @@ fn parse_transform_origin(value: &str) -> Option<crate::style::TransformOrigin> 
 }
 
 impl NodeStyleMutations {
-    /// Set the transform origin from a CSS `transform-origin` string. Returns
-    /// `false` when the string is unparseable (the caller
-    /// leaves the previous origin in place, as GSAP does for a bad value).
     pub fn set_transform_origin(&mut self, value: &str) -> bool {
         match parse_transform_origin(value) {
             Some(origin) => {
@@ -213,10 +167,6 @@ impl NodeStyleMutations {
         }
     }
 
-    /// Read back the value of a transform component (last write, if any).
-    /// Mirrors the GSAP property names (`x`,`y`,`scaleX`,…) so a tween written
-    /// *without* an explicit `from` (e.g. `.to('obl',{x: L})`) can read the
-    /// current value it should start from, instead of defaulting to 0.
     pub fn read_transform_value(&self, property: &str) -> Option<f32> {
         self.transforms
             .iter()
@@ -334,9 +284,6 @@ impl NodeStyleMutations {
         if let Some(v) = self.flex_grow {
             style.flex_grow = Some(v);
         }
-        // CSS 直通腿同步：节点来自标准 CSS 引擎时（css_layout 存在），布局
-        // 属性同时补丁 taffy 样式——taffy 消费端优先读它，漏写会让动画的
-        // 布局属性静默失效。值域是 px/f32，与旧字段一一对应。
         if let Some(css) = &mut style.css_layout {
             use taffy::geometry::Rect as TaffyRect;
             use taffy::prelude::{
@@ -650,10 +597,6 @@ impl NodeStyleMutations {
         if let Some(v) = self.backdrop_blur_sigma {
             style.backdrop_blur_sigma = Some(v.max(0.0));
         }
-        // A script's `filter` is an inline style: it replaces the class-level
-        // filter wholesale (CSS cascade), rather than stacking onto it. Merging
-        // here would leave a tween that animates `blur(20px)` → `blur(0px)` on a
-        // `blur-[20px]` node stuck at 20px, because both ops survive.
         if !self.css_filter.is_empty() {
             style.css_filter = self.css_filter.clone();
         }
@@ -666,10 +609,7 @@ impl NodeStyleMutations {
     }
 }
 
-// ── Canvas mutations ──────────────────────────────────────────────
 
-/// Serialize a text-shadow stack to the JSON form used by the script
-/// `textShadow` write channel: `[[x, y, blurSigma, "color"], ...]`.
 pub fn text_shadows_to_value(shadows: &[crate::style::TextShadow]) -> serde_json::Value {
     serde_json::Value::Array(
         shadows
@@ -687,9 +627,6 @@ pub fn text_shadows_to_value(shadows: &[crate::style::TextShadow]) -> serde_json
     )
 }
 
-/// Parse the script `textShadow` write payload: an array of
-/// `[x, y, blurSigma, "color"]` entries (or `{offsetX, offsetY, blurSigma, color}`
-/// objects). Returns `None` when the payload is not a valid stack.
 pub fn text_shadows_from_value(value: &serde_json::Value) -> Option<Vec<crate::style::TextShadow>> {
     let arr = value.as_array()?;
     let mut out = Vec::with_capacity(arr.len());
@@ -733,29 +670,17 @@ pub fn text_shadows_from_value(value: &serde_json::Value) -> Option<Vec<crate::s
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CanvasMutations {
     pub commands: std::sync::Arc<Vec<crate::script::canvas_op::CanvasOp>>,
-    /// g-svg 渲染器的产物：容器下整棵 `<svg>` 子树的 markup。SVG 渲染器
-    /// 不产 DrawOp，所以这条与 `commands` 互斥；存在时 resolve 把该 canvas
-    /// 解析成 `ElementKind::Svg`（内联 markup），走 usvg 渲染管线。
     pub svg: Option<String>,
 }
 
-// ── Style mutations collection ────────────────────────────────────
 
-/// 运行期 `appendChild` 上报的宿主子树覆盖。浏览器里挂载即结构，提取期
-/// 快照定型的渲染树看不见逐帧长出的子树；JS 侧把宿主的当前子树整体
-/// 序列化上报，resolve 期按它重建宿主的 children（CSS 匹配用 chain 做
-/// 宿主祖先上下文，子树本身走完整 build_node 链路）。
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildOverride {
-    /// 宿主祖先链（近→远：宿主自身在最前），CSS 后代选择器的匹配栈。
     pub chain: Vec<ChainNode>,
-    /// 宿主 element 子节点的 DomElement JSON（html_api serializeNode 产物，
-    /// 与 extract 的 tree 同形）。
     pub children: Vec<serde_json::Value>,
 }
 
-/// 祖先链节点：CSS 匹配所需的最小面（复合选择器的 tag/id/class/属性）。
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChainNode {
@@ -793,8 +718,6 @@ impl StyleMutations {
         }
     }
 
-    /// 本帧该 canvas 节点录到的 SVG markup（g-svg 渲染器产物）。多层
-    /// mutation 时后写的覆盖先写的（每帧最多一次捕获）。
     pub fn svg_markup_for(&self, id: &str) -> Option<&str> {
         self.canvas_mutations.get(id).and_then(|m| m.svg.as_deref())
     }
@@ -806,10 +729,6 @@ impl StyleMutations {
     }
 }
 
-/// 把脚本写的 `background-position` 原文套到已有背景层上。百分比走 CSS 定位
-/// 公式（offset = p ×（盒 − 图）），正是层 `position` 字段的语义；px 进
-/// `position_px`。唯一写方是 gsap 的 `backgroundPosition` 补间，值形如
-/// `"37.5% 37.5%"`（gsap 按起始串结构逐分量插值，两轴单位一致）。
 fn apply_bg_position_to_layers(style: &mut crate::style::NodeStyle, css: &str) {
     let mut pos = [0.0f32, 0.0f32];
     let mut pos_px = [None, None];
@@ -853,7 +772,6 @@ fn apply_bg_position_to_layers(style: &mut crate::style::NodeStyle, css: &str) {
 }
 
 
-// ── Name → enum parsing helpers (for script/JS bridge) ────────────
 
 pub fn line_cap_from_name(name: &str) -> Option<crate::ir::draw_op::LineCap> {
     match name {
@@ -895,12 +813,8 @@ pub fn blend_mode_from_name(name: &str) -> Option<BlendMode> {
     }
 }
 
-// ── Color parsing ─────────────────────────────────────────────────
 
 pub fn script_color_from_value(value: &str) -> Option<crate::ir::draw_op::ColorU8> {
-    // CSS `currentColor`：脚本面没有层叠上下文，取 `color` 属性的初始值
-    // （black）。浏览器里 Canvas2D 把它当非法值忽略、沿用上一次 fillStyle，
-    // 而 g-lite 默认 `color` 就是黑色，两者在离屏缺省下同解。
     if value.trim().eq_ignore_ascii_case("currentcolor") {
         return Some(crate::ir::draw_op::ColorU8 {
             r: 0,
@@ -919,8 +833,6 @@ pub fn script_color_from_value(value: &str) -> Option<crate::ir::draw_op::ColorU
         return Some(color);
     }
 
-    // CSS 命名色与剩余合法语法（hsl、#rrggbb 之外的变体）走 lightningcss
-    // 全解析兜底。大写/带空白（` WHITE `）浏览器也接受，先 trim。
     if let Ok(lightningcss::values::color::CssColor::RGBA(rgba)) =
         lightningcss::values::color::CssColor::parse_string(value.trim())
     {
@@ -1014,7 +926,6 @@ fn parse_rgb_function(value: &str) -> Option<crate::ir::draw_op::ColorU8> {
     Some(crate::ir::draw_op::ColorU8 { r, g, b, a })
 }
 
-// ── Coordinate parsing helpers ─────────────────────────────────────
 
 pub fn parse_image_rect_coords(coords: &[f32]) -> Option<[f32; 4]> {
     if coords.len() < 4 {

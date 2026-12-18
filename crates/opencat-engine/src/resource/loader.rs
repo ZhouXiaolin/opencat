@@ -1,7 +1,3 @@
-//! [`EngineAssetHandle`] + [`EngineLoader`] — the engine's host-owned resource
-//! cache. They no longer implement core loader traits (issue #2 / #11): core is
-//! a pure derivation kernel and the engine is its own host, so these are plain
-//! concrete types with inherent lookup methods.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -27,14 +23,12 @@ pub struct EngineAssetHandle {
 }
 
 impl EngineAssetHandle {
-    /// Read the cached bytes for this asset from disk.
     pub fn read_bytes(&self) -> Result<Cow<'_, [u8]>> {
         let bytes = std::fs::read(&self.cached_path)
             .with_context(|| format!("read {}", self.cached_path.display()))?;
         Ok(Cow::Owned(bytes))
     }
 
-    /// Local filesystem path backing this asset.
     pub fn local_path(&self) -> Option<&Path> {
         Some(&self.cached_path)
     }
@@ -53,7 +47,6 @@ impl EngineLoader {
         &self._base_dir
     }
 
-    /// Download / read all fonts declared in `<fonts>` for markup compositions.
     pub fn load_font_manifest(
         &mut self,
         manifest: &FontManifest,
@@ -67,7 +60,6 @@ impl EngineLoader {
         for face in &manifest.faces {
             let bytes = match &face.source {
                 opencat_core::fonts::FontSource::Path(path) => {
-                    // Manifest path is a logical locator; join document base when relative.
                     let resolved = if path.is_absolute() {
                         path.clone()
                     } else {
@@ -107,7 +99,6 @@ impl EngineLoader {
         })
     }
 
-    /// Register font files in the handle map under [`font_asset_id`] keys.
     pub fn register_font_handles(
         &mut self,
         manifest: &FontManifest,
@@ -131,10 +122,6 @@ impl EngineLoader {
         Ok(())
     }
 
-    /// Register canvas `asset_id` aliases so `ctx.getImage("hero")` resolves via loader handles.
-    ///
-    /// Walk the scene after preload and register canvas `asset_id` aliases so
-    /// path/url assets (loaded under content ids) also resolve by user-facing alias.
     pub fn register_canvas_asset_aliases(
         &mut self,
         composition: &opencat_core::parse::composition::Composition,
@@ -295,7 +282,6 @@ impl EngineLoader {
                         true
                     }
                     LottieSource::Path(p) => {
-                        // Logical locator — host joins document base.
                         copy_local_to_cache(std::path::Path::new(p), &base_dir, &cache_dir, &id)?
                     }
                     LottieSource::Unset => continue,
@@ -305,16 +291,10 @@ impl EngineLoader {
                 }
                 let cached_path = cache_file_path(&cache_dir, &id);
                 new_handles.push((id.clone(), cached_path.clone()));
-                // Also register under the canonical bundle id from core
-                // (`asset_id_for_lottie`) so DrawOp::LottieRect / FrameMediaPlan
-                // can resolve bytes without re-deriving the scheme.
                 let bundle_id = asset_id_for_lottie(&lottie_req.source)
                     .expect("Unset LottieSource was already filtered above");
                 new_handles.push((bundle_id.clone(), cached_path.clone()));
 
-                // Host-only: scan primary JSON for external deps and cache them
-                // under `{bundle_id}:dep:{basename}` (same shape as web BlobStore).
-                // Core prepare only receives LottieMeta.dependencies, never these bytes.
                 if let Ok(primary) = std::fs::read(&cached_path) {
                     if let Ok(json) = std::str::from_utf8(&primary) {
                         if let Ok(deps) = crate::probe::scan_lottie_dependencies(json) {
@@ -341,7 +321,6 @@ impl EngineLoader {
                                     let path = cache_file_path(&cache_dir, &dep_id);
                                     new_handles.push((dep_id, path));
                                 } else if let Some(dir) = &primary_dir {
-                                    // Try sibling of JSON, then images/ under that dir.
                                     let candidates = [
                                         dir.join(&file_name),
                                         dir.join("images").join(&file_name),
@@ -378,11 +357,6 @@ impl EngineLoader {
         Ok(())
     }
 
-    /// 缺失图片资产的占位：1×1 透明 PNG 进缓存并注册 handle。
-    ///
-    /// 浏览器语义里 `<img>` 404 是 onerror + 空内容，页面继续渲染；prepare
-    /// 的契约（Image 必须正尺寸）由占位满足，视觉上不可见。页面脚本对
-    /// `complete`/`naturalWidth` 的探测走 JS 面，不读这里的字节。
     pub fn register_missing_placeholder(&mut self, id: &AssetId) -> Result<()> {
         if self.handles.contains_key(id) {
             return Ok(());
@@ -406,9 +380,6 @@ impl EngineLoader {
         self.handles.get(id)
     }
 
-    /// 取回 `<svg src>` 文档并预读其外部 `<image href>`：markup 与引用
-    /// 字节一起交回 core。取不到文档、或缺某个引用都不算失败——渲染期
-    /// 按 404 语义处理（缺文档=整项 MissingResource，缺引用=丢该 image）。
     pub fn load_svg_document(&mut self, src: &Path) -> Option<SvgDocument> {
         let id = asset_id_for_svg(src);
         let bytes = self.handles.get(&id)?.read_bytes().ok()?.into_owned();
@@ -427,8 +398,6 @@ impl EngineLoader {
         Some(SvgDocument::new(markup, refs))
     }
 
-    /// 一个外部 href 的字节：http(s) 走 fetch 缓存，其余按路径相对 svg
-    /// 自身目录、再退文档 base 目录解析。
     fn fetch_svg_ref(&mut self, svg: &Path, href: &str) -> Option<Vec<u8>> {
         if href.starts_with("http://") || href.starts_with("https://") {
             let id = AssetId::new(ResourceKind::Svg, format!("svg:ref:{href}"));
@@ -452,7 +421,6 @@ impl EngineLoader {
 }
 
 fn image_asset_id(s: &ImageSource) -> AssetId {
-    // Always use core's canonical rule — never re-derive (#15).
     asset_id_for_image(s).unwrap_or_else(|| AssetId::new(ResourceKind::Image, String::new()))
 }
 
@@ -464,26 +432,14 @@ fn audio_asset_id(s: &AudioSource) -> AssetId {
     asset_id_for_audio(s).unwrap_or_else(|| AssetId::new(ResourceKind::Audio, String::new()))
 }
 
-/// Lottie probe byte key. Returns `Image` kind intentionally — the probe
-/// phase reads Lottie primary JSON by logical path / URL, which live in the
-/// same string-keyed byte map as image path ids. The typed [`AssetId`] for
-/// Lottie draw ops / FrameMediaPlan is created separately via
-/// [`asset_id_for_lottie`] with `ResourceKind::Lottie` (see `load_all`).
-/// # Rename guard
-/// If this helper's name doesn't communicate "probe byte key, not bundle id",
-/// rename it — keeping the caller correct is more important than the name.
 fn lottie_asset_id(s: &LottieSource) -> AssetId {
     match s {
         LottieSource::Unset => AssetId::new(ResourceKind::Image, String::new()),
-        // Probe byte key is the logical path string (same as Image path ids).
         LottieSource::Path(p) => AssetId::new(ResourceKind::Image, p.clone()),
         LottieSource::Url(u) => asset_id_for_url(u),
     }
 }
 
-/// 并发安全的缓存写入：临时名+rename。并行渲染的多线程/多进程可能同时写
-/// 同一缓存条目，裸写会交错损坏。Windows 上目标被他人读开着时 rename 报
-/// PermissionDenied——短暂重试后退化直写（旧的竞态窗口不因并行而更糟）。
 fn write_cache_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".tmp{}", std::process::id()));
@@ -501,9 +457,6 @@ fn write_cache_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
 
-/// 本地资产进缓存。返回 `false` = 源文件不存在（已跳过）：浏览器语义里
-/// `<img>`/`<video>` 404 是 onerror + 空内容，页面脚本普遍探测
-/// `complete`/`naturalWidth` 再消费，不能让整个渲染硬失败。
 fn copy_local_to_cache(
     src: &Path,
     base_dir: &Path,
@@ -532,12 +485,6 @@ fn copy_local_to_cache(
     Ok(true)
 }
 
-/// Sidecar recording which source file a cached blob was copied from.
-///
-/// `AssetId` keys path assets by their *logical locator* ("video:path:assets/
-/// bg.mp4"), so two projects that both ship an `assets/bg.mp4` share one cache
-/// slot. Reusing a stale blob silently renders the wrong video — this stamp
-/// lets a cache hit prove the blob still matches the file on disk.
 fn cache_stamp_path(cached: &Path) -> PathBuf {
     let mut p = cached.as_os_str().to_owned();
     p.push(".src");

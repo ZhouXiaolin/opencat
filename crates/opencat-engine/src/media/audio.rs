@@ -1,10 +1,3 @@
-//! 按核心 [`opencat_core::AudioPlan`] 预混整条音轨。
-//!
-//! AudioPlan 是**唯一的**合成级权威输出——段时序只来自
-//! `CompositionInfo::audio_plan`（core 的 `collect_audio_plan` 推导）；
-//! engine 只解码、混音，绝不重走合成树推导自己的段偏移。plan 已锚定微秒
-//! 精度，engine 把 `start/end_micros` 直接换算成采样帧写入混音缓冲——
-//! 不存在第二次时间轴几何推导。
 
 use anyhow::{Result, anyhow};
 
@@ -13,8 +6,6 @@ use opencat_core::frame_ctx::duration_secs_to_frames;
 use super::decode::{AudioTrack, decode_audio_to_f32_stereo};
 use crate::EnginePipeline;
 
-/// Premix the whole composition audio track.
-/// Shared by `render_from_source` and `opencat view`.
 pub fn build_audio_track_from_pipeline(pipeline: &EnginePipeline) -> Result<Option<AudioTrack>> {
     let info = pipeline.info();
     let plan = &info.audio_plan;
@@ -31,10 +22,6 @@ pub fn build_audio_track_from_pipeline(pipeline: &EnginePipeline) -> Result<Opti
     mixed_samples.resize(total_sample_frames * channels as usize, 0.0f32);
 
     for seg in &plan.segments {
-        // 浏览器语义：`<audio src=缺失>` 加载失败是静默的（音轨无声、页面照常
-        // 渲染）。上游语料存在引用未生成 SFX 的工程（claude-paper-launch 的
-        // click/toggle/typenew.mp3），按硬错误退出会让整片渲染失败——降级为
-        // 警告 + 该段静音。
         let handle = match pipeline.loader().handle(&seg.asset) {
             Some(handle) => handle,
             None => {
@@ -56,7 +43,6 @@ pub fn build_audio_track_from_pipeline(pipeline: &EnginePipeline) -> Result<Opti
         let copy_frames = end_sample
             .saturating_sub(start_sample)
             .min(clip.sample_frames());
-        // 元素增益（`data-volume`）在混入时逐采样相乘；缺省 1.0 不变。
         let gain = seg.gain.unwrap_or(1.0) as f32;
         for i in 0..copy_frames {
             let dst = (start_sample + i) * channels as usize;

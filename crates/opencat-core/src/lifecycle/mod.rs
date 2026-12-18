@@ -1,10 +1,3 @@
-//! Explicit composition lifecycle: parse → draft → requirements → host inputs →
-//! prepare → prepared composition → pipeline.
-//!
-//! Contract-phase surface for issue #12 / #14 / #24. Hosts still own all
-//! fetch/cache/decode work; core only validates host-supplied inputs and opens a
-//! pure derivation pipeline. Production open paths go through
-//! [`PreparedComposition::open_pipeline`] only.
 
 mod types;
 
@@ -13,9 +6,6 @@ pub use types::{
     ResourceRequest,
 };
 
-// `ResourceKind` lives next to `AssetId` in `ir::asset_id` so identity rules
-// have exactly one home (issue #39). Re-exported here as the lifecycle contract
-// path that downstream crates already import (`opencat_core::lifecycle::...`).
 pub use crate::ir::asset_id::ResourceKind;
 
 use std::collections::{HashMap, HashSet};
@@ -27,8 +17,6 @@ use crate::ir::asset_id::{
     AssetId, asset_id_for_audio, asset_id_for_image, asset_id_for_lottie, asset_id_for_svg,
     asset_id_for_video,
 };
-// `ResourceKind` is brought into scope by the `pub use` above (single source in
-// `ir::asset_id`); re-listing it here would shadow that and trigger E0252.
 use crate::fonts::{font_asset_id, merge_document_over_base};
 use crate::parse::ParsedComposition;
 use crate::parse::preflight::collect_resource_requests_from_parsed;
@@ -39,7 +27,6 @@ use crate::script::ScriptDriver;
 use crate::script::js_context::JsContext;
 
 impl CompositionDraft {
-    /// Build a draft from an already-parsed composition.
     pub fn from_parsed(parsed: ParsedComposition) -> Self {
         let raw = collect_resource_requests_from_parsed(&parsed);
         let requirements = HostRequirements::from_raw(&parsed, &raw);
@@ -57,8 +44,6 @@ impl CompositionDraft {
         &self.parsed
     }
 
-    /// Pure, synchronous preparation. Consumes the draft and host inputs; never
-    /// accepts a loader, fetcher, `Future`, or host callback.
     pub fn prepare(self, inputs: HostInputs) -> Result<PreparedComposition, PrepareError> {
         prepare(self, inputs)
     }
@@ -130,10 +115,6 @@ impl HostRequirements {
             });
         }
 
-        // File-backed `<svg src>`: host fetches markup and the bytes of its
-        // external `<image href>` references, core parses it into DrawOps.
-        // Absence is a per-item render error, not a prepare failure — an
-        // unfetchable svg must not take the whole page down.
         for src in &raw.svgs {
             let id = asset_id_for_svg(src);
             if !seen.insert(id.clone()) {
@@ -145,8 +126,6 @@ impl HostRequirements {
             });
         }
 
-        // Document fonts: stable identity is font_asset_id(source). Face markup
-        // id is not the resource identity — hosts fetch by locator/asset_id.
         for face in &parsed.font_manifest.faces {
             let id = AssetId::new(ResourceKind::Font, font_asset_id(&face.source));
             if !seen.insert(id.clone()) {
@@ -158,11 +137,8 @@ impl HostRequirements {
             });
         }
 
-        // External scripts declared on the tree (path/url). Inline scripts never
-        // appear here — core already holds their text.
         collect_script_requirements(&parsed.root, &mut requests, &mut seen);
 
-        // Stable order for tests/hosts: kind then asset id.
         requests.sort_by(|a, b| {
             a.kind
                 .cmp(&b.kind)
@@ -174,9 +150,6 @@ impl HostRequirements {
 }
 
 impl HostInputs {
-    /// Empty host inputs: no resource metadata, empty font db.
-    /// Suitable only for compositions with no declared external resources (and
-    /// no document fonts that need shaping beyond the empty database).
     pub fn empty() -> Self {
         Self {
             base_font_faces: Vec::new(),
@@ -195,10 +168,6 @@ impl HostInputs {
         self
     }
 
-    /// Append font directories to the glyph-fallback pool, loaded (best-effort,
-    /// file-backed) after document and base faces so their families never win
-    /// query matching — the pool only serves codepoints no declared face
-    /// covers (browser fontconfig fallback parity).
     pub fn with_font_fallback_dirs(mut self, dirs: Vec<std::path::PathBuf>) -> Self {
         self.font_fallback_dirs = dirs;
         self
@@ -221,7 +190,6 @@ impl HostInputs {
         &self.sans_serif_family
     }
 
-    /// Insert image metadata for a declared asset. Duplicate ids error.
     pub fn insert_image(
         &mut self,
         id: AssetId,
@@ -232,7 +200,6 @@ impl HostInputs {
         Ok(())
     }
 
-    /// Insert video metadata for a declared asset. Duplicate ids error.
     pub fn insert_video(
         &mut self,
         id: AssetId,
@@ -243,14 +210,12 @@ impl HostInputs {
         Ok(())
     }
 
-    /// Register an audio asset id. Duplicate ids error.
     pub fn insert_audio(&mut self, id: AssetId) -> Result<(), PrepareError> {
         self.record_supply(&id)?;
         self.catalog.audios.insert(id);
         Ok(())
     }
 
-    /// Insert Lottie metadata for a declared asset. Duplicate ids error.
     pub fn insert_lottie(
         &mut self,
         id: AssetId,
@@ -261,12 +226,6 @@ impl HostInputs {
         Ok(())
     }
 
-    /// Provide raw document font face bytes for a declared font asset. Duplicate
-    /// ids error. Core merges faces, family index, fallback precedence and
-    /// shaping database during prepare; hosts must not interpret manifest semantics.
-    ///
-    /// `id` must be the canonical font AssetId from requirements
-    /// (`font:path:…` / `font:url:…`).
     pub fn insert_document_font(
         &mut self,
         id: AssetId,
@@ -277,12 +236,6 @@ impl HostInputs {
         Ok(())
     }
 
-    /// Provide external script source text for a declared script asset.
-    /// Duplicate ids error. Core injects the text into `ScriptDriver`s during
-    /// prepare; hosts must not rewrite composition input strings.
-    ///
-    /// `id` must be the canonical script AssetId from requirements
-    /// (`script:path:…` / `script:url:…`).
     pub fn insert_script_text(
         &mut self,
         id: AssetId,
@@ -293,10 +246,6 @@ impl HostInputs {
         Ok(())
     }
 
-    /// Provide a file-backed `<svg src>` document: markup plus the bytes of
-    /// its external `<image href>` references (see
-    /// [`crate::svg_asset::external_refs`]). `data:` URIs are decoded by core
-    /// and never appear in `refs`. Duplicate ids error.
     pub fn insert_svg(
         &mut self,
         id: AssetId,
@@ -307,14 +256,6 @@ impl HostInputs {
         Ok(())
     }
 
-    /// Explicitly confirm a declared asset as absent with a structured reason.
-    /// The host has checked and determined the resource is definitively
-    /// unavailable (e.g. "not found", "access denied", "timeout"). Core
-    /// distinguishes this from "host has not responded" — prepare returns
-    /// [`PrepareError::AbsentInput`] for absent assets, not [`PrepareError::MissingInput`].
-    ///
-    /// Duplicate entries error with [`PrepareError::DuplicateInput`] like all
-    /// other `insert_*` methods.
     pub fn mark_absent(
         &mut self,
         id: AssetId,
@@ -336,8 +277,6 @@ impl HostInputs {
 }
 
 impl PreparedComposition {
-    /// Access the internal catalog. Crate-private — hosts interact with
-    /// resource metadata through the lifecycle API only.
     #[allow(dead_code)]
     pub(crate) fn catalog(&self) -> &PreparedResourceCatalog {
         &self.catalog
@@ -351,8 +290,6 @@ impl PreparedComposition {
         &self.font_db
     }
 
-    /// Open a pipeline from this prepared composition. Consumes the prepared
-    /// state so the unprepared/prepared distinction stays type-enforced.
     pub fn open_pipeline<S: JsContext>(self, scripts: S) -> Result<DefaultPipeline<S>> {
         DefaultPipeline::open_with_prepared_catalog(
             self.parsed,
@@ -363,9 +300,6 @@ impl PreparedComposition {
     }
 }
 
-/// Pure prepare: validate host inputs against draft requirements, merge
-/// document fonts over the host base font database, and
-/// produce a prepared composition ready for pipeline open.
 pub fn prepare(
     draft: CompositionDraft,
     inputs: HostInputs,
@@ -379,8 +313,6 @@ pub fn prepare(
 
     let font_db = prepare_font_db(&parsed, &inputs)?;
 
-    // Ensure every declared audio id is present in the catalog map even when
-    // the host only registered presence.
     let mut catalog = inputs.catalog;
     for req in requirements.requests() {
         match req.kind {
@@ -396,8 +328,6 @@ pub fn prepare(
         }
     }
 
-    // Inject host-supplied external script texts into ScriptDrivers (issue #20).
-    // Keyed by AssetId string; pure tree walk, no FS/network.
     let script_texts_by_id: HashMap<String, String> = inputs
         .script_texts
         .iter()
@@ -412,9 +342,6 @@ pub fn prepare(
     })
 }
 
-/// Merge document font bytes over the host base font database. Fail-fast when a
-/// declared face has no bytes or zero-length bytes. Empty manifests leave the
-/// base database unchanged (constructed from base_font_faces).
 fn prepare_font_db(
     parsed: &ParsedComposition,
     inputs: &HostInputs,
@@ -431,7 +358,6 @@ fn prepare_font_db(
         return Ok(Arc::new(extend_db_with_fallback_dirs(base, inputs)));
     }
 
-    // Remap asset-id → face-id for load_faces_into_db / merge_document_over_base.
     let mut bytes_by_face_id: HashMap<String, Vec<u8>> = HashMap::new();
     for face in &manifest.faces {
         let asset_id = AssetId::new(ResourceKind::Font, font_asset_id(&face.source));
@@ -448,7 +374,6 @@ fn prepare_font_db(
                 reason: "empty font bytes; document font faces must be loadable".into(),
             });
         }
-        // Probe loadability without permanently mutating a db.
         {
             let mut probe = fontdb::Database::new();
             let before = probe.faces().count();
@@ -473,12 +398,6 @@ fn prepare_font_db(
     Ok(Arc::new(extend_db_with_fallback_dirs(db, inputs)))
 }
 
-/// Load the host's font-fallback directories into `db` (best-effort): unreadable
-/// or non-font entries are skipped silently — the pool exists so codepoints no
-/// declared face covers still shape to a real glyph instead of tofu. Loaded
-/// last, so document/base families keep priority in query matching. Emoji
-/// presentation stays on the color face via `BrowserEmojiFirstFallback`
-/// (text/mod.rs), which the shaper consults for every run shaped from this db.
 fn extend_db_with_fallback_dirs(db: fontdb::Database, inputs: &HostInputs) -> fontdb::Database {
     let mut db = db;
     for dir in &inputs.font_fallback_dirs {
@@ -497,9 +416,6 @@ fn validate_inputs(
         .map(|r| (&r.asset_id, r.kind))
         .collect();
 
-    // Undeclared: any host-supplied id (insert tracking *or* catalog keys) that
-    // is not in draft requirements. DuplicateInput is raised at HostInputs::insert_*
-    // so prepare never observes a second insert for the same id.
     for id in inputs
         .supplied
         .iter()
@@ -523,13 +439,10 @@ fn validate_inputs(
         }
     }
 
-    // Missing + layout-critical validation. Document fonts are hard:
-    // missing/empty bytes fail prepare.
     for req in requirements.requests() {
         match req.kind {
             ResourceKind::Image => {
                 let Some(meta) = inputs.catalog.images.get(&req.asset_id) else {
-                    // Kind mismatch: present only under another map.
                     if inputs.catalog.videos.contains_key(&req.asset_id)
                         || inputs.catalog.audios.contains(&req.asset_id)
                         || inputs.catalog.lotties.contains_key(&req.asset_id)
@@ -583,8 +496,6 @@ fn validate_inputs(
                         ),
                     });
                 }
-                // duration_micros may be None (unknown length); that is non-critical
-                // and must not fail prepare — hosts still decode via time_micros.
             }
             ResourceKind::Audio => {
                 if inputs.confirmed_absent.contains_key(&req.asset_id) {
@@ -677,8 +588,6 @@ fn validate_inputs(
                 }
                 Some(_) => {}
             },
-            // Optional: absence surfaces at render time as `MissingResource`
-            // (browser 404 semantics), so prepare never blocks on it.
             ResourceKind::Svg => {}
         }
     }
@@ -686,10 +595,6 @@ fn validate_inputs(
     Ok(())
 }
 
-/// Return [`PrepareError::AbsentInput`] if the asset is in `confirmed_absent`,
-/// otherwise [`PrepareError::MissingInput`]. This is the core distinction
-/// between "host has checked and the resource is unavailable" and "host has
-/// not responded."
 fn absent_or_missing(id: &AssetId, kind: ResourceKind, inputs: &HostInputs) -> PrepareError {
     if let Some(reason) = inputs.confirmed_absent.get(id) {
         PrepareError::AbsentInput {

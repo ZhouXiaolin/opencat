@@ -1,9 +1,3 @@
-// 1:1 port of faac/libfaac/tns.{h,c}.
-//
-// `TnsEncode` for `OnlyShortWindow` blocks contains code after an early
-// `return` in the C original; that's dead code in the reference encoder.
-// The Rust port preserves the same observable behaviour (TNS disabled for
-// short blocks) and omits the unreachable branch.
 
 #![allow(dead_code)]
 
@@ -170,14 +164,12 @@ impl TnsInfo {
 
 }
 
-// --- Inner kernels ------------------------------------------------------------
 
 fn tns_inv_filter(length: usize, spec: &mut [f64], filter: &TnsFilterData, temp: &mut [f64]) {
     let order = filter.order as usize;
     let a = &filter.a_coeffs;
 
     if filter.direction != 0 {
-        // Startup, initial state is zero
         temp[length - 1] = spec[length - 1];
         let mut k = 0usize;
         let mut i = length as i32 - 2;
@@ -191,7 +183,6 @@ fn tns_inv_filter(length: usize, spec: &mut [f64], filter: &TnsFilterData, temp:
             i -= 1;
         }
 
-        // Filter the rest
         let mut i = length as i32 - 1 - order as i32;
         while i >= 0 {
             let iu = i as usize;

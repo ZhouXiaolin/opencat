@@ -1,22 +1,13 @@
-// 1:1 port of faac/libfaac/bitstream.c — low-level bit writer.
-//
-// The AAC syntax layer (WriteBitstream / WriteCPE / WriteICS / etc.) lives in
-// the same C file but depends on `faacEncStruct`, `ChannelInfo`, the huffman
-// writers, etc. Those land in `bitstream::syntax` later once the dependent
-// modules are ported. The bit-packing primitives below are usable today.
 
 #![allow(dead_code)]
 
-/// Bits per byte.
 pub const BYTE_NUMBIT: i32 = 8;
 
-/// Helpers for converting bit counts to byte counts (matches C `bit2byte`).
 #[inline]
 pub fn bit2byte(a: i64) -> i64 {
     (a + BYTE_NUMBIT as i64 - 1) / BYTE_NUMBIT as i64
 }
 
-// --- Raw bitstream syntax-element constants -----------------------------------
 
 pub const LEN_SE_ID: i32 = 3;
 pub const LEN_TAG: i32 = 4;
@@ -47,7 +38,6 @@ pub const LEN_GAIN_PRES: i32 = 1;
 pub const LEN_F_CNT: i32 = 4;
 pub const LEN_BYTE: i32 = 8;
 
-// --- Syntax-element IDs -------------------------------------------------------
 
 pub const ID_SCE: u64 = 0;
 pub const ID_CPE: u64 = 1;
@@ -55,11 +45,6 @@ pub const ID_LFE: u64 = 3;
 pub const ID_FIL: u64 = 6;
 pub const ID_END: u64 = 7;
 
-/// Big-endian, MSB-first bit writer backed by a caller-supplied byte buffer.
-///
-/// Mirrors the C `BitStream` struct field-for-field except for the `size`
-/// member (replaced by `data.len()`) and the unused `numByte`. The buffer is
-/// borrowed mutably for the BitStream's lifetime.
 pub struct BitStream<'a> {
     pub data: &'a mut [u8],
     pub num_bit: i64,
@@ -67,7 +52,6 @@ pub struct BitStream<'a> {
 }
 
 impl<'a> BitStream<'a> {
-    /// OpenBitStream: zero-fill the caller buffer and reset counters.
     pub fn open(buffer: &'a mut [u8]) -> Self {
         buffer.fill(0);
         Self {
@@ -77,31 +61,20 @@ impl<'a> BitStream<'a> {
         }
     }
 
-    /// `size` in C is the buffer capacity in bytes.
     #[inline]
     pub fn size(&self) -> usize {
         self.data.len()
     }
 
-    /// CloseBitStream returns the number of bytes occupied (ceil of num_bit/8).
     pub fn close(self) -> usize {
         bit2byte(self.num_bit) as usize
     }
 
-    /// `BufferNumBit` accessor for the syntax layer.
     #[inline]
     pub fn num_bits(&self) -> i64 {
         self.num_bit
     }
 
-    /// Pack `num_bit` MSB-first bits of `data` into the stream. Caller is
-    /// responsible for ensuring `data` fits in `num_bit` bits — extra high
-    /// bits are masked off here, matching the C code.
-    ///
-    /// Constraint: `0 <= num_bit < 64`. The original code declares `unsigned
-    /// long data` which is 32 or 64 bits depending on the C platform; the
-    /// encoder never writes more than ~19 bits at a time (Huffman codeword
-    /// length cap), so `u64` is safe.
     pub fn put_bit(&mut self, mut data: u64, mut num_bit: i32) {
         if num_bit == 0 {
             return;
@@ -111,24 +84,18 @@ impl<'a> BitStream<'a> {
         let bit_offset = current_bit & 7;
         let mut byte_idx = current_bit >> 3;
 
-        // Advance the bookkeeping immediately (mirrors C: it writes to data
-        // through a local pointer, but updates BitStream first).
         self.current_bit += num_bit as i64;
         self.num_bit = self.current_bit;
 
-        // Mask input to numBit bits so spurious high bits cannot leak in.
         data &= (1u64 << num_bit) - 1;
 
         if bit_offset + num_bit as usize <= 8 {
-            // Fast path: write fits in one byte.
             if bit_offset == 0 {
                 self.data[byte_idx] = 0;
             }
             let shift = 8 - bit_offset - num_bit as usize;
             self.data[byte_idx] |= (data << shift) as u8;
         } else {
-            // Multi-byte write: first partial byte, then whole bytes, then
-            // trailing partial byte.
             let first_bits = 8 - bit_offset;
             if bit_offset == 0 {
                 self.data[byte_idx] = 0;
@@ -150,11 +117,6 @@ impl<'a> BitStream<'a> {
         }
     }
 
-    /// `ByteAlign(bitStream, writeFlag, bitsSoFar)`. Returns the number of
-    /// padding bits added (or that would be added). When called in
-    /// "count-only" mode the C version uses `bitsSoFar`; when writing it
-    /// uses the actual cursor. We expose this via two methods so callers do
-    /// not have to pass a flag.
     pub fn byte_align_write(&mut self) -> i32 {
         let len = self.num_bit;
         let j = ((8 - (len % 8)) % 8) as i32;
@@ -195,10 +157,8 @@ mod tests {
     fn put_bit_long_value_split_across_3_bytes() {
         let mut buf = [0u8; 8];
         let mut bs = BitStream::open(&mut buf);
-        // Write 4 high bits to align, then a 16-bit value spanning two bytes.
         bs.put_bit(0xA, 4); // 0b1010 in upper nibble of buf[0]
         bs.put_bit(0xBEEF, 16);
-        // Expect: 0xAB, 0xEE, 0xF0
         assert_eq!(bs.data[0], 0xAB);
         assert_eq!(bs.data[1], 0xEE);
         assert_eq!(bs.data[2], 0xF0);

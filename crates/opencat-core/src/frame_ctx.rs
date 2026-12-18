@@ -1,5 +1,3 @@
-//! Per-frame composition context. Frame/fps remain integer for layout/script
-//! surfaces; media contracts use [`crate::time`] micros / rational rates.
 
 pub use crate::time::{duration_secs_to_frames, frames_to_duration_secs};
 
@@ -21,7 +19,6 @@ impl FrameCtx {
         frames_to_duration_secs(self.frames, self.fps)
     }
 
-    /// Authoritative composition timestamp for the current frame index.
     pub fn time_micros(&self) -> crate::time::TimestampMicros {
         crate::time::frames_to_timestamp_micros(
             crate::time::FrameIndex(self.frame),
@@ -41,16 +38,8 @@ pub struct ScriptFrameCtx {
     pub total_duration_secs: f64,
     pub current_time_secs: f64,
     pub scene_duration_secs: f64,
-    /// Composition viewport, mirrored into `ctx.global.width/height` so
-    /// author-facing `window.innerWidth/innerHeight` reads the meta size.
     pub width: i32,
     pub height: i32,
-    /// Where this scene's window starts on the composition clock.
-    ///
-    /// `current_frame` cannot stand in for this: it is clamped to the window,
-    /// so at the tail of a window the subtraction `frame - current_frame` no
-    /// longer yields the start. A timeline nested inside this scene places its
-    /// own segments relative to this origin, so the value must stay exact.
     pub scene_start_frame: u32,
     pub scene_start_secs: f64,
 }
@@ -74,17 +63,6 @@ impl ScriptFrameCtx {
         }
     }
 
-    /// Scene clock for a window whose start is only known as a frame index.
-    ///
-    /// `start_secs` is the window's exact start on the composition clock. It
-    /// differs from `start_frame / fps` because a segment boundary is quantized
-    /// to a frame while the author's placement (e.g. `data-start="17.30"`) is
-    /// not. Using the exact value keeps `current_time_secs` — the only clock a
-    /// scene script sees — free of that quantization error, which would
-    /// otherwise accumulate across a long timeline.
-    ///
-    /// `current_frame` stays the quantized whole-frame reading, clamped to the
-    /// window, for scripts that index by frame.
     pub fn for_window(
         frame_ctx: &FrameCtx,
         start_frame: u32,

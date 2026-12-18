@@ -4,9 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Maximum number of distinct sws scaling contexts kept per decoder. Together
-/// with `quantize_target_size` (16px buckets) this keeps memory bounded even
-/// when target sizes drift over an animation.
 const MAX_SCALERS_PER_DECODER: usize = 4;
 
 use crate::media::seek::{
@@ -32,9 +29,6 @@ pub struct VideoInfo {
     pub width: u32,
     pub height: u32,
     pub duration_secs: Option<f64>,
-    /// Source pixel format carries an alpha plane. Sources without one decode
-    /// to RGBA with alpha == 255 on every pixel, so callers may treat the
-    /// straight RGBA bytes as premultiplied without changing any byte.
     pub has_alpha: bool,
 }
 
@@ -75,24 +69,13 @@ struct VideoDecoder {
     height: u32,
     duration_secs: Option<f64>,
     keyframe_pts_us: Vec<u64>,
-    /// Author-asserted YUV→RGB matrix (`data-color-matrix`). Stream metadata
-    /// is unreliable for capture-tool encodes (BT.601 data tagged BT.709), so
-    /// when present this wins over the frame/codec-declared colorspace.
     color_matrix_override: Option<opencat_core::media::VideoColorMatrix>,
     current_pts_secs: f64,
-    /// Previous request target. Frame-display semantics show the last source
-    /// frame whose pts is <= target, so a forward-moving target occasionally
-    /// needs one extra decoded frame; see `receive_until`.
     last_target_secs: f64,
-    /// The DecodedFrame one after `current_source` (the next source frame in
-    /// presentation order). Held so the next display frame is already decoded
-    /// and the switch is exact under floor semantics.
     ahead_source: Option<ffmpeg::frame::Video>,
     ahead_pts_secs: f64,
     current_size: Option<(u32, u32)>,
     current_frame: Option<Arc<Vec<u8>>>,
-    /// Last decoded source frame (pre-scale). Kept so that a same-time-but-
-    /// different-size request can re-run sws without re-decoding.
     current_source: Option<ffmpeg::frame::Video>,
     eof: bool,
 }
@@ -127,8 +110,6 @@ impl VideoDecoder {
                 ..Default::default()
             });
         }
-        // WebM 的 VP8/VP9 透明通道走 BlockAdditional 旁路（容器标 `alpha_mode=1`），
-        // ffmpeg 原生解码器丢弃它；libvpx 解码器才出 yuva420p。
         let alpha_decoder = (stream.metadata().get("alpha_mode") == Some("1"))
             .then(|| match codec_ctx.id() {
                 codec::Id::VP9 => Some("libvpx-vp9"),
@@ -155,12 +136,6 @@ impl VideoDecoder {
         } else {
             decoder.format()
         };
-        // The initial context is built with the effective matrix (author
-        // override when present, else the stream's declared one) so the very
-        // first frame already converts correctly (per-frame specs that
-        // disagree with this fall back to the key-mismatch rebuild in
-        // `scaler_for`). AVCodecContext colorspace is populated from the
-        // container metadata by the demuxer/parser before the first decode.
         let initial_spec =
             ColorspaceSpec::effective(ColorspaceSpec::from_codec(&decoder), color_matrix_override);
         let mut scalers = VecDeque::with_capacity(MAX_SCALERS_PER_DECODER);
@@ -230,10 +205,6 @@ impl VideoDecoder {
                 .expect("current frame should exist"));
         }
 
-        // Same request time, different size: re-scale the cached source frame
-        // in place (no decode work). This is the common path when a video is
-        // shown at multiple sizes in the same composition frame, or when a
-        // preceding path decoded the frame at source resolution.
         if same_target
             && !same_size
             && let Some(source) = self.current_source.clone()
@@ -273,9 +244,6 @@ impl VideoDecoder {
             return true;
         }
 
-        // Target inside the currently displayed frame's interval
-        // [current_pts, next_pts): the floor frame is the current one, so
-        // advance by decoding (or not) rather than seeking.
         if target_secs + 1e-9 < self.current_pts_secs {
             return true;
         }
@@ -309,32 +277,13 @@ impl VideoDecoder {
         Ok(())
     }
 
-    /// Bring `current_source` to the display frame for `target_secs` under
-    /// browser `<video>` semantics: the last source frame whose pts is
-    /// <= target. `should_seek` has already been applied by the caller, so
-    /// either `current_source` is `None` (fresh/after seek) or its pts is
-    /// <= target.
-    ///
-    /// Core expresses media time in microseconds, so `target_secs` arrives
-    /// microsecond-quantized (clip-local 1/3 s → 0.333333) while source pts are
-    /// exact rationals (8/24 s → 0.333333333…). A raw f64 floor would then drop
-    /// back to the *previous* source frame at a nominal boundary; comparing both
-    /// in the same microsecond unit keeps the exact boundary on the frame the
-    /// browser shows.
-    ///
-    /// Invariant on return: `current_pts_secs` = floor(target); when
-    /// `ahead_source` is present it is the immediate successor frame
-    /// (`ahead_pts_secs > current_pts_secs`).
     fn decode_forward(&mut self, target_secs: f64, target_size: Option<(u32, u32)>) -> Result<()> {
         let target_micros = (target_secs * 1_000_000.0).round() as i64;
-        // Rebuild from scratch when there is no current frame.
         if self.current_source.is_none() {
             let Some(first) = self.decode_next_frame()? else {
                 return Ok(()); // stream empty
             };
             let pts = self.frame_pts_secs(&first);
-            // Target at/before the first frame clamps to it; otherwise this is
-            // the starting point and the loop below advances to the floor.
             self.set_current_source(first, pts);
             self.last_target_secs = target_secs;
         }
@@ -343,10 +292,6 @@ impl VideoDecoder {
             let ahead_ok =
                 self.ahead_source.is_some() && self.ahead_pts_secs > self.current_pts_secs;
             if !ahead_ok {
-                // Drain the decoder even after packet exhaustion: a
-                // frame-threaded decoder can still hold frames that were not
-                // delivered when its packets ran out. `decode_next_frame`
-                // returns `None` only once the stream is truly drained.
                 match self.decode_next_frame()? {
                     Some(frame) => {
                         let pts = self.frame_pts_secs(&frame);
@@ -354,8 +299,6 @@ impl VideoDecoder {
                             self.ahead_source = Some(frame);
                             self.ahead_pts_secs = pts;
                         }
-                        // Otherwise a duplicate/reordered frame: ignore and
-                        // read further.
                         continue;
                     }
                     None => {
@@ -373,7 +316,6 @@ impl VideoDecoder {
             }
 
             if floor_advance(target_micros, self.ahead_pts_secs) {
-                // The successor's interval still contains the target: advance.
                 let frame = self.ahead_source.take().expect("ahead confirmed present");
                 let pts = self.ahead_pts_secs;
                 self.ahead_source = None;
@@ -383,8 +325,6 @@ impl VideoDecoder {
                 continue;
             }
 
-            // The successor starts after the target: the current frame floors
-            // it. Refresh the scaled output in case only the size changed.
             if let Some(source) = self.current_source.clone() {
                 self.update_scaled_frame(&source, self.current_pts_secs, target_size)?;
             }
@@ -393,14 +333,10 @@ impl VideoDecoder {
         }
     }
 
-    /// Decode the next source frame in presentation order, reading packets as
-    /// needed. Returns `None` once the stream is fully drained.
     fn decode_next_frame(&mut self) -> Result<Option<ffmpeg::frame::Video>> {
         let mut frame = ffmpeg::frame::Video::empty();
         loop {
             if self.decoder.receive_frame(&mut frame).is_ok() {
-                // OC_DUMP_YUV=<dir>: dump the decoder's raw luma plane so the
-                // decode stage can be compared against ffmpeg's own decode.
                 if let Some(dir) = opencat_core::env::value("OC_DUMP_YUV") {
                     let _ = std::fs::create_dir_all(&dir);
                     let (w, h) = (frame.width() as usize, frame.height() as usize);
@@ -417,7 +353,6 @@ impl VideoDecoder {
             }
 
             if self.eof {
-                // Packets already drained and no more frames buffered.
                 return Ok(None);
             }
 
@@ -439,8 +374,6 @@ impl VideoDecoder {
     fn read_next_packet(&mut self) -> Option<ffmpeg::codec::packet::Packet> {
         for (stream, packet) in self.input.packets() {
             if stream.index() == self.stream_index {
-                // OC_LOG_PACKETS=1: trace demuxer output to compare against
-                // ffmpeg's own packet listing for the same file.
                 if opencat_core::env::flag("OC_LOG_PACKETS") {
                     eprintln!(
                         "[pkt] {} tb={}/{} pts={:?} dts={:?} size={} flags={:?}",
@@ -472,8 +405,6 @@ impl VideoDecoder {
     ) -> Result<()> {
         let (out_w, out_h) = target_size.unwrap_or((self.width, self.height));
 
-        // libvpx 的 alpha 解码直到出帧才报 yuva420p（参数里仍是 yuv420p）：
-        // 源格式跟随实际帧，旧缩放器作废。
         if frame.format() != self.source_format {
             self.source_format = frame.format();
             self.scalers.clear();
@@ -487,13 +418,7 @@ impl VideoDecoder {
         scaler.run(frame, &mut rgba)?;
         self.current_pts_secs = pts_secs;
         self.current_size = Some((out_w, out_h));
-        // 参考渲染链（Chrome + hyperframes 帧提取）的素材每一帧都经过
-        // BT.601 full-range yuv420p 的往返（SDR_JPEG_AS_BT601_FULL_RANGE_FILTER
-        // + JPEG 编解码）。高频内容（颗粒噪声）的差异由 4:2:0 色度量化主导，
-        // JPEG q2 的有损小一个量级，这里只复刻色彩往返。
         let packed = Arc::new(hf_roundtrip_frame(&rgba, out_w, out_h));
-        // OC_DUMP_VIDEO=<dir>: dump every scaled frame so the decode output can
-        // be compared against ffmpeg's own decode of the same file.
         if let Some(dir) = opencat_core::env::value("OC_DUMP_VIDEO") {
             let _ = std::fs::create_dir_all(&dir);
             let name = format!("{:.4}_{}x{}.rgba", pts_secs, out_w, out_h);
@@ -514,7 +439,6 @@ impl VideoDecoder {
             .iter()
             .position(|(key, _)| *key == (out_w, out_h, spec))
         {
-            // LRU touch: move to back.
             if idx + 1 != self.scalers.len() {
                 let entry = self.scalers.remove(idx).expect("index validated above");
                 self.scalers.push_back(entry);
@@ -539,16 +463,9 @@ impl VideoDecoder {
     }
 }
 
-/// The YUV→RGB matrix a scaling context is built with. Streams decoded from
-/// modern HD containers are BT.709; swscale's built-in default is the BT.601
-/// family, which tints every converted pixel (~8/255 mean on a real HD frame
-/// versus the matrix the container declares).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ColorspaceSpec {
-    /// swscale built-in default (BT.601 coefficients, limited-range input) —
-    /// the historical behavior for untagged streams.
     Default,
-    /// BT.709 coefficients with the frame's declared range.
     BT709 { full_range: bool },
 }
 
@@ -563,8 +480,6 @@ impl ColorspaceSpec {
         }
     }
 
-    /// Stream-level fallback for the initial context: the codec context
-    /// carries the container metadata before the first frame decodes.
     fn from_codec(decoder: &ffmpeg::decoder::Video) -> Self {
         use ffmpeg::color::{Range, Space};
         match decoder.color_space() {
@@ -575,9 +490,6 @@ impl ColorspaceSpec {
         }
     }
 
-    /// The spec a decode actually uses: the author-asserted matrix when
-    /// present (stream tags are unreliable for capture encodes), otherwise
-    /// the stream's declared colorspace.
     fn effective(
         declared: ColorspaceSpec,
         override_matrix: Option<opencat_core::media::VideoColorMatrix>,
@@ -592,21 +504,10 @@ impl ColorspaceSpec {
     }
 }
 
-/// A yuv→rgb scaling context built through the documented allocation
-/// sequence — `sws_alloc_context` → AVOptions → `sws_setColorspaceDetails`
-/// → `sws_init_context`.
-///
-/// `sws_getContext` cannot express a source matrix: it initializes the
-/// context immediately with the BT.601 default coefficients, and calling
-/// `sws_setColorspaceDetails` afterwards corrupts the pre-expanded conversion
-/// tables on FFmpeg ≥7 (the conversion goes black), so the coefficients must
-/// land before `sws_init_context`, exactly as the libswscale docs prescribe.
 struct YuvRgbScaler {
     ptr: *mut ffmpeg::sys::SwsContext,
 }
 
-// The context is owned exclusively by the decoder that built it; swscale
-// contexts are not thread-bound but the decode lanes never share one.
 unsafe impl Send for YuvRgbScaler {}
 
 impl YuvRgbScaler {
@@ -627,9 +528,6 @@ impl YuvRgbScaler {
             if ptr.is_null() {
                 return Err(anyhow!("sws_alloc_context failed"));
             }
-            // swscale AVOptions (`libswscale/options.c`): dimensions, formats,
-            // rescale flags, and the source range. Names are NUL-terminated
-            // via CStr literals.
             let set_opt = |ctx: *mut sys::SwsContext, name: &str, value: i64| {
                 let cstr = std::ffi::CString::new(name).expect("option name");
                 sys::av_opt_set_int(
@@ -642,8 +540,6 @@ impl YuvRgbScaler {
             set_opt(ptr, "srcw", i64::from(src_w));
             set_opt(ptr, "srch", i64::from(src_h));
             let src_fmt: sys::AVPixelFormat = src_format.into();
-            // bindgen's `AVPixelFormat` is a repr(C) int enum; the numeric id
-            // feeds the "src_format" AVOption.
             set_opt(
                 ptr,
                 "src_format",
@@ -662,8 +558,6 @@ impl YuvRgbScaler {
                 )),
             );
             set_opt(ptr, "flags", i64::from(flags.bits()));
-            // srcRange semantics (libswscale/swscale.h): 1 = jpeg/full, 0 =
-            // mpeg/limited. Untagged sources keep the built-in default.
             if let ColorspaceSpec::BT709 { full_range } = spec {
                 sys::sws_setColorspaceDetails(
                     ptr,
@@ -717,7 +611,6 @@ static DECODE_CACHE_OPENS: AtomicU64 = AtomicU64::new(0);
 static DECODE_CACHE_REOPENS: AtomicU64 = AtomicU64::new(0);
 static DECODE_CACHE_EVICTIONS: AtomicU64 = AtomicU64::new(0);
 
-/// 渲染收尾打印解码器缓存的开/重开/淘汰计数（`OC_VIDEO_DECODER_STATS=1`）。
 pub fn log_decode_cache_stats() {
     if !opencat_core::env::is("OC_VIDEO_DECODER_STATS", "1") {
         return;
@@ -733,12 +626,9 @@ pub fn log_decode_cache_stats() {
 pub struct VideoDecodeCache {
     decoders: HashMap<PathBuf, VecDeque<VideoDecoder>>,
     max_lanes_per_asset: usize,
-    /// 跨素材驻留预算：最多保留多少素材的解码器组（0 = 不限）。超出时按
-    /// 最久未用淘汰整组 lane，下次访问重开。
     max_assets: usize,
     last_used: HashMap<PathBuf, u64>,
     use_counter: u64,
-    /// Per-asset author-asserted YUV→RGB matrices (`data-color-matrix`).
     color_matrix_overrides: HashMap<PathBuf, opencat_core::media::VideoColorMatrix>,
 }
 
@@ -758,9 +648,6 @@ impl VideoDecodeCache {
         }
     }
 
-    /// Author-asserted YUV→RGB matrix for an asset (`data-color-matrix`).
-    /// Lanes already open with a different override are dropped so the next
-    /// decode re-opens with the declared conversion.
     pub fn set_color_matrix_override(
         &mut self,
         path: &Path,
@@ -790,7 +677,6 @@ impl VideoDecodeCache {
         let override_matrix = self.override_for(path);
         self.use_counter += 1;
         let stamp = self.use_counter;
-        // 有 LRU 戳但组内无 lane = 曾被预算淘汰过，这次 open 是重开。
         let reopens_after_evict = self.last_used.contains_key(path)
             && self.decoders.get(path).is_none_or(|d| d.is_empty());
         let decoders = self.decoders.entry(path_buf.clone()).or_default();
@@ -810,9 +696,6 @@ impl VideoDecodeCache {
                 if lane.color_matrix_override == override_matrix {
                     lane
                 } else {
-                    // The lane predates the asset's `data-color-matrix`
-                    // declaration; its scalers bake the wrong matrix, so
-                    // re-open with the declared conversion.
                     DECODE_CACHE_OPENS.fetch_add(1, Ordering::Relaxed);
                     VideoDecoder::open_with_matrix(path, override_matrix)?
                 }
@@ -877,7 +760,6 @@ impl VideoDecodeCache {
                 continue;
             }
             if self.decoders.remove(&victim).is_some() {
-                // 保留 last_used 戳：它是「曾被淘汰过」的重开信号，重开时刷新。
                 DECODE_CACHE_EVICTIONS.fetch_add(1, Ordering::Relaxed);
                 excess -= 1;
             }
@@ -1017,20 +899,11 @@ fn append_packed_stereo_samples(frame: &frame::Audio, output: &mut Vec<f32>) {
     }
 }
 
-/// Floor-selection predicate for [`VideoDecoder::decode_forward`]. The successor
-/// frame replaces the current frame when its pts, rounded to the same whole
-/// microsecond grid core uses for targets, is still at or before the target.
-///
-/// Both sides are microsecond-quantized so an exact rational source boundary
-/// (e.g. 8/24 s = 0.333333333…) is not dropped below a microsecond-rounded
-/// target (0.333333) by a raw f64 comparison.
 fn floor_advance(target_micros: i64, ahead_pts_secs: f64) -> bool {
     let ahead_micros = (ahead_pts_secs * 1_000_000.0).round() as i64;
     ahead_micros <= target_micros
 }
 
-/// 复刻 hyperframes 帧提取管线的色彩口径：RGB → BT.601 full-range yuv420p
-/// （色度 2×2 box 下采样）→ 同矩阵还原。见 update_scaled_frame 里的调用点。
 fn hf_extract_roundtrip(packed: &mut [u8], width: u32, height: u32) {
     let w = width as usize;
     let h = height as usize;
@@ -1398,14 +1271,9 @@ mod hf_simd {
     }
 }
 
-/// Whether a source pixel format has an alpha plane. Formats without one
-/// (e.g. `yuv420p`) decode to RGBA with alpha == 255, so downstream code can
-/// read the straight bytes as premultiplied.
 fn pixel_format_has_alpha(format: Pixel) -> bool {
     let Some(desc) = format.descriptor() else {
         return false;
     };
-    // SAFETY: `descriptor()` returned a non-null descriptor from
-    // `av_pix_fmt_desc_get`, which points at static FFmpeg format metadata.
     unsafe { (*desc.as_ptr()).flags & ffmpeg::sys::AV_PIX_FMT_FLAG_ALPHA as u64 != 0 }
 }

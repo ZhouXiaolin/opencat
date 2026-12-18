@@ -1,4 +1,3 @@
-//! Shared per-frame executor for pipeline implementations.
 
 use std::sync::Arc;
 
@@ -22,9 +21,6 @@ use crate::render::RenderCtx;
 use crate::render::builder::DrawOpBuilder;
 use crate::render::media_plan::build_media_plan;
 
-/// The document's author-asserted video color-matrix overrides
-/// (`data-color-matrix`), keyed by canonical asset id — the media-plan input
-/// that routes host video decoding to an asset's real YUV→RGB encoding.
 fn video_color_matrices(
     catalog: &PreparedResourceCatalog,
 ) -> std::collections::BTreeMap<String, crate::media::VideoColorMatrix> {
@@ -38,23 +34,14 @@ use crate::resolve::resolve::resolve_ui_tree_with_script_cache;
 use crate::script::ScriptHost;
 use crate::text::DefaultFontProvider;
 
-/// Intermediate trees produced by the shared resolve + layout pass that both
-/// [`render_frame_with_state`] and inspection consume. Geometry here is exactly
-/// what the real pipeline uses for the given frame.
-///
-/// Crate-private: hosts consume [`crate::ir::RenderFrame`] and
-/// [`super::DefaultPipeline::inspect_frame`], not this intermediate type.
 pub(crate) struct FrameEvaluation {
     pub frame_ctx: FrameCtx,
-    /// Composition root node for this frame (source tree before resolve).
     pub source_root: crate::parse::node::Node,
     pub element_root: crate::resolve::tree::ElementNode,
     pub layout_tree: crate::layout::tree::LayoutTree,
-    /// OC_FRAME_TIMING=1 时的子段耗时（ms）；未开启时全 0。
     pub timings: FrameSubTimings,
 }
 
-/// 纯插桩（OC_FRAME_TIMING=1 才累计）：script 相位内部子段，ms/帧。
 #[derive(Default, Clone, Copy)]
 pub(crate) struct FrameSubTimings {
     pub src: f64,
@@ -71,10 +58,6 @@ pub(crate) struct FrameSubTimings {
     pub ops: f64,
 }
 
-/// Resolve scripts + layout for one frame using the pipeline's live sessions.
-///
-/// This is the single resolve/layout path shared by render and inspection so
-/// diagnostic rects cannot drift from the trees that produce [`RenderFrame`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_frame_layout(
     composition: &Composition,
@@ -231,10 +214,6 @@ pub fn render_frame_with_state(
     )
     .entered();
 
-    // Retire entries no frame has refreshed. Declared at the top of the frame
-    // so every insert below is stamped with the composition frame index that
-    // asked for it — that is what makes out-of-order and repeated renders
-    // (preview scrubbing) expire correctly instead of by call count.
     generated_images.advance_frame(frame_index as u64);
 
     let phase_debug = crate::env::is("OC_PHASE_DEBUG", "1");
@@ -249,19 +228,13 @@ pub fn render_frame_with_state(
         script,
     )?;
     let resolve_ms = phase_started.map(|t| t.elapsed().as_millis());
-    // Scripts may have generated RGBA images this frame (canvas putImageData
-    // / surface auto-bake path). Land them in the pipeline table BEFORE
-    // the media plan is built so hosts receive the payloads for this frame.
     for image in script.take_frame_generated_images() {
-        // Stream placeholders ship no pixels — the executing host backfills
-        // from this frame's render payload before drawing.
         if image.rgba.is_empty() {
             generated_images.insert_placeholder(image.id, image.width, image.height)?
         } else {
             generated_images.insert(image.id, image.width, image.height, image.rgba)?
         }
     }
-    // GPU 命令流段（getContext 录制面 + 占位 DrawOps 已在 draw 流）。
     let mut gpu = script.take_gpu_streams();
     let frame_ctx = evaluation.frame_ctx;
     let element_root = evaluation.element_root;
@@ -289,7 +262,6 @@ pub fn render_frame_with_state(
     if let Some(t) = ts_display {
         timings.display = t.elapsed().as_secs_f64() * 1e3;
     }
-    // 临时调试（OC_DBG_DISPLAY=1）：打印 display 层所有带 transform 的节点。
     if crate::env::flag("OC_DBG_DISPLAY") {
         fn dump_display(n: &crate::display::tree::DisplayNode, depth: usize) {
             if !n.transform.transforms.is_empty() {
@@ -332,16 +304,11 @@ pub fn render_frame_with_state(
     })?;
 
     let mut frame = builder.finish();
-    // core 唯一生产 hook：pattern-tile 可见区整理（engine/web 共同消费同一
-    // 裁减结果；合同见 render::cull）。OC_PATTERN_CULL=0 关闭（AB knob），
-    // OC_PATTERN_CULL_STATS=1 按帧打印计数（纯诊断，不进 schema）。
     let cull_stats =
         crate::render::cull::cull_pattern_tiles(&mut frame, (frame_ctx.width, frame_ctx.height));
     if crate::env::flag("OC_PATTERN_CULL_STATS") {
         eprintln!("[pattern-cull] frame={frame_index} {cull_stats:?}");
     }
-    // 临时调试（OC_DBG_OPS=1：大位移统计；=2：dump 一帧的中段 op 序列；
-    // =3：气泡 RRect 的全局累计位移——变换栈模拟）。
     if let Some(mode) = crate::env::value("OC_DBG_OPS") {
         match mode.as_str() {
             "3" => {
@@ -434,9 +401,6 @@ pub fn render_frame_with_state(
     Ok((frame, media_plan, gpu))
 }
 
-/// Debug-only (`OC_DBG_STACK=1`): report the save/restore balance of a
-/// finished frame. A non-zero final depth means a composite/tree Paint leaked
-/// its canvas transform into following siblings.
 fn debug_stack_balance(ops: &[crate::ir::draw_op::DrawOp]) {
     use crate::ir::draw_op::DrawOp;
     let mut depth: i64 = 0;

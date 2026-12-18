@@ -1,6 +1,3 @@
-//! 离屏 RGBA surface 与 canvas 文本度量。
-//!
-//! core 只保存像素缓冲并提供度量；光栅化与绘制由 engine 完成。
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -22,10 +19,8 @@ thread_local! {
     static SURFACES: RefCell<HashMap<String, Surface>> = RefCell::new(HashMap::new());
 }
 
-/// surface 单边尺寸上限。
 pub const MAX_SURFACE_DIMENSION: u32 = 8192;
 
-/// 创建或重置一张全透明 surface。
 pub fn surface_create(id: &str, width: u32, height: u32) -> Result<()> {
     if width == 0 || height == 0 || width > MAX_SURFACE_DIMENSION || height > MAX_SURFACE_DIMENSION
     {
@@ -55,12 +50,10 @@ fn with_surface<R>(id: &str, f: impl FnOnce(&mut Surface) -> Result<R>) -> Resul
     })
 }
 
-/// 查询一张 surface 的尺寸。
 pub fn surface_dimensions(id: &str) -> Result<(u32, u32)> {
     with_surface(id, |surface| Ok((surface.width, surface.height)))
 }
 
-/// 尺寸相同时复用缓冲，否则重建。
 pub fn surface_create_or_resize(id: &str, width: u32, height: u32) -> Result<()> {
     match surface_dimensions(id) {
         Ok((w, h)) if w == width && h == height => Ok(()),
@@ -68,7 +61,6 @@ pub fn surface_create_or_resize(id: &str, width: u32, height: u32) -> Result<()>
     }
 }
 
-/// 读取一个子矩形的 RGBA 字节。
 pub fn surface_get_rgba(id: &str, x: f64, y: f64, w: f64, h: f64) -> Result<Vec<u8>> {
     with_surface(id, |surface| {
         if w <= 0.0 || h <= 0.0 {
@@ -94,7 +86,6 @@ pub fn surface_get_rgba(id: &str, x: f64, y: f64, w: f64, h: f64) -> Result<Vec<
     })
 }
 
-/// 整图写回。
 pub fn surface_write_rgba(id: &str, width: u32, height: u32, rgba: Vec<u8>) -> Result<()> {
     with_surface(id, |surface| {
         if surface.width != width || surface.height != height {
@@ -112,7 +103,6 @@ pub fn surface_write_rgba(id: &str, width: u32, height: u32, rgba: Vec<u8>) -> R
     })
 }
 
-/// `measureText` 的 ink-box 结果（CSS px，基线向下）。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct InkMetrics {
     pub width: f64,
@@ -288,7 +278,6 @@ fn glyph_raster(
     raster
 }
 
-/// `canvas.measureText`：kern-free，含 letterSpacing。
 pub fn surface_measure_text(
     text: &str,
     family: &str,

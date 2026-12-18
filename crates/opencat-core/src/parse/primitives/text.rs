@@ -1,7 +1,5 @@
 use crate::style::{NodeStyle, impl_node_style_api};
 
-/// 作者写的 HTML 文本标签。脚本侧 DOM 的 tagName 反映它（SplitText 等
-/// 插件按 tagName 分支）；布局面 p/span 当前同机制。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextTag {
     #[default]
@@ -51,7 +49,6 @@ pub fn text(content: impl Into<String>) -> Text {
     }
 }
 
-/// `<span>`：与 p 同一文本节点机制，tag 进脚本侧 tagName。
 pub fn span(content: impl Into<String>) -> Text {
     Text {
         tag: TextTag::Span,

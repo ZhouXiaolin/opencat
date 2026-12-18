@@ -1,11 +1,3 @@
-//! Linux 桌面预览呈现器：EGL（X11）+ Skia GL。
-//!
-//! 这是预览适配器。离线 Engine 渲染固定使用 Vulkan，不经过本模块。
-//!
-//! 窗口的 EGL 上下文由 [`crate::gpu::egl::EglContext`] 建并持有；
-//! 本模块只做 Skia 那一侧。wgpu 以外部上下文模式加入同一 context（见
-//! [`Self::build_scene3_renderer`]），3D 输出纹理对本节点的 Skia 可直接
-//! 采样——零拷贝。
 
 use std::ffi::c_void;
 
@@ -20,7 +12,6 @@ use skia_safe::{
 use crate::gpu::compositor::CompositorResolver;
 use crate::render::frame::GpuImageResolver;
 
-/// 宿主窗口句柄。两者都来自 `raw-window-handle` 的 Xlib 句柄。
 pub struct WindowHandle {
     pub x11_display: *mut c_void,
     pub x11_window: u64,
@@ -29,9 +20,7 @@ pub struct WindowHandle {
 pub struct Presenter {
     ctx: EglContext,
     skia: gpu::DirectContext,
-    /// 当前帧的 surface。窗口是双缓冲的默认帧缓冲，所以每帧重建（尺寸变时）。
     current_surface: Option<skia_safe::Surface>,
-    /// `current_surface` 包裹的帧缓冲尺寸；窗口不可缩放，所以通常只建一次。
     surface_size: (i32, i32),
 }
 
@@ -63,7 +52,6 @@ impl Presenter {
         self.make_current()?;
 
         if self.current_surface.is_none() || self.surface_size != (width, height) {
-            // fboid 0 = 窗口的默认帧缓冲。
             let backend_render_target = backend_render_targets::make_gl(
                 (width, height),
                 0,
@@ -105,25 +93,15 @@ impl Presenter {
         self.ctx.swap_buffers()
     }
 
-    /// 丢弃 Skia 缓存的 GL 状态。
-    ///
-    /// wgpu 的 3D pass 会改动 GL 状态（绑定、viewport、program……），而 Skia
-    /// 的 `DirectContext` 缓存了它上次留下的状态。二者共享同一 EGL context，
-    /// 所以每帧合成前必须让 Skia 失效缓存，否则它会按过期状态发包。
     pub fn reset_backend_state(&mut self) {
         self.skia.reset(None);
     }
 
-    /// 在同一帧内借出绘制 canvas 与 GPU 图像解析器。
-    ///
-    /// 二者必须同时可用（合成时要导入 3D 纹理），所以用一个回调而非两个
-    /// 返回值——否则 `&mut self` 会被借两次。
     pub fn with_canvas_and_resolver(
         &mut self,
         textures: &TextureRegistry,
         f: &mut dyn FnMut(&mut skia_safe::Canvas, Option<&mut dyn GpuImageResolver>) -> Result<()>,
     ) -> Result<()> {
-        // canvas 与 skia 是不同字段，可并存借用（同 `GpuCompositor::split`）。
         let surface = self.current_surface.as_mut().ok_or_else(|| {
             anyhow!("skia canvas requested before Linux framebuffer surface was ready")
         })?;
@@ -143,6 +121,5 @@ impl Drop for Presenter {
     fn drop(&mut self) {
         self.current_surface.take();
         self.skia.release_resources_and_abandon();
-        // `self.ctx` 的 Drop 负责解绑、删上下文/表面、terminate display。
     }
 }

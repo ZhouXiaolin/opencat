@@ -17,7 +17,6 @@ use crate::style::{BorderRadius, Transform};
 use super::items::{effective_corner_radius, push_rrect_path_ops};
 use super::{RenderCtx, RenderError, display_rect_to_rect4};
 
-// ── Display Item dispatch ──────────────────────────────────────────────
 
 pub fn render_display_item(ctx: &mut RenderCtx, item: &DisplayItem) -> Result<(), RenderError> {
     render_display_item_direct(ctx, item)
@@ -76,7 +75,6 @@ fn render_display_item_direct(ctx: &mut RenderCtx, item: &DisplayItem) -> Result
     }
 }
 
-// ── Display Tree render ───────────────────────────────────────────────
 
 pub(crate) struct BackdropLayerState {
     pub(crate) uses_layer: bool,
@@ -100,10 +98,7 @@ pub(crate) fn save_composite_layer(
     isolate_subtree: bool,
     subtree_blend: bool,
 ) -> BackdropLayerState {
-    // `backdrop-filter` 生效条件：blur sigma 或非 blur 算子任一存在。
     let backdrop_sigma = backdrop_blur.filter(|sigma| *sigma > 0.0);
-    // 折算产物 None ⇔ 全 identity 算子（`css_filter_image_filter` 跳过
-    // identity 且七种颜色算子恒可折算——判定等价，见 H1）。
     let uses_backdrop_filter = backdrop_filter_image.is_some();
     let uses_css_filter = css_filter_image.is_some();
     let uses_mask = mask_image.is_some();
@@ -127,21 +122,9 @@ pub(crate) fn save_composite_layer(
             result = "count",
             amount = 1_u64
         );
-        // `None` means "let the layer cover whatever the subtree paints": a
-        // 3-D subtree projects outside the element rect, so clipping to it
-        // would cut off the parts nearer the camera.
         let bounds_rect4 = display_rect_to_rect4(bounds.unwrap_or(backdrop_bounds));
         let layer_bounds = bounds.map(display_rect_to_rect4);
-        // The stored value carries the CSS `backdrop-filter: blur(R)` radius —
-        // same Gaussian sigma = R semantics as `filter: blur()` (see
-        // `css_filter_image_filter`); pass through to Skia unchanged.
         if backdrop_sigma.is_some() || uses_backdrop_filter {
-            // CSS applies `backdrop-filter` functions in declaration order;
-            // Skia's `Compose(outer, inner)` runs `inner` first, so blur is
-            // the inner filter and the non-blur ops (folded in declaration
-            // order by `css_filter_image_filter`) wrap around it. The
-            // element's own `filter` must not touch the backdrop, so only
-            // `backdrop_filter` feeds this chain.
             let blur_filter = backdrop_sigma.map(|sigma| ImageFilterSpec::Blur {
                 sigma_x: sigma,
                 sigma_y: sigma,
@@ -155,7 +138,6 @@ pub(crate) fn save_composite_layer(
                 }
                 (Some(blur), None) => blur,
                 (None, Some(chain)) => chain,
-                // 入口条件已排除两者皆空。
                 (None, None) => unreachable!("backdrop layer without any backdrop filter"),
             };
             let paint = PaintSpec {
@@ -183,11 +165,6 @@ pub(crate) fn save_composite_layer(
                 fill_type: Default::default(),
             });
             has_backdrop_clip = true;
-            // Backdrop semantics: the blur applies to what's beneath this
-            // node's bounds; the node's own subtree paints unfiltered inside.
-            // `bounds` carries the *element* rect — CSS backdrop-filter is
-            // clipped to the border box, not to the shadow-padded layer
-            // bounds the box-shadow needs.
             let backdrop_rect4 = display_rect_to_rect4(backdrop_bounds);
             builder.push(DrawOp::SaveBackdropLayer {
                 bounds: Some(backdrop_rect4),
@@ -199,9 +176,6 @@ pub(crate) fn save_composite_layer(
                 ],
                 paint: Some(paint_id),
             });
-            // The node's own `filter` never touches the backdrop, but it still
-            // applies to the subtree. Nest a content layer so both run, in the
-            // CSS order (backdrop first, then the element's own filter).
             if let Some(image_filter) = css_filter_image.cloned() {
                 let mut paint = PaintSpec::fill_aa(FillSpec::Solid([1.0, 1.0, 1.0, 1.0]));
                 paint.image_filter = Some(image_filter);
@@ -289,7 +263,6 @@ pub(crate) fn restore_backdrop_blur_layer(builder: &mut DrawOpBuilder, state: &B
     }
 }
 
-/// CSS 遮罩取图像的 alpha 通道：色标 RGB 清零，只保留 alpha。
 fn clear_shader_colors(shader: &mut crate::canvas::paint::ShaderSpec) {
     use crate::canvas::paint::ShaderSpec;
     let colors = match shader {
@@ -303,27 +276,14 @@ fn clear_shader_colors(shader: &mut crate::canvas::paint::ShaderSpec) {
     }
 }
 
-/// 每条渲染路径取 composite 层 bounds 的策略。这是主树与隐藏子树投影
-/// 之间唯一被允许的差异。
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum LayerBoundsPolicy {
-    /// 主显示树：节点可能进入 3-D 上下文，层 bounds 需为 3-D 外溢让位。
     MainTree,
-    /// 隐藏子树：没有 3-D 上下文，层 bounds 就是 item 的可视 bounds。
     HiddenSubtree,
 }
 
-/// The composite inputs one node contributes to its layer prefix.
-///
-/// Both the main display tree and the hidden-subtree path build one of these
-/// via [`NodeCompositeParams::from_node`] — the single projection from
-/// `DisplayNode` fields — and hand it to [`begin_node_composite`], so the two
-/// paths emit the same Save / transform / layer / mask prefix and the same
-/// reverse suffix. The [`LayerBoundsPolicy`] argument is their only intended
-/// difference.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeCompositeParams<'a> {
-    /// The node's transform — applied between the Save and the layer.
     transform: &'a DisplayTransform,
     opacity: f32,
     blend_mode: BlendMode,
@@ -331,11 +291,8 @@ pub(crate) struct NodeCompositeParams<'a> {
     backdrop_filter_image: Option<&'a ImageFilterSpec>,
     backdrop_blur_sigma: Option<f32>,
     mask_image: Option<&'a crate::style::BackgroundFill>,
-    /// Border radius of the backdrop clip.
     backdrop_radius: BorderRadius,
-    /// Bounds of the composite layer (`None` = unbounded layer).
     layer_bounds: Option<DisplayRect>,
-    /// Bounds the backdrop filter is clipped to (the element rect).
     backdrop_bounds: DisplayRect,
     isolate_subtree: bool,
     subtree_blend: bool,
@@ -343,10 +300,6 @@ pub(crate) struct NodeCompositeParams<'a> {
 }
 
 impl<'a> NodeCompositeParams<'a> {
-    /// `DisplayNode` → composite params 的唯一投影（M4-⑥：主路径与隐藏
-    /// 子树曾各自手填同一组字段，隐藏侧漏过 mask；两路现都走这里）。
-    /// `mask_image` / `backdrop_blur_sigma` 是活语义，两路同样生效；
-    /// `bounds` 是显式的唯一路径差异。
     pub(crate) fn from_node(node: &'a DisplayNode, bounds: LayerBoundsPolicy) -> Self {
         let backdrop_radius = match &node.item {
             DisplayItem::Rect(rect) => rect.paint.border_radius,
@@ -354,10 +307,6 @@ impl<'a> NodeCompositeParams<'a> {
         };
         let layer_bounds = match bounds {
             LayerBoundsPolicy::MainTree => {
-                // A node inside a 3-D context paints outside its own element
-                // rect (a `translateZ` toward the camera magnifies it), so
-                // clipping its layer to `layer_bounds` would cut that overflow
-                // off. Drop the bounds there.
                 if is_3d(&node.transform) {
                     None
                 } else {
@@ -384,9 +333,6 @@ impl<'a> NodeCompositeParams<'a> {
     }
 }
 
-/// The composite frame a node opens. Opaque: callers only hand it back to
-/// [`finish_node_composite`], so the layer/mask bookkeeping stays in one
-/// place.
 pub(crate) struct NodeCompositeFrame {
     layer_state: BackdropLayerState,
     mask_paint: Option<PaintId>,
@@ -394,7 +340,6 @@ pub(crate) struct NodeCompositeFrame {
     backdrop_root: bool,
 }
 
-/// Open a node's composite frame: `Save` → transform → composite layer →
 pub(crate) fn begin_node_composite(
     builder: &mut DrawOpBuilder,
     params: &NodeCompositeParams<'_>,
@@ -436,8 +381,6 @@ pub(crate) fn begin_node_composite(
     }
 }
 
-/// Close a node's composite frame: mask `Restore` + DstIn rect → backdrop
-/// restore → outer `Restore`. The exact reverse of [`begin_node_composite`].
 pub(crate) fn finish_node_composite(builder: &mut DrawOpBuilder, frame: &NodeCompositeFrame) {
     if frame.backdrop_root {
         builder.push(DrawOp::BackdropRootEnd);
@@ -450,20 +393,13 @@ pub(crate) fn finish_node_composite(builder: &mut DrawOpBuilder, frame: &NodeCom
     builder.push(DrawOp::Restore);
 }
 
-/// Whether this node opens a 3-D context of its own, or is transformed into
-/// one its parent opened.
 fn is_3d(transform: &DisplayTransform) -> bool {
     transform.local_m4.is_some() || transform.perspective.is_some() || transform.preserve_3d
 }
 
-/// The 4×4 every node in the current 3-D context inherits.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Space3 {
-    /// Maps this context's local space into the parent's, `z = 0` being the
-    /// plane the enclosing draw-op transform already established.
     abs: Mat4,
-    /// Homography `abs` projects to. `None` when it is exactly the identity,
-    /// which is the common case and lets us skip the `Concat`.
     abs_h: Option<[f32; 9]>,
 }
 
@@ -486,9 +422,6 @@ impl Space3 {
     }
 }
 
-/// A node's accumulated 4×4 in the space its parent's children are drawn in.
-/// The node's own `Translate` is part of it, because `apply_transform` has
-/// already emitted it by the time this runs.
 fn node_abs(space: Space3, transform: &DisplayTransform) -> Option<Space3> {
     let local = transform.local_m4?;
     Some(
@@ -502,8 +435,6 @@ fn node_abs(space: Space3, transform: &DisplayTransform) -> Option<Space3> {
     )
 }
 
-/// CSS `backface-visibility: hidden`: a node whose own 3-D transform turns
-/// its front face away is skipped before it emits any draw ops.
 fn is_backfacing(space: Space3, transform: &DisplayTransform) -> bool {
     if !transform.backface_hidden {
         return false;
@@ -515,8 +446,6 @@ fn is_backfacing(space: Space3, transform: &DisplayTransform) -> bool {
     normal.0[10] <= 0.0
 }
 
-/// Enter a node's own 3-D space: the `Concat` that takes the enclosing draw-op
-/// transform (which already includes this node's `Translate`) to its own.
 fn enter_node_space(ctx: &mut RenderCtx, transform: &DisplayTransform) -> Space3 {
     let parent = ctx.space3;
     let Some(node) = node_abs(parent, transform) else {
@@ -525,15 +454,11 @@ fn enter_node_space(ctx: &mut RenderCtx, transform: &DisplayTransform) -> Space3
     let Some(node_h) = node.abs_h else {
         return parent;
     };
-    // Incremental, so the enclosing `Save`/`Restore` still unwinds it and the
-    // composite-layer bounds keep their meaning.
     let after_translate = parent.compose(Mat4::translate(
         transform.translation_x,
         transform.translation_y,
         0.0,
     ));
-    // `Concat` pre-concatenates (CTM' = CTM · M), so M has to be
-    // inv(CTM) · target, not target · inv(CTM).
     let matrix = match after_translate.abs_h {
         None => node_h,
         Some(parent_h) => match crate::geom::invert3(parent_h) {
@@ -546,11 +471,6 @@ fn enter_node_space(ctx: &mut RenderCtx, transform: &DisplayTransform) -> Space3
     node
 }
 
-/// The space a node's children are drawn in: its own, projected through its
-/// CSS `perspective`, with the depth dropped when it is `transform-style: flat`.
-///
-/// The invariant `abs_h` must keep is *what the draw-op CTM currently holds*,
-/// so every space change that is not already in the CTM has to be pushed here.
 fn child_space(ctx: &mut RenderCtx, node: Space3, transform: &DisplayTransform) -> Space3 {
     let mut space = match transform.perspective {
         Some(distance) if distance > 0.0 => {
@@ -570,8 +490,6 @@ fn child_space(ctx: &mut RenderCtx, node: Space3, transform: &DisplayTransform) 
         _ => node,
     };
     if !transform.preserve_3d {
-        // Flattening only zeroes the z output row, which `to_homography3` never
-        // reads, so the CTM still holds `space.abs_h` unchanged.
         space.abs = space.abs.flatten_depth();
     }
     space
@@ -604,12 +522,6 @@ fn render_scene_op(ctx: &mut RenderCtx, op: &OrderedSceneOp) -> Result<(), Rende
     }
 }
 
-/// Render a node's children in painter's order.
-///
-/// Inside a 3-D context the DOM order is not the visible order: a segment with
-/// a larger projected z is nearer the viewer and must be drawn last. The depth
-/// changes every frame, so the ordering lives here rather than in the build-time
-/// `z_index` sort.
 fn render_children(ctx: &mut RenderCtx, children: &[OrderedSceneOp]) -> Result<(), RenderError> {
     if ctx.space3.abs_h.is_none() {
         for child in children {
@@ -639,8 +551,6 @@ fn render_children(ctx: &mut RenderCtx, children: &[OrderedSceneOp]) -> Result<(
             (depth, child)
         })
         .collect();
-    // Nearer last; ties keep DOM order so the common all-coplanar case is
-    // untouched.
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (_, child) in ordered {
         render_scene_op(ctx, child)?;
@@ -680,8 +590,6 @@ fn render_reused_subtree(ctx: &mut RenderCtx, node: &DisplayNode) -> Result<(), 
         clip_bounds_with_radius(ctx.builder, clip_rect4, &clip.border_radius);
     }
 
-    // Render children dynamically（决策树重建：原 build_subtree 语义 =
-    // 对每个 child 跑一遍 build_scene_op 决策）。
     let children: Vec<OrderedSceneOp> =
         node.children.iter().map(crate::analyze::compositor::build_scene_op).collect();
     render_children(ctx, &children)?;
@@ -718,7 +626,6 @@ fn render_live_subtree(
     let node_space = enter_node_space(ctx, apply_plan.transform);
     ctx.space3 = child_space(ctx, node_space, apply_plan.transform);
 
-    // Transition compositing: render from/to subtrees and blend them
     if let DisplayItem::Timeline(timeline) = &node.item
         && let Some(ref transition) = timeline.transition
         && children.len() == 2
@@ -934,7 +841,6 @@ fn render_transition_composite(
             ctx.builder.push(DrawOp::ReplayRange { range: to_range });
             ctx.builder.push(DrawOp::Restore);
         }
-        // No effect: the incoming scene covers the outgoing one outright.
         TransitionKind::Cut => {
             ctx.builder.push(DrawOp::ReplayRange { range: to_range });
         }
@@ -990,20 +896,14 @@ pub(crate) fn apply_transform(builder: &mut DrawOpBuilder, transform: &DisplayTr
     if transform.transforms.is_empty() {
         return;
     }
-    // A chain carrying a 3-D operator is emitted by `enter_node_space` as one
-    // 4x4 `Concat`; emitting the 2-D operators here as well would apply the
-    // rotation twice.
     if transform.local_m4.is_some() {
         return;
     }
-    // The pivot is the node's static `transform-origin` (default centre). Scale/
-    // rotate/skew anchor here; translations are unaffected.
     let (center_x, center_y) = transform
         .origin
         .point(transform.bounds.width, transform.bounds.height);
 
     for t in transform.transforms.iter() {
-        // 百分比位移在 DisplayTransform 构造期已按边界盒折算成 px 变体。
         match *t {
             Transform::TranslateX { value } => builder.push(DrawOp::Translate { x: value, y: 0.0 }),
             Transform::TranslateY { value } => builder.push(DrawOp::Translate { x: 0.0, y: value }),
@@ -1114,29 +1014,13 @@ pub(crate) fn apply_transform(builder: &mut DrawOpBuilder, transform: &DisplayTr
                     y: -center_y,
                 });
             }
-            // A bare `translateZ` is a no-op on the node's own planar content;
-            // it only moves the plane its children are drawn on, which the
-            // 4×4 stack in `enter_node_space` already did.
             Transform::TranslateZ { .. } => {}
-            // Percent translates are folded to px variants at DisplayTransform
-            // construction (bounds known only there).
             Transform::TranslateXPercent { .. } | Transform::TranslateYPercent { .. } => {}
             Transform::Rotate3 {
                 rotation_x,
                 rotation_y,
                 perspective,
             } => {
-                // GSAP `rotationX`/`rotationY` + `transformPerspective`: GSAP does
-                // NOT emit the CSS chain `perspective(P) rotateX(rx) rotateY(ry)`
-                // — it composes its own matrix3d in which the point hits
-                // rotateX FIRST (M = P·Ry·Rx, the transpose-order of the CSS
-                // list). Verified against the reference render: with rx=6/ry=-7
-                // the two orders diverge by ~5px at ±400px from the pivot, and
-                // the reference raster matches Ry·Rx. `Mat4::rotate3` builds
-                // exactly that matrix and folds the perspective row into `w`.
-                // Emitted as a single column-major `DrawOp::Concat` about the
-                // node's transform-origin (the pivot keeps z=0, so the planar
-                // homography stays exact).
                 builder.push(DrawOp::Translate {
                     x: center_x,
                     y: center_y,

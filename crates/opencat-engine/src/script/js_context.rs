@@ -1,4 +1,3 @@
-//! Engine JS backend selection.
 
 #[cfg(all(feature = "js-v8", feature = "js-quickjs"))]
 compile_error!("select exactly one of js-v8 and js-quickjs");

@@ -1,8 +1,3 @@
-//! Render every frame of a composition as `frame_%04d.png` into a directory.
-//!
-//! The k3diff harness path for machines whose linked ffmpeg lacks a software
-//! H.264 encoder: render PNG sequences, mux them with an external ffmpeg
-//! (`-crf 0`), then run `tools/k3diff.py` on the two videos.
 
 use std::path::Path;
 

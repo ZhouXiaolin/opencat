@@ -37,8 +37,6 @@ struct TextMeasureContext {
     allow_wrap: bool,
 }
 
-/// AbsSizeFix 热启动缓存条目的存活帧数（半秒 @30fps）。过期后由 want 重新
-/// 推导：仍需要的值会再登记（多一趟 solve），不再需要的解除预置。
 const FIX_CACHE_TTL: u64 = 30;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -81,12 +79,6 @@ pub struct LayoutSession {
     root: Option<CachedLayoutNode>,
     cached_layout_tree: Option<LayoutTree>,
     last_layout_size: Option<(i32, i32)>,
-    /// AbsSizeFix 跨帧热启动：上帧收敛的定长（结构未变时 NodeId 稳定）。
-    /// 预置为本帧初始样式后，want 推导与现值一致、不再登记 fix——免去逐帧
-    /// 2–4 趟整树重排（stripe 每帧 17 会话×4 轮=68 次求解的减速根因）。
-    /// 结构重建即清空；want 随输入变化时照常登记并刷新缓存，自纠偏。`seen`
-    /// 只在登记时刷新：超过 `FIX_CACHE_TTL` 帧未登记的条目过期（节点不再
-    /// 产出 fix 时预置不能永久钉住尺寸）。
     fix_cache: HashMap<taffy::NodeId, (Option<f32>, Option<f32>, u64)>,
 }
 
@@ -154,12 +146,8 @@ impl LayoutSession {
             };
             let mut fixes = Vec::new();
             let _ml_cache = crate::text::ml_cache_begin();
-            // 诊断计时挂 debug 开关：std Instant 在 wasm32 平台 panic（无
-            // 时间源），不能无条件取墙钟。
             let layout_debug = crate::env::is("OC_LAYOUT_DEBUG", "1");
             let solve_started = layout_debug.then(std::time::Instant::now);
-            // 热启动预置：上帧收敛的 AbsSizeFix 定长先行写入，首趟 want 即
-            // 与现值一致、不再登记 fix——稳态帧单趟收敛（原本逐帧 2–4 趟）。
             for (node, (width, height, _seen)) in self.fix_cache.iter() {
                 let Ok(style) = self.taffy.style(*node) else {
                     continue;
@@ -183,9 +171,6 @@ impl LayoutSession {
                 viewport,
                 &mut fixes,
             )?;
-            // 静态父盒里的绝对定位盒按真包含块定尺寸（AbsSizeFix）：写成定长
-            // 再排一趟。嵌套时外层改尺寸会改变内层的包含块，逐趟收敛；改写只
-            // 存活于本次求解，结束后恢复原样式，taffy 树始终是声明值。
             let mut originals: Vec<(taffy::NodeId, Style)> = Vec::new();
             let mut fix_rounds = 0usize;
             let mut round_fix_counts: Vec<usize> = Vec::new();
@@ -220,8 +205,6 @@ impl LayoutSession {
                         );
                     }
                     self.taffy.set_style(fix.node, style)?;
-                    // 热启动缓存：登记即刷新（结构重建已清空，陈旧 NodeId 由
-                    // 预置侧的 style() Err 跳过）。
                     self.fix_cache
                         .insert(fix.node, (fix.width, fix.height, frame_ctx.frame as u64));
                 }
@@ -239,15 +222,10 @@ impl LayoutSession {
             for (node, style) in originals {
                 self.taffy.set_style(node, style)?;
             }
-            // 过期条目清除：seen 只在登记时刷新。收敛节点由预置兜住、每
-            // TTL 帧重新登记一次（多一趟 solve，摊销可忽略）；不再产出 fix
-            // 的节点（inset 改 auto 等）最迟 TTL 帧后解除钉住。
             self.fix_cache.retain(|_, (_, _, seen)| {
                 (frame_ctx.frame as u64).saturating_sub(*seen) <= FIX_CACHE_TTL
             });
 
-            // 诊断（`OC_LAYOUT_DEBUG=1`）：每帧求解轮数与墙钟。fix 轮数>0
-            // 表示该帧多跑一整套 taffy 求解+建树（inspector/stripe 减速排查面）。
             if layout_debug {
                 eprintln!(
                     "[layout] frame {} rounds={} fixes={:?} solve_ms={} dirty={}",
@@ -342,11 +320,6 @@ fn measure_node(
                     .width
                     .or(match available_space.width {
                         AvailableSpace::Definite(width) => Some(width),
-                        // CSS min-content sizing: the longest unbreakable run (word).
-                        // taffy consumes this as the flex item's automatic minimum size
-                        // (css-flexbox #min-size-auto); returning INFINITY here makes
-                        // min-content == max-content and defeats flex-shrink entirely
-                        // (shrunk text leaves also keep their single-line height).
                         AvailableSpace::MinContent => {
                             Some(text_min_content_width(&text.text, &text.style, font_db))
                         }
@@ -368,10 +341,6 @@ fn measure_node(
                 height: known_dimensions.height.unwrap_or(measured.height),
             }
         }
-        // Context-less leaves (SvgPath/Lottie/Canvas) have no measurable content:
-        // their box size lives in the taffy style. taffy 0.14 measures leaves in
-        // ContentSize mode, where style sizes are ignored, so echo the known
-        // (style-derived) dimensions back instead of returning zero.
         None => taffy::geometry::Size {
             width: known_dimensions.width.unwrap_or(0.0),
             height: known_dimensions.height.unwrap_or(0.0),
@@ -381,10 +350,6 @@ fn measure_node(
     measured
 }
 
-/// CSS min-content width of a text run: the budget handed to the shaper so it
-/// wraps at every soft wrap opportunity. The word widths here are the initial
-/// split; the shaper's Unicode line breaking (hyphen included) decides the
-/// final unbreakable fragments, matching Chrome's min-content contribution.
 fn text_min_content_width(
     text: &str,
     style: &crate::style::ComputedTextStyle,
@@ -576,8 +541,6 @@ fn text_measure_context_for_element(element: &ElementNode) -> Option<TextMeasure
     }
 }
 
-/// 元素在布局里的实际定位值。CSS 路径（`css_layout` 存在）以 taffy 样式为准，
-/// 其余回落到 NodeStyle。
 fn effective_position(element: &ElementNode) -> Position {
     if let Some(css) = element.style.css_layout.as_ref()
         && css.0.position == taffy::prelude::Position::Absolute
@@ -587,8 +550,6 @@ fn effective_position(element: &ElementNode) -> Position {
     element.style.layout.position
 }
 
-/// CSS 直通腿给定的宽/高（非 auto）。NodeStyle 的 width/height 镜像不含
-/// calc/em 这类尺寸，它们只落在 `css_layout` 里。
 fn css_definite_size(element: &ElementNode) -> (bool, bool) {
     element
         .style
@@ -601,25 +562,12 @@ fn css_definite_size(element: &ElementNode) -> (bool, bool) {
 
 fn taffy_style_for_element(element: &ElementNode) -> Style {
     let layout = &element.style.layout;
-    // 标准直通腿：CSS 路径产出的 taffy 样式整体克隆。border 宽度也已在
-    // `css::to_taffy` 落好（含 thin/medium/thick），不再用 paint 腿的
-    // f32 镜像覆盖——那会把关键字宽度压成 0。固有尺寸（Bitmap/Lottie/
-    // SvgPath、文本测量）由 measure 回调在 size 为 auto 时提供，与浏览器
-    // `width: auto` 语义一致，不在此覆盖。
     if let Some(css) = &element.style.css_layout {
-        // <svg> 的 auto 尺寸回填元素 width/height 属性或 svg intrinsic
-        // （浏览器 width:auto 语义）；CSS 显式尺寸优先，不覆盖。
         let mut style = css.0.clone();
         if !layout.positioned {
             style.inset = taffy::geometry::Rect::zero();
         }
-        // <img> 是 replaced element：两维都 auto 用固有尺寸；只有一维 auto
-        // 时按固有宽高比推出来（浏览器 `width:650px; height:auto` 语义）。
-        // taffy 没有 replaced 语义，不给 aspect_ratio 就会塌成 0。
         if let ElementKind::Bitmap(bitmap) = &element.kind {
-            // `<img width height>` 属性的呈现提示：强于素材固有尺寸，弱于
-            // CSS。缺这条时属性完全落空（s3 的手形光标按素材 32px 排版，
-            // 参考里是 140px）。
             let (iw, ih) = bitmap
                 .attr_size
                 .unwrap_or((bitmap.width as f32, bitmap.height as f32));
@@ -638,13 +586,6 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
             let w_auto = style.size.width.is_auto();
             let h_auto = style.size.height.is_auto();
             if svg.width.is_none() && svg.height.is_none() {
-                // 仅 viewBox（width/height 属性全缺）：无固有尺寸、只有固有
-                // 比例。按比例推 auto 的那一维——浏览器 `width:100%;
-                // height:auto` 的高 = 宽 ÷ 比例；把 viewBox 高度当 px 回填
-                // 会把标志压扁（figma act11 logo）。两维都 auto：SVG2 根元素
-                // 的 `width` 默认取 `100%`（浏览器语义：标志按宿主盒满铺），
-                // 高由比例推出——不落这条，svg 停在 0×0，整张图不画（spacex
-                // 字标/菜单图标全是无尺寸 viewBox-only svg）。
                 if let Some((iw, ih)) = svg.intrinsic_size
                     && iw > 0.0
                     && ih > 0.0
@@ -682,10 +623,6 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
                 }
             }
         }
-        // 行内流容器：taffy 没有 inline 层级。映射成单行 flex row（顶对齐、
-        // 子盒 shrink-to-fit），让 taffy 自己算出行内容的固有宽度（子盒宽之
-        // 和）——父盒的 shrink-to-fit 与居中才拿得到正确尺寸。行内串接的
-        // 最终坐标仍由 build_layout_tree 的行内 pass 定稿。
         if layout.inline_flow {
             style.display = taffy::prelude::Display::Flex;
             style.flex_direction = taffy::prelude::FlexDirection::Row;
@@ -728,7 +665,6 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
                 use taffy::style::MaxTrackSizingFunction;
                 vec![match auto_rows {
                     crate::style::GridAutoRows::Auto => {
-                        // auto = minmax(auto, auto)
                         taffy::geometry::MinMax {
                             min: taffy::style::MinTrackSizingFunction::AUTO,
                             max: MaxTrackSizingFunction::AUTO,
@@ -814,8 +750,6 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
             ..base_style(element)
         },
         ElementKind::Bitmap(bitmap) => {
-            // `<img width height>` 属性的呈现提示不如 CSS 强，但强于素材自身
-            // 的内在尺寸。
             let (default_w, default_h) = bitmap
                 .attr_size
                 .unwrap_or((bitmap.width as f32, bitmap.height as f32));
@@ -864,8 +798,6 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
             }
         }
         ElementKind::Svg(svg) => {
-            // 元素 width/height 属性覆盖 intrinsic；CSS 尺寸在 layout.*
-            // 里已优先（resolve_dimension 第一参），与 image 同序。
             let default_size = svg
                 .intrinsic_size
                 .map(|(w, h)| (Dimension::length(w), Dimension::length(h)))
@@ -917,8 +849,6 @@ fn resolve_grid_axis_placement(
     }
 }
 
-/// 单轴绝对定位求解：`start`/`end` 是 left/right 或 top/bottom，`size` 是元素
-/// 该轴尺寸，`static_pos` 是两侧都为 auto 时的静态位置。None = 交给 taffy 原值。
 fn resolve_abs_axis(
     start: taffy::style::LengthPercentageAuto,
     end: taffy::style::LengthPercentageAuto,
@@ -934,8 +864,6 @@ fn resolve_abs_axis(
         E::Percent(p) => Some(p * base),
         E::Auto => None,
     };
-    // inset 定位的是 margin box：border box 再错开一个 margin（gsap 网格的
-    // `left:50%` + 负 margin 居中写法）。
     if let Some(px) = resolve(start, cb_len) {
         return Some(cb_start + px + margin_start);
     }
@@ -945,30 +873,18 @@ fn resolve_abs_axis(
     Some(static_pos + margin_start)
 }
 
-/// 绝对定位的「包含块」上下文（`docs/html-align/DESIGN.md`）：CSS 规定绝对定位
-/// 元素的包含块是**最近的非 static 祖先**的 padding box，没有就是视口；taffy 一律
-/// 拿直接父盒当包含块。静态父盒高度为 0 时（k3 的 `#dpins`）会把 `bottom` 元素顶到
-/// 画外，所以在这里按浏览器规则重算一次坐标。
 #[derive(Clone, Copy)]
 struct AbsCtx {
-    /// 本元素 border box 左上角的绝对坐标。
     origin: (f32, f32),
-    /// 最近的非 static 祖先的 padding box（绝对坐标）；全 static 链时是视口。
     cb: LayoutRect,
 }
 
-/// 静态父盒里绝对定位盒的尺寸修正：taffy 按直接父盒拉伸/折算它的尺寸，
-/// 父盒是 0 高的静态包装层（`.clip` 一类）时整棵子树塌成 0 高。值是按真
-/// 包含块求出的、写回 taffy `size` 的定长（None = 该轴不改）。
 struct AbsSizeFix {
     node: taffy::NodeId,
     width: Option<f32>,
     height: Option<f32>,
 }
 
-/// 绝对定位盒在真包含块下的该轴 border-box 尺寸：两端 inset 都给定且尺寸
-/// auto 时由包含块拉伸，百分比尺寸按包含块折算；其余与包含块无关（None）。
-/// `pb` 是该轴 padding+border，content-box 时百分比尺寸要加回它。
 fn abs_border_box_len(
     start: taffy::style::LengthPercentageAuto,
     end: taffy::style::LengthPercentageAuto,
@@ -1006,11 +922,6 @@ fn build_layout_tree_at(
     let mut children = Vec::new();
     let taffy_children = taffy.children(node_id)?;
 
-    // Note: in-flow (relative/static) inset offsets are already applied by
-    // taffy itself into `layout.location` (flexbox `main_relative_inset` /
-    // `cross_relative_inset`), and absolute insets by the absolute algorithm.
-    // Do NOT re-apply them here — that would double the offset. Locked by
-    // `relative_inset_offsets_subtree_from_normal_flow_position`.
 
     let mut rect = LayoutRect {
         x: layout.location.x,
@@ -1019,10 +930,6 @@ fn build_layout_tree_at(
         height: layout.size.height,
     };
 
-    // CSS 直通腿的定位以 `css_layout` 为准：NodeStyle 的 position 只在非 CSS
-    // 路径被填，拿它判定会把 `position:absolute` 的 CSS 元素当 static，绝对
-    // 定位包含块整条失效（k3 的 .pin 全落到 (0,0)）。`position: relative` 也是
-    // 包含块（vfx 的 caret 绝对定位在 relative 的 .html-word 里）。
     let positioned =
         element.style.layout.positioned || effective_position(element) != Position::Relative;
     let padding_box = LayoutRect {
@@ -1050,7 +957,6 @@ fn build_layout_tree_at(
         },
     };
 
-    // 子盒 margin（行内排行要计入；taffy 的块布局把它们算进了纵向流）。
     let mut inline_margins: Vec<taffy::geometry::Rect<f32>> = Vec::new();
     for ((_, element_child), taffy_child) in
         ordered_children(element).into_iter().zip(taffy_children)
@@ -1066,13 +972,10 @@ fn build_layout_tree_at(
             child_ctx.cb,
             fixes,
         )?;
-        // 静态父盒不是包含块：按最近非 static 祖先（或视口）重算绝对定位坐标。
         if !positioned
             && effective_position(element_child) == Position::Absolute
             && let Some(css) = element_child.style.css_layout.as_ref()
         {
-            // 尺寸同理按真包含块求：与 taffy 现值不同就登记修正，由
-            // compute_layout_with_font_db 写回样式重排（本趟坐标仍按现尺寸）。
             let child_layout = taffy.layout(taffy_child)?;
             let content_box = css.0.box_sizing == taffy::style::BoxSizing::ContentBox;
             let pb_x = child_layout.padding.left
@@ -1084,7 +987,6 @@ fn build_layout_tree_at(
                 + child_layout.border.top
                 + child_layout.border.bottom;
             let want = |bb: Option<f32>, current: f32, pb: f32| {
-                // 0.5px：taffy 布局取整噪声不触发尺寸修正（同 inline-height）。
                 bb.filter(|bb| (bb - current).abs() > 0.5)
                     .map(|bb| if content_box { (bb - pb).max(0.0) } else { bb })
             };
@@ -1156,9 +1058,6 @@ fn build_layout_tree_at(
         children.push(child);
     }
 
-    // HTML 行内格式化（layout::inline）：taffy 没有 IFC，这里按容器最终内容
-    // 宽把在流子项折行、基线对齐；容器 auto 高度回写 taffy 重排（父盒与后续
-    // 兄弟随之下移）。绝对定位子节点不参与行流，保持 taffy 结果。
     let mut node_baseline = None;
     if element.style.layout.inline_flow && !children.is_empty() {
         node_baseline = inline_formatting_pass(
@@ -1190,9 +1089,6 @@ fn build_layout_tree_at(
     })
 }
 
-/// 取整前的内容盒宽。折行按它判定：像素取整会把收缩适配的盒宽砍掉不足
-/// 1px（1416.95 → 1416），拿取整宽折行，恰好放下的末段就被挤到下一行。
-/// 浏览器的布局单位是 1/64px，折行不受像素网格影响。
 fn unrounded_content_width(layout: &taffy::Layout) -> f32 {
     (layout.size.width
         - layout.border.left
@@ -1202,9 +1098,6 @@ fn unrounded_content_width(layout: &taffy::Layout) -> f32 {
         .max(0.0)
 }
 
-/// 行内流容器的折行排版（见 [`inline`]）：子盒落位、跨行文本片段、容器
-/// auto 高度（与 taffy 现值不同就登记 [`AbsSizeFix`] 重排）。返回容器末行
-/// 基线（相对 rect 顶）。`content_w` 是取整前的内容盒宽。
 #[allow(clippy::too_many_arguments)]
 fn inline_formatting_pass(
     element: &ElementNode,
@@ -1273,11 +1166,6 @@ fn inline_formatting_pass(
     };
     let mut align_width = content_w;
 
-    // CSS §10.3.7 收缩适配：absolute 盒 auto 宽、左 inset 给定、右 inset auto
-    // 时，可用宽 = 包含块 − left − 横向 margin。taffy 的 absolute 量宽传整个
-    // 包含块宽（stripe 的 `left:50%` 标题因此不折行、撑满一整行）。行内流里
-    // 自量 min/max-content 补上：盒宽 = min(max(min-content, 可用宽),
-    // max-content)，折行与 text-align 都按盒宽，盒宽差值登记修正重排。
     let css = element.style.css_layout.as_ref();
     let content_box =
         css.is_some_and(|css| css.0.box_sizing == taffy::style::BoxSizing::ContentBox);
@@ -1403,7 +1291,6 @@ fn inline_formatting_pass(
                 };
                 let last = frags.last().expect("non-empty fragments");
                 child.baseline = Some(last.y - y0 + last.baseline);
-                // 单片段也走片段绘制：不折行、按片段行盒落基线，与排行一致。
                 child.inline_fragments = Some(
                     frags
                         .iter()
@@ -1430,8 +1317,6 @@ fn inline_formatting_pass(
         );
     }
 
-    // 容器 auto 高度 = 行盒高之和。两端 inset 都给定的绝对定位盒由包含块
-    // 拉伸（k3 的 `.tickbox .txt{inset:0}`），高度归 taffy。
     let layout_style = &element.style.layout;
     let (_, css_height) = css_definite_size(element);
     let inset_stretched = effective_position(element) == Position::Absolute
@@ -1443,10 +1328,6 @@ fn inline_formatting_pass(
     {
         let height = top + ifc.height + bottom;
         let height_diff = (height - rect.height).abs();
-        // 阈值 0.5px：taffy 布局取整（layout.size 四舍五入到整像素），fix 值
-        // 与取整值的亚像素差（如 59.904 vs 60.0）永远满足 0.01——循环打满
-        // 上限、每帧全量重登记（stripe 每帧 17 会话×4 轮的减速根因）。
-        // Chrome 同样做布局取整，≤0.5px 视为取整噪声不重排。
         if height_diff > 0.5 || width_fix.is_some() {
             if height_diff > 0.5 {
                 rect.height = height;
@@ -1481,8 +1362,6 @@ fn inline_formatting_pass(
     Some(top + ifc.last_baseline)
 }
 
-/// 文本元素自带横向盒边（padding/border/margin）：作为整体（原子）排行，
-/// 不跨行断开。
 fn has_inline_box_edges(element: &ElementNode) -> bool {
     let zero = taffy::style::LengthPercentage::length(0.0);
     let zero_auto = taffy::style::LengthPercentageAuto::length(0.0);
@@ -1496,9 +1375,6 @@ fn has_inline_box_edges(element: &ElementNode) -> bool {
     })
 }
 
-/// 原子行内盒的基线（相对其 border box 顶）：末个行盒的基线（flex 容器取
-/// 首项）；没有行盒或 overflow 非 visible 时 `None`，按 CSS 落到 margin
-/// box 底边。
 fn atomic_baseline(
     element: &ElementNode,
     node: &LayoutNode,
@@ -1520,7 +1396,6 @@ fn atomic_baseline(
                 &text.text_style,
                 font_db,
             );
-            // 自身折行的文本取末行：行数按盒高折算。
             let lines = (node.rect.height / m.line_height).floor().max(1.0);
             Some((lines - 1.0) * m.line_height + m.baseline)
         }
@@ -1575,7 +1450,6 @@ fn layout_output_fingerprint(
             F32Bits(f.rect.height).hash(&mut local_hasher);
         }
     }
-    // 同一取整盒宽下，取整前的宽不同 = 折行可能不同。
     wrap_width.map(F32Bits).hash(&mut local_hasher);
     let local = local_hasher.finish();
 

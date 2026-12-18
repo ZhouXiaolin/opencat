@@ -123,10 +123,6 @@ pub enum ImageFilterSpec {
         sigma_x: f32,
         sigma_y: f32,
         crop_rect: Option<Rect>,
-        /// Tile the blur input transparently past its bounds (CSS
-        /// `filter: blur()` semantics, where content outside the element
-        /// is transparent). `false` = `Clamp` (backdrop blur, where the
-        /// backdrop edge should extend past the snapshot).
         decal: bool,
     },
     DropShadow {
@@ -135,52 +131,31 @@ pub enum ImageFilterSpec {
         sigma_x: f32,
         sigma_y: f32,
         color: [f32; 4],
-        /// `true` = Skia `drop_shadow`（输出阴影 **并** 保留输入内容，
-        /// 即 CSS `filter: drop-shadow()` 语义）；`false` = `drop_shadow_only`
-        /// （仅阴影；配合外层单独绘制内容）。多个 CSS 阴影的链式语义由
-        /// 渲染层用嵌套 `SaveLayer` 表达：内层输出（影+内容）成为外层
-        /// filter 的输入。
         keep_content: bool,
     },
     ColorFilter(Box<ColorFilterSpec>),
     Compose(Box<ImageFilterSpec>, Box<ImageFilterSpec>),
-    /// SVG `<filter>` 全链（P4）：primitive 扁平表 + result 索引，engine 侧
-    /// 按 in/in2 引用递归展开成 skia filter 树（共享子链重复展开，语义
-    /// 等价——各输入独立从层内容起算）。多元素为 `filter="url(#a) url(#b)"`
-    /// 级联：按序求值，前链输出作为后链的 SourceGraphic。
     Chain(Vec<FilterChainSpec>),
 }
 
-/// SVG filter 的一个 primitive（feXxx）。
-///
-/// PartialEq 走派生（f32 均为解析自 SVG 文本的有限值，无 NaN/-0.0 分歧）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterChainSpec {
     pub primitives: Vec<FilterPrimSpec>,
-    /// 最终输出 primitive 的下标。
     pub output: u16,
-    /// filter region（`<filter x/y/width/height>`，usvg 归一后的 user space）。
-    /// resvg 把 source 光栅化进 region 大小的 pixmap——SourceGraphic 先裁到
-    /// region（region 外透明），blur/卷积的边界衰减由此而来。
     pub source_crop: Option<Rect>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterPrimSpec {
-    /// `x/y/width/height`（primitive subregion，usvg 归一后的 user space）。
     pub crop: Option<Rect>,
-    /// `color-interpolation-filters="sRGB"`。false = linearRGB（SVG 默认），
-    /// engine 在空间切换处插 gamma color filter（resvg 同语义）。
     pub srgb: bool,
     pub kind: FilterPrimKind,
 }
 
-/// primitive 的输入引用（`in`/`in2`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterInput {
     SourceGraphic,
     SourceAlpha,
-    /// primitives 表的下标（只允许向后引用）。
     Prim(u16),
 }
 
@@ -195,20 +170,16 @@ pub enum FilterPrimKind {
         row_major: [f32; 20],
         input: FilterInput,
     },
-    /// feComponentTransfer：四通道函数统一展开成 256 查表
-    /// （engine 走 color_filters::table_argb）。
     ComponentTransfer {
         fns: [TransferFn; 4],
         input: FilterInput,
     },
-    /// op：0 over / 1 in / 2 out / 3 atop / 4 xor / 5 lighter / 6 arithmetic。
     Composite {
         op: u8,
         k: [f32; 4],
         in1: FilterInput,
         in2: FilterInput,
     },
-    /// feConvolveMatrix：edge 0 none / 1 duplicate / 2 wrap。
     ConvolveMatrix {
         order: (u32, u32),
         kernel: Vec<f32>,
@@ -275,14 +246,9 @@ pub enum FilterPrimKind {
     Tile {
         input: FilterInput,
     },
-    /// feImage：引用子树独立光栅化后作为 prim 输出。`subtree` 由 emit 侧以
-    /// 恒等 TS 录制（内容坐标 = 文档 user space）；engine 端把子树渲染进
-    /// region 大小的图（平移 -region.xy），再原样放回 region 位置。resvg
-    /// 的放置矩阵 scale 分量在无旋转组下与 CTM 相消，等价 1:1 平移放置。
     Image {
         subtree: u32,
     },
-    /// feTurbulence：fractal=true 是 fractalNoise，false 是 turbulence。
     Turbulence {
         fractal: bool,
         base_frequency: [f32; 2],
@@ -315,7 +281,6 @@ pub enum LightSpec {
     },
 }
 
-/// feComponentTransfer 的通道函数（feFuncR/G/B/A 的 type）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransferFn {
     Identity,
@@ -349,8 +314,6 @@ pub enum ShaderSpec {
         colors: Vec<[f32; 4]>,
         tile_mode: TileMode,
         local_matrix: Option<[f32; 9]>,
-        /// 停靠点插值空间。CSS Images 4 要求 premul；SVG/resvg
-        /// 是 unpremul（stop-opacity 渐变两端 α 不等时中间色不同）。
         interpolate_premul: bool,
     },
     RadialGradient {
@@ -360,16 +323,9 @@ pub enum ShaderSpec {
         colors: Vec<[f32; 4]>,
         tile_mode: TileMode,
         local_matrix: Option<[f32; 9]>,
-        /// 同 [`ShaderSpec::LinearGradient::interpolate_premul`]。
         interpolate_premul: bool,
-        /// SVG 焦点 `(fx, fy, fr)`（usvg 已归一化到 user space）。`None`
-        /// 表示无焦点偏移，引擎走普通单点 radial；`Some` 走两点锥形
-        /// （焦点圆 → 主圆，与 tiny-skia `RadialGradient` 同语义）。
         focal: Option<[f32; 3]>,
     },
-    /// SVG `feTurbulence` fractal-noise 场。`tile` 为 `Some([w, h])` 时引擎先
-    /// 烘一块瓦片再以 Repeat 平铺（CSS background 语义），瓦片锚定在 `origin`
-    /// （节点盒原点）；`None` 时整个盒子直接铺未拼接的噪声场。
     Turbulence {
         base_frequency: [f32; 2],
         num_octaves: u32,
@@ -377,11 +333,6 @@ pub enum ShaderSpec {
         tile: Option<[f32; 2]>,
         origin: [f32; 2],
     },
-    /// CSS `conic-gradient`（Skia sweep）。`center` 是设备 px；`start/end`
-    /// 是已换算的 Skia 角度（度，0 = +x 轴，y 向下故顺时针增长）——CSS 的
-    /// `from θ`（0 = 12 点方向）换算在生成 spec 时完成（α = θ − 90）。
-    /// stops 均布在 `[start, end]`；repeating 语义由生成侧收缩 `end` 到
-    /// 一个周期并配 `TileMode::Repeat`。
     SweepGradient {
         center: [f32; 2],
         start_angle_deg: f32,
@@ -389,7 +340,6 @@ pub enum ShaderSpec {
         stops: Vec<f32>,
         colors: Vec<[f32; 4]>,
         tile_mode: TileMode,
-        /// 同 [`ShaderSpec::LinearGradient::interpolate_premul`]。
         interpolate_premul: bool,
     },
 }
@@ -648,8 +598,6 @@ impl Hash for ImageFilterSpec {
                 a.hash(state);
                 b.hash(state);
             }
-            // 链较长且 intern 重复率低，长度占位即可（eq→hash 契约仍成立，
-            // 不同链同桶只多一次线性探测）。
             ImageFilterSpec::Chain(c) => c.len().hash(state),
         }
     }

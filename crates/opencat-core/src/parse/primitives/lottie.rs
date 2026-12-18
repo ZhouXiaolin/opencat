@@ -1,13 +1,9 @@
 use crate::media::VideoFrameTiming;
 use crate::style::{NodeStyle, impl_node_style_api};
 
-/// Lottie source locator. Paths are **logical** (document-relative strings), not
-/// host filesystem paths — core never joins a base directory or stores `PathBuf`.
-/// Hosts interpret `Path` against their own document base (FS, VFS, URL).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LottieSource {
     Unset,
-    /// Logical locator (e.g. `"anim/loader.json"`). Not a resolved filesystem path.
     Path(String),
     Url(String),
 }
@@ -33,8 +29,6 @@ impl Lottie {
         self
     }
 
-    /// Set a logical path locator. Accepts any string-like value; does not
-    /// resolve against a filesystem base.
     pub fn path(mut self, path: impl Into<String>) -> Self {
         self.source = LottieSource::Path(path.into());
         self

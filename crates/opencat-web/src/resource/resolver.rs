@@ -1,4 +1,3 @@
-//! Browser-owned resource acquisition and metadata preparation.
 
 use std::sync::Arc;
 
@@ -17,10 +16,7 @@ pub async fn fetch_url(url: &str) -> Result<Vec<u8>> {
     fetch_bytes(url).await
 }
 
-/// Probe image dimensions from raw bytes (host-owned, issue #40).
 fn probe_image(bytes: &[u8]) -> Result<opencat_core::probe::ImageMeta> {
-    // svg 走 usvg 的画布尺寸（width/height/viewBox 归一）；imagesize 不认。
-    // 与 engine probe.rs 同语义。
     if let Some((w, h)) = opencat_core::svg_asset::svg_dims(bytes) {
         return Ok(opencat_core::probe::ImageMeta {
             width: w,
@@ -34,7 +30,6 @@ fn probe_image(bytes: &[u8]) -> Result<opencat_core::probe::ImageMeta> {
     })
 }
 
-/// Probe video metadata from raw bytes (host-owned, issue #40).
 fn probe_video(bytes: &[u8]) -> Result<opencat_core::probe::VideoInfoMeta> {
     use nom_exif::{EntryValue, MediaParser, MediaSource, TrackInfoTag};
 
@@ -69,15 +64,10 @@ fn probe_video(bytes: &[u8]) -> Result<opencat_core::probe::VideoInfoMeta> {
         width,
         height,
         duration_micros,
-        // No author override reaches the web probe layer; `None` decodes from
-        // stream metadata (same default as the engine probe).
         color_matrix: None,
     })
 }
 
-/// Fetch declared media into `blobs` and register metadata on a
-/// [`PreparedResourceCatalog`]. Host-only — never handed to core as a second
-/// catalog type.
 pub async fn preload_requests(
     requests: &ResourceRequests,
     blobs: &mut BlobStore,
@@ -89,10 +79,6 @@ pub async fn preload_requests(
         };
         let bytes = match source {
             ImageSource::Url(url) => fetch_url(url).await?,
-            // engine 语义：本地资产缺失降级为「无图渲染」（engine 的
-            // `local asset not found, rendering without it`）——catalog 不登记
-            // 尺寸，回放期 resolve 为空即跳过该次绘制。vfx 语料的
-            // captures/heygen-mobile/screen-strip.png 就是这样一处缺失。
             ImageSource::Path(path) => match asset_reader::read_path(path).await {
                 Ok(bytes) => bytes,
                 Err(err) => {
@@ -137,11 +123,6 @@ pub async fn preload_requests(
     Ok(())
 }
 
-/// Host-facing catalog JSON for the web app.
-///
-/// Shape (camelCase): `{ assetId: { kind, width?, height?, durationSecs?,
-/// lottieFps?, lottieInFrame?, lottieOutFrame?, lottieDependencies? } }`.
-/// Not a core contract — only a transport shape for JS preview/export helpers.
 pub fn catalog_to_js_json(catalog: &PreparedResourceCatalog) -> Result<String> {
     use serde_json::{Map, Value, json};
 

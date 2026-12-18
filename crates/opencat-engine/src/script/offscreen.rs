@@ -1,16 +1,3 @@
-//! 离屏 canvas 的脚本期 Skia 光栅化。
-//!
-//! `document.createElement('canvas')` 的 2D 命令流由 core
-//! `compile_offscreen_commands` 折叠成规范 `DrawOpFrame` 后到这里：Skia
-//! `surfaces::raster` 离屏重放（与 `fill_pattern_skia` / mask 同一条
-//! `replay_op` 执行链），`read_pixels` 回读 premul RGBA，折回 unpremul
-//! （store 的 `GeneratedImageEntry.rgba` 契约）。
-//!
-//! 媒体面：离屏流里可能引用 generated image（putImageData 产物）与
-//! encoded bytes（drawImage(Image) 的 ScriptImage 展开）。generated 从
-//! store 的 pending 表按 id 取；encoded 用 `MediaContext::encoded_image`
-//! 同款解码。重放完毕的像素经 `register_frame_generated_image` 注册，
-//! 主帧用标准 ImageRect{Generated} 消费——零新 IR op。
 
 use std::collections::HashMap;
 
@@ -25,10 +12,8 @@ use crate::media::video::MediaContext;
 use crate::render::executor::EngineDrawExecutor;
 use crate::render::executor::EnginePreparedFrameMedia;
 
-/// 离屏光栅化错误（engine 绑定层转成 JS 异常文案）。
 pub type OffscreenError = String;
 
-/// 一次离屏重放的媒体准备：generated id → Skia image 的窄索引。
 struct OffscreenMedia {
     inner: EnginePreparedFrameMedia,
 }
@@ -43,7 +28,6 @@ impl OffscreenMedia {
         let mut index = HashMap::new();
         let mut scales = Vec::new();
 
-        // byte table（ScriptImage 内联时 intern 进来）→ Encoded 解码。
         for (start, range) in frame.byte_ranges.iter().enumerate() {
             let begin = range.start as usize;
             let end = begin + range.len as usize;
@@ -64,8 +48,6 @@ impl OffscreenMedia {
             }
         }
 
-        // 流里引用的 generated image（putImageData 产物等）：id 从 ops 收集，
-        // 像素从 store 的 pending 表取（record 时刚注册，必定还在）。
         let mut needed: Vec<GeneratedImageId> = Vec::new();
         collect_generated_ids(&frame.ops, &mut needed);
         for subtree in &frame.subtrees {
@@ -120,7 +102,6 @@ fn collect_generated_ids(ops: &[DrawOp], out: &mut Vec<GeneratedImageId>) {
     }
 }
 
-/// 折叠后的 DrawOpFrame 重放进 (w, h) 离屏面，回读 unpremul RGBA。
 pub fn rasterize_offscreen(
     frame: &DrawOpFrame,
     width: i32,
@@ -142,9 +123,6 @@ pub fn rasterize_offscreen(
         return Err("offscreen rasterize: failed to allocate raster surface".into());
     };
     let mut exec = EngineDrawExecutor::new();
-    // `new()` 的 current_stroke_paint 是 Paint::default()（Fill 样式）；
-    // 描边样式只在 begin_frame 里初始化。不调它，StrokePath 会按 Fill
-    // 重放——开放折线面积为零，整条描边静默消失（pattern 斜线纹理全丢）。
     exec.begin_frame();
     {
         let canvas = surface.canvas();
@@ -156,8 +134,6 @@ pub fn rasterize_offscreen(
     if !surface.read_pixels(&info, &mut pix, info.min_row_bytes(), (0, 0)) {
         return Err("offscreen rasterize: read_pixels failed".into());
     }
-    // read_pixels 拿到的是 premul（与主帧一致）；GeneratedImageEntry.rgba
-    // 契约是 unpremul，折回去。
     for px in pix.chunks_exact_mut(4) {
         let a = px[3] as u32;
         if a == 0 {
@@ -171,9 +147,6 @@ pub fn rasterize_offscreen(
     Ok(pix)
 }
 
-/// 离屏光栅化结果的内容寻址缓存（最近 [`RASTER_MEMO_CAP`] 条）。逐帧重放
-/// 的页面每帧重画同一张画布再读回（three `CanvasTexture` 上传），命令流
-/// 不变时像素必然不变。
 const RASTER_MEMO_CAP: usize = 4;
 
 thread_local! {
@@ -181,7 +154,6 @@ thread_local! {
         Default::default();
 }
 
-/// 便捷封装：store 里的离屏命令流 → 折叠 → 光栅化 → RGBA 字节。
 pub fn rasterize_canvas_commands(
     canvas: &opencat_core::script::mutations::CanvasMutations,
     width: f32,
@@ -194,8 +166,6 @@ pub fn rasterize_canvas_commands(
     let frame =
         opencat_core::render_offscreen::compile_offscreen_commands(canvas, w as f32, h as f32)
             .map_err(|e| format!("offscreen compile: {e}"))?;
-    // 键 = 命令流 + 尺寸 + 引用的 generated 像素（generated 按 id 引用，
-    // id 不担保内容，像素本身进键）。
     let mut hasher = std::hash::DefaultHasher::new();
     canvas.commands.hash(&mut hasher);
     (w, h).hash(&mut hasher);
@@ -229,9 +199,6 @@ pub fn rasterize_canvas_commands(
     Ok((w as u32, h as u32, pix))
 }
 
-/// unpremul RGBA → PNG 字节（内存编码，`write_rgba_png` 的 to_writer 变体：
-/// 先 premul 化——image crate 的 PNG 按 straight alpha 写，这里输入已是
-/// straight/unpremul，直接 from_raw 编码即可）。
 pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, OffscreenError> {
     use image::ImageEncoder;
     let expected = width as usize * height as usize * 4;
@@ -249,7 +216,6 @@ pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, 
     Ok(out)
 }
 
-/// 便捷封装：store 离屏命令流 → 光栅化 → PNG 字节。
 pub fn rasterize_canvas_commands_png(
     canvas: &opencat_core::script::mutations::CanvasMutations,
     width: f32,

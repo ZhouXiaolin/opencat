@@ -1,9 +1,3 @@
-//! web 团队腿：core `OmpTeam` 数据面委托浏览器侧 `__ocOmpExecute`（TS
-//! runner，先主线程单行派发；worker + SAB 版迁入时同一合同不变）。
-//!
-//! 行产出 = 合并 Float64Array（每行单段：头 `[n_slots, n_ovals]` + slots
-//! 四元组（arg/idx/acc/val）+ ovals 七元组），此处按段头切分为
-//! `Vec<RowOut>`——切分语义与 engine `v8_team::run_row` 逐字段同码。
 
 use std::sync::Arc;
 
@@ -14,8 +8,6 @@ use opencat_core::script::omp::{OmpTeam, TeamSched};
 
 pub struct WebOmpTeam;
 
-/// SharedKind → TS runner 的 kind 码。码即判别值（protocol.rs `SharedKind::code`，
-/// TS 表由 schema_gen 生成的 omp-schema.generated.ts 消费——不再手抄表序）。
 fn kind_code(k: SharedKind) -> u32 {
     k.code()
 }
@@ -25,8 +17,6 @@ fn js_err_string(v: &JsValue) -> String {
 }
 
 impl OmpTeam for WebOmpTeam {
-    // TS runner 侧 rebuild_shared 支持描述符重建（omp-runner.ts 递归替换
-    // `{"__ocOmpShared": {slot, len}}` 为真 TypedArray）。
     fn supports_shared(&self) -> bool {
         true
     }
@@ -63,8 +53,6 @@ impl OmpTeam for WebOmpTeam {
         args.push(&JsValue::from(sched.chunk as u32));
         args.push(&sched.num_threads.map_or(JsValue::NULL, |n| n.into()));
 
-        // 失败 throw → Err（调用方毒化降级，原循环照跑）。（9 个实参超出
-        // JsArgs 定参面，走 Reflect.apply。）
         let ret = js_sys::Reflect::apply(&f, &JsValue::UNDEFINED, &args)
             .map_err(|e| format!("__ocOmpExecute: {}", js_err_string(&e)))?;
         let merged = ret
@@ -73,7 +61,6 @@ impl OmpTeam for WebOmpTeam {
         let mut vals = vec![0f64; merged.length() as usize];
         merged.copy_to(&mut vals);
 
-        // 按段头切分（引擎 run_row 同校验：`2 + n*4 + m*7` 恰好耗尽段）。
         let mut rows = Vec::new();
         let mut i = 0usize;
         while i < vals.len() {

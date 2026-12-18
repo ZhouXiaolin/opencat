@@ -1,9 +1,3 @@
-//! V8 适配层（js-openmp §7 trait 的 v8 实现）：每 worker 线程一个独立
-//! isolate，线程独占（建/用/弃同线程，无共享无锁——OwnedIsolate 的
-//! !Send 恰好把这条纪律钉进类型系统）。与主 realm 的 `script/v8.rs`
-//! （V8JsContext）平行——本文件是 omp 面唯一带 v8 类型的模块，切换引擎 =
-//! 重新实现 `protocol::JsWorker` 并让 `global_team()` 指向新工厂
-//! （quickjs 版见 `rq_team.rs`）。
 
 use std::collections::HashMap;
 
@@ -12,8 +6,6 @@ use v8::PinScope;
 use super::protocol::{Bundle, FrameEnv, IsolateWrite, JsWorker, RowOut, SharedBuf, SharedKind};
 use crate::script::v8::ensure_v8_initialized;
 
-/// 从活的 TryCatch 提取 `message\nstack`（v8.rs 同款；宏化因为 TryCatch
-/// 的 isolate 绑定类型不可具名——展开在调用点保持 scope 借用完整）。
 macro_rules! caught {
     ($tc:expr, $context:expr) => {{
         let tc = $tc;
@@ -47,8 +39,6 @@ struct BundleInst {
     row: v8::Global<v8::Function>,
     set_caps: v8::Global<v8::Function>,
     set_prng: v8::Global<v8::Function>,
-    /// 已装载的 capture 帧（args_json 的 Arc 指针指纹）：同帧所有行共享
-    /// 同一 Arc，指针相等 = capture 已装载，跳过 set_caps + JSON 重解析。
     caps_key: Option<std::sync::Arc<str>>,
 }
 
@@ -187,7 +177,6 @@ impl JsWorker for V8Worker {
         ensure_caps(hot, bundles, bundle, scope, env)?;
         let inst = &hot.as_ref().expect("hot bundle").1;
 
-        // 行预采段 → Float64Array（拷贝行段；stride=0 跳过）。
         let mut prng_row = None;
         if env.stride > 0 {
             let lo = row.checked_mul(env.stride).ok_or("prng offset overflow")?;
@@ -214,7 +203,6 @@ impl JsWorker for V8Worker {
             }
         }
 
-        // 行调用 = 单行值实参（capture 已在 IIFE 顶层 let，无需逐行传）。
         let row_fn = v8::Local::new(scope, &inst.row);
         let args = [v8::Number::new(scope, row_val).into()];
         v8::tc_scope!(let tc, scope);
@@ -222,9 +210,6 @@ impl JsWorker for V8Worker {
             return Err(caught!(tc, "row"));
         };
 
-        // 行产出 = 单段 Float64Array：头 [n_slots, n_ovals] + slots 四元组
-        // （arg/idx/acc/val）+ ovals 七元组。copy_contents 一次 memcpy 直读
-        // backing store，无逐元素跨 API。
         let Ok(out) = v8::Local::<v8::Float64Array>::try_from(result) else {
             return Err("row result not f64array".into());
         };
@@ -260,12 +245,6 @@ impl JsWorker for V8Worker {
     }
 }
 
-/// capture 装载：bundle 顶层 let 的帧值。同一帧的所有行共享同一
-/// `Arc<str>`（args_json）——指针相等即已装载，跳过 set_caps 与 JSON
-/// 重解析；换帧（指针不同）才解析一次并按槽序赋值。Prng 槽由 JS 侧
-/// 模板强制赋 `__ocNext`（v_i 占位被忽略）。装载时解析树里的 TypedArray
-/// 描述符（`{"__ocOmpShared": {slot, len}}`）由 [`rebuild_shared`] 从
-/// `env.shared` 换成真 TypedArray。
 fn ensure_caps(
     hot: &mut Option<(std::sync::Arc<str>, BundleInst)>,
     bundles: &HashMap<String, BundleInst>,
@@ -317,10 +296,6 @@ fn ensure_caps(
     Ok(())
 }
 
-/// 解析树里的 TypedArray 描述符 → 从 `env.shared` 重建真 TypedArray：
-/// per-worker 字节克隆 + 独立 backing store（v1 快照语义——行函数对 TA
-/// 的写不出 worker，写回只有 Set/Acc 令牌通道；f64 8 字节对齐由分配器
-/// 保证）。非描述符的容器递归替换成员；描述符字段异常 = 行错误 → 毒化。
 fn rebuild_shared<'s>(
     scope: &mut PinScope<'s, '_>,
     v: v8::Local<'s, v8::Value>,
@@ -337,8 +312,6 @@ fn rebuild_shared<'s>(
         return Err("shared: desc get".into());
     };
     if !dv.is_undefined() {
-        // 描述符节点：字段全由 walker 产出（JSON.parse 面无非 own 键），
-        // 直接解，不猜。
         let Ok(d) = v8::Local::<v8::Object>::try_from(dv) else {
             return Err("shared: desc not object".into());
         };
@@ -406,7 +379,6 @@ fn rebuild_shared<'s>(
         }
         return Ok(v);
     }
-    // plain object：JSON.parse 产物，own enumerable 键逐一换成员。
     let Some(names) = obj.get_own_property_names(
         scope,
         v8::GetPropertyNamesArgs {
@@ -433,14 +405,8 @@ fn rebuild_shared<'s>(
     Ok(v)
 }
 
-/// 进程级常驻团队（惰性：首次 isolate 派发时起线程池）。worker 数 =
-/// CPU 物理核数；引擎切换点 = 这个工厂（js-v8 → 本文件 / js-quickjs →
-/// rq_team.rs——见 Cargo.toml features 注释）。
 pub fn global_team() -> &'static super::team::Team {
     static TEAM: std::sync::LazyLock<super::team::Team> = std::sync::LazyLock::new(|| {
-        // 物理核而非逻辑核：8C/16T 机器上 16 isolate 满载时每行被 SMT
-        // 打包+降频拖慢 ~4.5x（纯 Rust 对照同现象，非引擎锁）——worker
-        // 数钉物理核实测最优（smallpt t8 3.61s vs t16 3.85s）。
         let n = num_cpus::get_physical();
         super::team::Team::new(n, || Box::new(V8Worker::new())).with_shared(true)
     });

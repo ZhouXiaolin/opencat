@@ -1,4 +1,3 @@
-//! HSLA color parsing + HSL→RGB conversion (palette name resolution).
 
 #[derive(Clone, Copy, Debug)]
 pub struct HSLA {

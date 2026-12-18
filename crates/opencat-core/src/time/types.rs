@@ -1,17 +1,10 @@
-//! Newtypes for the public media time contract.
 
-/// Zero-based composition or source frame index.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FrameIndex(pub u32);
 
-/// Frame count (duration expressed as a number of frames at a known rate).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FrameCount(pub u32);
 
-/// Rational frame rate `num / den` frames per second.
-///
-/// Integer fps is `RationalFrameRate::integer(n)`. Non-integer broadcast rates
-/// (e.g. 30000/1001) keep exact arithmetic inside core conversions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RationalFrameRate {
     pub num: u32,
@@ -26,7 +19,6 @@ impl RationalFrameRate {
         }
     }
 
-    /// Build a rate; zero numerator or denominator falls back to 1/1.
     pub const fn new(num: u32, den: u32) -> Self {
         if num == 0 || den == 0 {
             Self { num: 1, den: 1 }
@@ -52,7 +44,6 @@ impl Default for RationalFrameRate {
     }
 }
 
-/// Absolute media or composition timestamp in microseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TimestampMicros(pub u64);
 
@@ -68,7 +59,6 @@ impl TimestampMicros {
     }
 }
 
-/// Non-negative duration in microseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DurationMicros(pub u64);
 
@@ -76,8 +66,6 @@ impl DurationMicros {
     pub const ZERO: Self = Self(0);
 }
 
-/// Half-open timeline range: `[start, start + duration)` when `duration` is
-/// `Some`; open-ended from `start` when `None`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DurationRange {
     pub start: TimestampMicros,
@@ -99,12 +87,10 @@ impl DurationRange {
         }
     }
 
-    /// Exclusive end when a finite duration is set.
     pub fn end(self) -> Option<TimestampMicros> {
         self.duration.map(|d| self.start.saturating_add(d))
     }
 
-    /// Whether `t` falls inside this range (open-ended when duration is None).
     pub fn contains(self, t: TimestampMicros) -> bool {
         if t.0 < self.start.0 {
             return false;

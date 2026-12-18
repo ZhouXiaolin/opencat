@@ -1,4 +1,3 @@
-// 1:1 port of faac/libfaac/stereo.{h,c} — Intensity Stereo + M/S processing.
 
 #![allow(dead_code)]
 
@@ -252,7 +251,6 @@ pub fn aac_stereo(
     thrside *= thrside;
     isthr *= isthr;
 
-    // Pass 1: HCB_NONE init for all coders/groups/bands.
     for chn in 0..maxchan as usize {
         if !channel[chn].present {
             continue;
@@ -268,7 +266,6 @@ pub fn aac_stereo(
         }
     }
 
-    // Pass 2: stereo coding per CPE left-channel.
     for chn in 0..maxchan as usize {
         if !channel[chn].present {
             continue;
@@ -308,8 +305,6 @@ pub fn aac_stereo(
             channel[rch].ms_info.is_present = true;
         }
 
-        // Split coder/channel/spectrum to obtain disjoint &mut references for chn and rch.
-        // Per get_channel_info, paired CPE always has chn < rch.
         let (coder_l, coder_r) = coder.split_at_mut(rch);
         let cl = &mut coder_l[chn];
         let cr = &mut coder_r[0];
@@ -320,7 +315,6 @@ pub fn aac_stereo(
 
         let (chan_l, chan_r) = channel.split_at_mut(rch);
         let ch_l = &mut chan_l[chn];
-        // ch_r unused below — only ch_l holds ms_used. Re-borrow just in case.
         let _ch_r = &mut chan_r[0];
 
         let mut sfcnt = 0i32;

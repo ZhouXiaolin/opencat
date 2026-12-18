@@ -1,9 +1,3 @@
-//! HTML/dist 文档的提取结果装配层。
-//!
-//! core 不是浏览器内核。这里只把 HTML 提取宿主产出的 `{meta, css, tree,
-//! driver}` 装配成视频管线可消费的静态组合树；帧仍由
-//! `frame = f(t)` 驱动，动画仍由 `animate = g(t)` 写入。作者侧 JSX/Remotion
-//! 源码先由 Vite 等打包器编译成 HTML/JS dist，再按标准 HTML 文档导入。
 
 use anyhow::Result;
 use serde_json::Value;
@@ -18,7 +12,6 @@ fn meta_f64(meta: &Value, key: &str, default: f64) -> f64 {
     meta.get(key).and_then(Value::as_f64).unwrap_or(default)
 }
 
-/// 把 HTML 提取结果装配成 [`ParsedComposition`]。
 pub fn from_extract(
     extract: &Value,
     driver: &str,
@@ -57,8 +50,6 @@ pub fn from_extract(
             .unwrap_or(false),
         ..DomDocument::default()
     };
-    // 伪元素规则从**终态** css 抽取（含运行期注入的 `<style>`，CSS-in-JS
-    // 组件库的 `.title:before` 就在那里）；parse 期静态合成只见过文档初稿。
     if let Some(css_text) = extract.get("css").and_then(Value::as_str) {
         doc.pseudo_rules = crate::parse::html::extract_pseudo_rules_lenient(css_text);
     }
@@ -108,7 +99,6 @@ fn tree_audio_from_extract(extract: &Value) -> Result<Vec<DomAudio>> {
     Ok(out)
 }
 
-/// 读取提取结果里的文档字体清单。字体字节由宿主按这里的逻辑路径预取。
 pub fn font_manifest_from_extract(extract: &Value, meta: &Value) -> Result<FontManifest> {
     let mut manifest = FontManifest::default();
     let fonts = match extract.get("fonts").or_else(|| meta.get("fonts")) {

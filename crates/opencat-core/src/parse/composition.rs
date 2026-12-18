@@ -22,8 +22,6 @@ pub struct CompositionAudioSource {
     pub source: AudioSource,
     pub attach: AudioAttachment,
     pub duration_secs: Option<f64>,
-    /// 元素增益（`data-volume`），`None` = 1.0（不乘）。混音端（engine 预混、
-    /// web 混音 adapter）消费；与时长同属组合级权威语义，走 [`AudioPlan`]。
     pub volume: Option<f64>,
 }
 
@@ -59,7 +57,6 @@ pub struct Composition {
     pub frames: u32,
     pub root: Arc<RootComponent>,
     pub audio_sources: Arc<Vec<CompositionAudioSource>>,
-    /// html 前端的构建上下文快照（运行期 appendChild 的子树重建用）。
     pub html_build: Option<std::sync::Arc<crate::parse::document::HtmlBuildCtx>>,
 }
 

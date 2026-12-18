@@ -41,7 +41,6 @@ pub fn max_bitrate(sample_rate: u32) -> u64 {
     (0x2000u64 * 8 * sample_rate as u64) / FRAME_LEN as u64
 }
 
-/// C `lrint()` with default `FE_TONEAREST` rounding mode — round-to-even.
 #[inline]
 pub fn lrint(x: f64) -> i32 {
     x.round_ties_even() as i32

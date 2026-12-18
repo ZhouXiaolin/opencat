@@ -1,4 +1,3 @@
-//! rquickjs backend for [`opencat_core::script::js_context::JsContext`].
 
 use std::sync::{Arc, Mutex};
 
@@ -108,11 +107,6 @@ fn arg_json(value: &Value<'_>) -> anyhow::Result<JsonValue> {
     }
 }
 
-/// `__ocOmpTake(ir, ...args, skeleton)` 的宿主实现（v8.rs 同语义）：任何
-/// 失败都回落 `false`（降级语义 =「pragma 未被编译器处理」），不抛异常。
-/// true = 循环被旁路；reduction 终值非空时改返回折叠值数组（守卫赋
-/// `__ocOmpRed`）。prng 实参是页面函数值，不做 JSON 化——骨架已按原序
-/// 预采进末位的 Float64Array。
 fn omp_take_native<'js>(
     ctx: &Ctx<'js>,
     store: &Store,
@@ -142,8 +136,6 @@ fn omp_take_native<'js>(
         match kind(name) {
             Some("prng") => rest.push(JsonValue::Null), // 函数值不可 JSON 化
             Some("array") => {
-                // 数组槽不过 isolate（copy-in 零字节）：实参以令牌替代，
-                // 写回由 take 产出的 writes 应用到真数组。len 随令牌走。
                 let len = args
                     .get(k + 1)
                     .and_then(|v| Object::from_value(v.clone()).ok())
@@ -156,8 +148,6 @@ fn omp_take_native<'js>(
                 rest.push(serde_json::json!({ "__ocOmpArr": k, "len": len as u64 }));
             }
             Some("ctx") => {
-                // html 通道的 ctx 是垫片 Proxy：Object::get 底层 JS_GetProperty
-                // 走 [[Get]] 陷阱穿透到真 face。take 只需要这两个键。
                 let node = args
                     .get(k + 1)
                     .and_then(|v| Object::from_value(v.clone()).ok())
@@ -201,7 +191,6 @@ fn omp_take_native<'js>(
             }
         }
     }
-    // 末位 = 采集骨架（Float64Array；无采集时是 null）。
     let mut prng: Vec<f64> = Vec::new();
     if let Some(skel) = args.get(n_args + 1)
         && let Ok(typed) = rquickjs::TypedArray::<f64>::from_value(skel.clone())
@@ -226,10 +215,6 @@ fn omp_take_native<'js>(
         ),
         Err(_) => false,
     };
-    // isolate 腿写回：take=true 时按行序把 Set/Acc 四元组应用到真数组
-    // （ES [[Get]]/[[Set]] 语义——JS Array 与 TypedArray 通吃）。此时骨架
-    // 已旁路原循环、prng 已按行预采消耗，应用失败无法干净降级——失败
-    // 路径只为防御（false = fallback 复跑原循环）。
     if taken {
         for w in &writes {
             let Some(obj) = args
@@ -256,8 +241,6 @@ fn omp_take_native<'js>(
             }
         }
     }
-    // reduction 面：take=true 且有 red 终值 → 返回折叠值数组（守卫把它
-    // 赋给 `__ocOmpRed`，else 臂按 ir.reduction 展开序写回页面变量）。
     if taken && !reds.is_empty() {
         return Ok(from_json(ctx, serde_json::json!(reds)).unwrap_or_else(|_| fallback()));
     }
@@ -473,9 +456,6 @@ impl JsContext for RqJsContext {
             let dispatcher: Box<
                 dyn Fn(&mut MutationStore, &str, &[JsonValue]) -> anyhow::Result<JsonValue>,
             > = Box::new(dispatcher);
-            // ctx 以 clone 被 move 进闭包（Ctx 注入参数是调用期 HRTB，与
-            // 注册期 'js 的返回类型无法统一）——from_json 产物借用 clone 的
-            // 生命周期 = 注册 'js，IntoJsFunc 才有具体返回类型。
             let native_ctx = ctx.clone();
             let native = move |name: String, args: Value| -> Result<Value, JsError> {
                 let call_args = match arg_json(&args) {
@@ -744,8 +724,6 @@ impl JsContext for RqJsContext {
             })?;
             globals.set("__ocOmpPrep", prep)?;
 
-            // @omp 循环派发（v8.rs 同语义）：守卫真值 = 数组写回完成。
-            // ctx 同 __opencatCallNative——clone 捕获统一生命周期。
             let omp_store = store.clone();
             let omp_ctx = ctx.clone();
             let take = Function::new(

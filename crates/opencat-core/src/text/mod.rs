@@ -1,4 +1,3 @@
-//! 纯计算文本测量与字形光栅化。不依赖 Skia/平台字体管理，用 cosmic-text + fontdb。
 
 use std::{
     cell::RefCell,
@@ -16,7 +15,6 @@ use hashbrown::HashMap;
 use crate::style::{ComputedTextStyle, GenericFamily, TextAlign, TextTransform};
 use unicode_segmentation::UnicodeSegmentation;
 
-// ── Types ──────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextMeasurement {
@@ -24,14 +22,9 @@ pub struct TextMeasurement {
     pub height: f32,
 }
 
-/// Backend-agnostic glyph data. Outline paths for regular text,
-/// pre-rasterized RGBA bitmaps for color glyphs (e.g., emoji).
 #[derive(Clone, Debug)]
 pub enum GlyphData {
-    /// Vector outline path commands in design units (unscaled).
-    /// `upem` is the font's units-per-em for computing scale at draw time.
     Outline(Vec<Command>, f32),
-    /// Pre-rasterized color bitmap (e.g., emoji glyphs)
     ColorImage {
         rgba: Vec<u8>,
         width: u32,
@@ -41,25 +34,16 @@ pub enum GlyphData {
     },
 }
 
-/// A positioned glyph reference into the deduplicated glyph map.
-///
-/// `cache_key` includes font_size + subpixel bins (used for glyph data lookup).
-/// `outline_key` uses only (font_id, glyph_id) for shared shape caching.
 #[derive(Clone, Debug)]
 pub struct GlyphPosition {
     pub cache_key: u64,
     pub outline_key: u64,
     pub x: f32,
     pub y: f32,
-    /// Unquantized x. cosmic-text bins `x` into 1/4px via CacheKey (see
-    /// `LayoutGlyph::physical`); vectorial output (SVG) needs the raw f32.
     pub x_precise: f32,
-    /// Byte range of the glyph within the original (transformed) text,
-    /// used for text-unit override grouping.
     pub byte_range: Range<usize>,
 }
 
-/// Per-line layout metrics.
 #[derive(Clone, Debug)]
 pub struct TextLine {
     pub y: f32,
@@ -68,61 +52,33 @@ pub struct TextLine {
     pub line_height: f32,
 }
 
-/// Complete text rasterization result with deduplicated glyph data.
-///
-/// Same glyph occurring multiple times in the text is stored only once
-/// in `glyphs`. `lines` references glyphs by `cache_key`.
 #[derive(Clone, Debug)]
 pub struct TextRasterization {
-    /// Deduplicated glyph data keyed by cache_key
     pub glyphs: HashMap<u64, GlyphData>,
-    /// Lines with positioned glyphs
     pub lines: Vec<TextLine>,
-    /// Vertical metrics of the font that actually shaped the first glyph
-    /// (px domain; ascent positive, descent negative). Decoration
-    /// underlines and baseline alignment hang off this — querying the
-    /// family separately can pick a different face than shaping's
-    /// fallback did.
     pub metrics: Option<FontTextMetrics>,
     pub line_height: f32,
 }
 
-/// Vertical font metrics for text decorations and baseline alignment.
-/// Read from post/os2 via swash — the same tables usvg consults.
 #[derive(Clone, Copy, Debug)]
 pub struct FontTextMetrics {
     pub ascent: f32,
     pub descent: f32,
-    /// OS/2 sTypoAscender/sTypoDescender in px, descent positive down.
-    ///
-    /// Browsers position canvas text (`textBaseline`) with these, not with the
-    /// hhea ascent/descent above: Chromium's `top`/`middle`/`bottom` offsets
-    /// are `typo_ascent`, `(typo_ascent - typo_descent) / 2` and
-    /// `-typo_descent`. For a CJK face the two differ by ~0.28 em, which is
-    /// a whole pixel of baseline at 12-16 px.
     pub typo_ascent: f32,
     pub typo_descent: f32,
     pub x_height: f32,
-    /// Baseline to top-of-underline (post.underlinePosition, usually negative).
     pub underline_offset: f32,
-    /// Baseline to top-of-strikeout (os2 yStrikeoutPosition).
     pub strikeout_offset: f32,
-    /// Underline/strikeout stroke thickness (post.underlineThickness).
     pub stroke_size: f32,
-    /// Baseline shift for `sub`/`super` (os2 ySubscriptYOffset /
-    /// ySuperscriptYOffset; swash 不读这两项，usvg 同源直读 os2)。
     pub subscript_offset: f32,
     pub superscript_offset: f32,
 }
 
-// ── Font database ──────────────────────────────────────────────────────────
 
-/// Empty database — default for core and web until the host loads fonts.
 pub fn empty_font_db() -> fontdb::Database {
     fontdb::Database::new()
 }
 
-/// Build a database from raw font bytes and map generic `sans-serif` to `sans_serif_family`.
 pub fn font_db_from_bytes(faces: &[Vec<u8>], sans_serif_family: &str) -> fontdb::Database {
     let mut db = empty_font_db();
     for data in faces {
@@ -132,7 +88,6 @@ pub fn font_db_from_bytes(faces: &[Vec<u8>], sans_serif_family: &str) -> fontdb:
     db
 }
 
-/// Append font bytes to a copy of `db`.
 pub fn extend_font_db(db: &fontdb::Database, extra_faces: &[Vec<u8>]) -> fontdb::Database {
     let mut next = db.clone();
     for data in extra_faces {
@@ -141,7 +96,6 @@ pub fn extend_font_db(db: &fontdb::Database, extra_faces: &[Vec<u8>]) -> fontdb:
     next
 }
 
-/// Load extra directories into a copy of `db`.
 pub fn extend_font_db_with_dirs(db: &fontdb::Database, dirs: &[&str]) -> fontdb::Database {
     let mut next = db.clone();
     for dir in dirs {
@@ -150,13 +104,11 @@ pub fn extend_font_db_with_dirs(db: &fontdb::Database, dirs: &[&str]) -> fontdb:
     next
 }
 
-// ── Per-render font db scope (script canvas text measure) ───────────────────
 
 thread_local! {
     static SCOPED_FONT_DB: RefCell<Option<Arc<fontdb::Database>>> = const { RefCell::new(None) };
 }
 
-/// Run `f` while script bindings use this font database (e.g. `canvas.measureText`).
 pub fn scope_font_db<R>(db: &Arc<fontdb::Database>, f: impl FnOnce() -> R) -> R {
     shape_cache_set_db(db);
     SCOPED_FONT_DB.with(|cell| {
@@ -168,24 +120,14 @@ pub fn scope_font_db<R>(db: &Arc<fontdb::Database>, f: impl FnOnce() -> R) -> R 
 }
 
 thread_local! {
-    /// 帧外脚本时机的兜底库。帧内求值有 `scope_font_db` 精确库；但脚本也会
-    /// 在无 scope 的时机触达文本度量（parse 期顶层 `measureText`、session
-    /// 泵里的 realm flush 回调），此时 scoped 查不到——宿主装载完字体后
-    /// 经 [`set_script_fallback_db`] 注入，避免退回空库（cosmic-text 在
-    /// 零 face 库上 shape 直接 panic，wasm trap 还会泄漏脚本桥的借用
-    /// guard，后续所有 binding 报 already_borrowed）。
     static SCRIPT_FALLBACK_DB: RefCell<Option<Arc<fontdb::Database>>> =
         const { RefCell::new(None) };
 }
 
-/// 宿主注入帧外脚本度量的兜底字体库（engine: html 默认面+系统目录；
-/// web: base faces）。幂等覆盖。
 pub fn set_script_fallback_db(db: Arc<fontdb::Database>) {
     SCRIPT_FALLBACK_DB.with(|cell| *cell.borrow_mut() = Some(db));
 }
 
-/// `Arc` 共享的 scoped 字体库。clone 仅增加引用计数，脚本每次 `measureText` /
-/// `fillText` 不再深拷贝整库。
 fn font_db_for_script() -> Arc<fontdb::Database> {
     SCOPED_FONT_DB
         .with(|cell| cell.borrow().clone())
@@ -322,14 +264,7 @@ fn shape_cache_put_text(key: u64, db: &fontdb::Database, val: TextMeasurement) {
     });
 }
 
-// ── Fallback policy ────────────────────────────────────────────────────────
 
-/// Codepoints with `Emoji_Presentation=Yes` (Unicode 15.1 `emoji-data.txt`, the
-/// same property Chrome's ICU uses). These render as color emoji by default; a
-/// text-presentation glyph requires an explicit `U+FE0F`… the inverse of what a
-/// naive "emoji face first" fallback does to text-default symbols (`✳` U+2733,
-/// `→` U+2192, `▏` U+258F are NOT in this set). Chromium source of truth:
-/// unicode `Emoji` property data; extracted via `\p{Emoji_Presentation}`.
 const EMOJI_PRESENTATION_RANGES: &[(u32, u32)] = &[
     (0x231A, 0x231B),
     (0x23E9, 0x23EC),
@@ -414,8 +349,6 @@ const EMOJI_PRESENTATION_RANGES: &[(u32, u32)] = &[
     (0x1FAEF, 0x1FAF8),
 ];
 
-/// VARIATION SELECTOR-16 — appended to a text-presentation codepoint to force
-/// emoji presentation (`✳︎` → colored emoji), exactly as Chrome treats it.
 const VARIATION_SELECTOR_16: char = '\u{FE0F}';
 
 fn is_emoji_presentation(cp: char) -> bool {
@@ -433,45 +366,16 @@ fn is_emoji_presentation(cp: char) -> bool {
         .is_ok()
 }
 
-/// Does this text contain clusters a browser renders as color emoji (default
-/// emoji presentation, or an explicit VS16)? Granularity is per text, matching
-/// the shaper's per-run fallback list; mixed presentation+text-emoji strings
-/// are a known approximation (both get the emoji-first list).
 fn text_prefers_emoji(text: &str) -> bool {
     text.chars()
         .any(|ch| is_emoji_presentation(ch) || ch == VARIATION_SELECTOR_16)
 }
 
-/// cosmic-text fallback lists ordered for browser parity.
-///
-/// Chrome resolves a missing glyph by walking the CSS font stack, then its
-/// generic tail (`monospace`/`sans-serif`/`serif`), with fontconfig's
-/// preferences: a `'Courier New', monospace` tail metric-aliases to Liberation
-/// Mono (the effective monospace), per-charset sorts put Liberation Sans ahead
-/// of DejaVu Sans for `→`, and glyphs the aliased faces lack (`▾`/`✳`/`↵`/`◆`)
-/// fall through to DejaVu Sans, fontconfig's default-family answer.
-/// cosmic-text's fallback iterator tests glyph coverage as it walks the name
-/// list, so encoding that preference as name order reproduces the browser.
-///
-/// The color-emoji face is hoisted to the front ONLY for texts that contain
-/// default-emoji-presentation clusters or an explicit VS16 — hoisting it
-/// unconditionally would capture text-presentation symbols (`✳`) as color
-/// bitmaps, which is not what a browser does.
 struct ShapingFallback {
     generic: Option<GenericFamily>,
     emoji_first: bool,
 }
 
-/// Common-list order segments; relative order inside a segment follows how
-/// Chromium resolves uncovered glyphs on Linux. Sans: the requested stack's
-/// generic tail hits fontconfig's sans preference (Noto ahead of
-/// Liberation/DejaVu). Mono: a `'X', 'Courier New', monospace` stack never
-/// reaches a real Courier — fontconfig metric-aliases it to Liberation Mono,
-/// which is the effective monospace; glyphs it lacks (▾ ◆ ↵ ✳) go through the
-/// per-character fallback, which fontconfig answers with the default family
-/// (DejaVu Sans — `fc-match sans-serif:charset=<cp>`) before the leftover
-/// mono faces. The six concrete lists below are spelled out literally: no
-/// allocation, and unit tests assert exact browser parity.
 const EMOJI_FALLBACK: &str = "Noto Color Emoji";
 const SANS_FIRST: &[&str] = &[
     "Noto Sans",
@@ -632,14 +536,6 @@ impl Fallback for ShapingFallback {
     }
 }
 
-/// Thread-local `FontSystem` cache.
-///
-/// Building a `FontSystem` deep-clones the whole `fontdb::Database` (~50µs on a
-/// fontconfig-sized db). The shape helpers ran that clone on every text node,
-/// every measure and every canvas `measureText` — hundreds of times per frame.
-/// The db is immutable once prepared, so a cached system stays valid; the cache
-/// keys on `(db address, generic, emoji_first)` and is dropped when the db
-/// changes (a new composition / font set).
 struct FontSystemCache {
     db_ptr: usize,
     entries: Vec<(Option<GenericFamily>, bool, FontSystem)>,
@@ -649,7 +545,6 @@ thread_local! {
     static FONT_SYSTEM_CACHE: RefCell<Option<FontSystemCache>> = const { RefCell::new(None) };
 }
 
-/// Run `f` with a cached `FontSystem` for `(db, generic, emoji_first)`.
 fn with_shape_font_system<R>(
     db: &fontdb::Database,
     generic: Option<GenericFamily>,
@@ -701,7 +596,6 @@ fn with_shape_font_system<R>(
     })
 }
 
-// ── Thread-local swash cache (rasterize_glyphs) ─────────────────────────────
 
 thread_local! {
     static SWASH_CACHE: RefCell<Option<SwashCache>> = const { RefCell::new(None) };
@@ -721,9 +615,7 @@ fn with_swash_cache<R>(f: impl FnOnce(&mut SwashCache) -> R) -> R {
     })
 }
 
-// ── Measurement ────────────────────────────────────────────────────────────
 
-/// 用 cosmic-text 测量文本占用的盒子尺寸。
 pub fn measure_text(
     text: &str,
     style: &ComputedTextStyle,
@@ -787,13 +679,9 @@ pub fn measure_text(
     out
 }
 
-/// 单行（不折行）文本的行盒度量，行内格式化（`layout::inline`）用。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineMeasure {
-    /// 前进宽（含行尾空格）。
     pub width: f32,
-    /// 基线距行盒顶：ascent + 半行距。与 `rasterize_glyphs` 同一 cosmic 排版，
-    /// 同一字符串单独绘制时基线就落在行盒顶 + 此值。
     pub baseline: f32,
     pub line_height: f32,
 }
@@ -840,7 +728,6 @@ pub(crate) fn measure_line_at(
     out
 }
 
-/// 量单行文本的前进宽与行盒基线（不折行，不设宽度下限）。
 pub fn measure_line(
     text: &str,
     style: &ComputedTextStyle,
@@ -873,7 +760,6 @@ pub fn measure_line(
             buffer.shape_until_scroll(font_system, false);
             let line_height =
                 shaped_line_height_px(font_system, &mut buffer, explicit, style.text_px);
-            // 无字形的空行没有 ascent，基线退到行盒中线附近（只影响空 run）。
             let mut out = LineMeasure {
                 width: 0.0,
                 baseline: line_height * 0.5,
@@ -905,13 +791,7 @@ pub fn measure_line(
     out
 }
 
-// ── Glyph rasterization ────────────────────────────────────────────────────
 
-/// os2 表的 ySubscriptYOffset / ySuperscriptYOffset（设计单位，i16 大端，
-/// 偏移 16 / 24）。swash 不读这两项；缺表回退 usvg 同款通用值
-/// （upem/0.2、upem/0.4，Inkscape/librsvg 同源）。
-/// OS/2 `sTypoAscender`/`sTypoDescender` (font units); `None` when absent or
-/// zeroed, in which case the hhea pair above is the only sane source.
 fn os2_typo(font: swash::FontRef) -> Option<(i16, i16)> {
     let t = font.table(swash::tag_from_bytes(b"OS/2"))?;
     if t.len() < 72 {
@@ -940,9 +820,6 @@ fn os2_subsuper(font: swash::FontRef, upem: f32) -> (i16, i16) {
     )
 }
 
-/// CSS `line-height: normal` line box, the way browsers size it: the face's
-/// hhea ascent+descent+lineGap scaled to `size` and rounded to whole px.
-/// Falls back to swash's own metrics (OS/2 typo preferred), then 1.2em.
 fn normal_line_height_px(font: swash::FontRef, size: f32) -> f32 {
     let raw = font.metrics(&[]);
     if raw.units_per_em > 0
@@ -958,10 +835,6 @@ fn normal_line_height_px(font: swash::FontRef, size: f32) -> f32 {
     (m.ascent + m.descent + m.leading).max(1.0)
 }
 
-/// Resolve the line-height for a shaped buffer. `explicit` wins; `None`
-/// (CSS normal) is read off the face that actually shaped the first glyph,
-/// then fed back through [`Buffer::set_metrics`] — shaping itself never
-/// consumes the line-height, only the layout pass does.
 fn shaped_line_height_px(
     font_system: &mut FontSystem,
     buffer: &mut Buffer,
@@ -999,8 +872,6 @@ fn baseline_rounding_px(font: swash::FontRef, size: f32) -> f32 {
     ((a - d) - (a.trunc() - d.trunc() - g.trunc())) * 0.5
 }
 
-/// Rasterize text into backend-agnostic glyph data.
-/// Returns deduplicated glyphs keyed by `cache_key` and positioned per line.
 pub fn rasterize_glyphs(
     text: &str,
     style: &ComputedTextStyle,
@@ -1169,21 +1040,10 @@ pub fn rasterize_glyphs(
     }
 }
 
-// ── Script offscreen surface (canvas drawText / getImageData capability) ───
 
 pub mod surface;
 
-// ── Script text measurement ────────────────────────────────────────────────
 
-/// One element's box in the script-facing coordinate space: the union of the
-/// glyph boxes whose byte ranges overlap the queried range.
-///
-/// SplitText needs boxes in exactly two places — line detection (one box per
-/// top-level child) and CSSPlugin's transform-origin (the wrapper's size). The
-/// renderer already computes glyph positions for the same text, so a box is
-/// that same shaping run, aggregated per byte range. Nothing here is layout:
-/// the box is glyph ink bounds, which is what `getBoundingClientRect` reports
-/// for a text element in a browser too (a tight inline box).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScriptTextBox {
     pub left: f32,
@@ -1192,11 +1052,6 @@ pub struct ScriptTextBox {
     pub height: f32,
 }
 
-/// Aggregate glyph boxes per byte range of `text`.
-///
-/// `origin` is where the shaped block's top-left sits on screen (the element's
-/// laid-out position); `max_width`/`allow_wrap` mirror the renderer's shaping
-/// inputs so line breaks land in the same places.
 pub fn script_text_boxes(
     text: &str,
     style: &crate::style::ComputedTextStyle,
@@ -1271,10 +1126,6 @@ pub fn script_text_boxes(
             }
         }
     }
-    // A range with no ink (a space, a newline) still occupies a line box: the
-    // browser reports the caret box. SplitText skips ranges whose box equals
-    // `_emptyBounds`, and line detection needs the advance, so give such a
-    // range the line's height at its start offset.
     for (index, slot) in boxes.iter_mut().enumerate() {
         if slot.width != 0.0 || slot.height != 0.0 {
             continue;
@@ -1309,7 +1160,6 @@ pub fn script_text_boxes(
     boxes
 }
 
-/// Ink bounds of a glyph outline in em-scaled units, y flipped to screen space.
 fn glyph_outline_bounds(commands: &[cosmic_text::Command], scale: f32) -> (f32, f32, f32, f32) {
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
@@ -1344,14 +1194,10 @@ fn glyph_outline_bounds(commands: &[cosmic_text::Command], scale: f32) -> (f32, 
     (min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
-/// The font database a script binding should shape with.
 pub fn script_font_db() -> Arc<fontdb::Database> {
     font_db_for_script()
 }
 
-/// Measure single-line text width for the script engine canvas API.
-/// Uses the font database from [`scope_font_db`] when inside a render pass.
-/// Returns 0.0 for empty strings.
 pub fn measure_script_text_width(text: &str, font_size: f32, scale_x: f32) -> f32 {
     if text.is_empty() {
         return 0.0;
@@ -1359,8 +1205,6 @@ pub fn measure_script_text_width(text: &str, font_size: f32, scale_x: f32) -> f3
     let line_height = font_size * 1.2;
     let metrics = Metrics::new(font_size, line_height);
     let font_db = font_db_for_script();
-    // Canvas API text carries no style object: default sans class, but still
-    // keep emoji presentation parity for emoji-heavy canvas strings.
     let attrs = Attrs::new().family(cosmic_text::Family::SansSerif);
     with_shape_font_system(&font_db, None, text_prefers_emoji(text), |font_system| {
         let mut buffer = Buffer::new(font_system, metrics);
@@ -1375,15 +1219,8 @@ pub fn measure_script_text_width(text: &str, font_size: f32, scale_x: f32) -> f3
     })
 }
 
-// ── Helpers ────────────────────────────────────────────────────────────────
 
 fn text_attrs<'a>(style: &'a ComputedTextStyle, db: &fontdb::Database) -> Attrs<'a> {
-    // 字面族名不在字体库里时不能直接交给 cosmic——它会让未知族落到
-    // 库里首个 face（可能是 CJK/符号字体，空格前进宽 ~1em，整行断开）。
-    // 与浏览器一致：整条栈都缺时退到通用族。
-    // 先试已解析的族名（字体清单 face），再按 CSS 族栈顺序找第一个
-    // 装在字体库里的族——浏览器就是这么选的，k3 的
-    // `"Inter","Helvetica Neue",Arial,sans-serif` 落到 Arial。
     let installed = |name: &str| {
         db.faces().any(|f| {
             f.families
@@ -1413,8 +1250,6 @@ fn text_attrs<'a>(style: &'a ComputedTextStyle, db: &fontdb::Database) -> Attrs<
     } else {
         0.0
     };
-    // 400 请求在族内有 (400,500) 中间权重 face 时按 Chrome 旧算法落它
-    // （见 `chrome_query_weight`）；通用族由 fontdb 兜底，不走映射。
     let weight = match (&family, style.font_weight.0) {
         (cosmic_text::Family::Name(name), w) => chrome_query_weight(db, name, w),
         (_, w) => w,
@@ -1429,11 +1264,6 @@ fn text_attrs<'a>(style: &'a ComputedTextStyle, db: &fontdb::Database) -> Attrs<
         .letter_spacing(letter_spacing_em)
 }
 
-/// fontdb 0.24 按 CSS Fonts 4 的 `(400..450) && 族内有 500 → 500` 特判选
-/// face；Chrome 实际用旧算法：400 请求落在族内第一个 >400 的 face。
-/// figma 语料的 TT Norms Pro Normal `usWeightClass=450`——浏览器用它，
-/// spec 算法跳 500（字宽 +1.2%，整行文字横向重影）。测量与绘制两侧都在
-/// 查询前把 400 请求映射到族内 (400,500) 区间的最小权重，精确复刻。
 pub(crate) fn chrome_query_weight(db: &fontdb::Database, family_name: &str, weight: u16) -> u16 {
     if weight != 400 {
         return weight;
@@ -1450,14 +1280,12 @@ pub(crate) fn chrome_query_weight(db: &fontdb::Database, family_name: &str, weig
         .unwrap_or(weight)
 }
 
-/// Compute a stable u64 key from a cosmic-text CacheKey.
 pub fn glyph_cache_key(cache_key: &cosmic_text::CacheKey) -> u64 {
     let mut hasher = ahash::AHasher::default();
     cache_key.hash(&mut hasher);
     hasher.finish()
 }
 
-/// Key for the outline path cache — only `(font_id, glyph_id)` matters for shape.
 pub fn glyph_outline_key(cache_key: &cosmic_text::CacheKey) -> u64 {
     let mut hasher = ahash::AHasher::default();
     cache_key.font_id.hash(&mut hasher);
@@ -1473,8 +1301,6 @@ pub fn apply_text_transform(text: &str, transform: TextTransform) -> String {
 }
 
 pub fn compute_line_x_shift(line_w: f32, container_w: f32, align: TextAlign) -> f32 {
-    // 剩余空间为负（内容溢出行盒，宽度揭示式打字机）时，CSS 的
-    // center/right 都退化为 start 对齐——负位移会把字形推出溢出裁剪盒。
     let free = (container_w - line_w).max(0.0);
     match align {
         TextAlign::Left => 0.0,
@@ -1483,7 +1309,6 @@ pub fn compute_line_x_shift(line_w: f32, container_w: f32, align: TextAlign) -> 
     }
 }
 
-/// Split text into grapheme-cluster byte ranges.
 pub fn describe_grapheme_ranges(text: &str) -> Vec<Range<usize>> {
     UnicodeSegmentation::graphemes(text, true)
         .scan(0usize, |offset, grapheme| {
@@ -1494,7 +1319,6 @@ pub fn describe_grapheme_ranges(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Split text into word byte ranges (graheme-based for CJK).
 pub fn describe_text_unit_ranges(
     text: &str,
     granularity: crate::script::TextUnitGranularity,
@@ -1539,7 +1363,6 @@ pub fn ranges_overlap(a: Range<usize>, b: Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
-// ── FontProvider trait ─────────────────────────────────────────────────────
 
 pub trait FontProvider {
     fn font_db(&self) -> &fontdb::Database;
@@ -1573,4 +1396,3 @@ impl FontProvider for DefaultFontProvider {
     }
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────────

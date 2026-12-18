@@ -1,4 +1,3 @@
-//! Thread-local storage for font bytes preloaded from markup `<fonts>`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

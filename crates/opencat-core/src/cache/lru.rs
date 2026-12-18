@@ -128,8 +128,6 @@ where
                 .min_by(|(rank_a, key_a), (rank_b, key_b)| {
                     let weight_a = *self.weights.get(key_a).unwrap_or(&1);
                     let weight_b = *self.weights.get(key_b).unwrap_or(&1);
-                    // +1 avoids rank=0 yielding score=0 regardless of weight.
-                    // Lower score = evicted first: penalizes old (low rank) + heavy (high weight).
                     let score_a = (*rank_a as f64 + 1.0) / (weight_a as f64);
                     let score_b = (*rank_b as f64 + 1.0) / (weight_b as f64);
                     score_a

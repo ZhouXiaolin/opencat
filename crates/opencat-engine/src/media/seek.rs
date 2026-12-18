@@ -1,4 +1,3 @@
-//! Native decoder seek and lane-selection policy.
 
 use crate::media::VideoPreviewQuality;
 

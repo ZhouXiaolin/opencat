@@ -1,4 +1,3 @@
-//! HTTP helpers + [`EngineFetcher`] 实现：reqwest client、cache 命中、字节下载。
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -40,7 +39,6 @@ pub(crate) async fn download_bytes(client: &reqwest::Client, url: &str) -> Resul
     Ok(bytes.to_vec())
 }
 
-/// Engine 端 URL → 字节下载器，内置 cache_dir 命中/写盘。
 pub struct EngineFetcher {
     client: reqwest::Client,
     cache_dir: PathBuf,

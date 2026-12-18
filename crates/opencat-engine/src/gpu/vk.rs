@@ -1,21 +1,8 @@
-//! Vulkan 会话：独立 VkDevice 或 ANGLE 共享 VkDevice 上的 Skia backend。
-//!
-//! `VK_ICD_FILENAMES` 是进程级变量；Skia / ANGLE / wgpu 必须看到同一份
-//! ICD 清单，由宿主统一设置。
-//!
-//! **线程纪律**：Vulkan device 与 queue 非线程安全，会话建与用同线程。
 
 use anyhow::{Result, anyhow};
 use ash::vk::Handle;
 use skia_safe::gpu::vk;
 
-/// 进程级 Vulkan 引导：让 Skia / ANGLE / wgpu 三家看到同一份 ICD。
-///
-/// 只有显式设置 `OC_ANGLE_SWIFTSHADER` 时，才从 `OC_ANGLE_DIR` 推出
-/// `vk_swiftshader_icd.json`。硬件 Vulkan 默认使用系统 ICD。已设的
-/// `VK_ICD_FILENAMES` 不动。
-///
-/// 幂等，可重复调。
 pub fn bootstrap_icd() {
     if std::env::var_os("VK_ICD_FILENAMES").is_some() {
         return;
@@ -35,43 +22,24 @@ pub fn bootstrap_icd() {
         );
         return;
     }
-    // ICD json 的 library_path 必须是绝对路径：相对路径只在 CWD 恰好匹配时
-    // 生效（Vulkan loader 按 CWD 解析相对路径）。
     unsafe {
         std::env::set_var("VK_ICD_FILENAMES", &icd);
     }
     tracing::debug!(icd = %icd.display(), "已设 VK_ICD_FILENAMES");
 }
 
-/// 建好的 Vulkan 会话：持 device/queue 句柄与 Skia 的 backend 上下文。
-///
-/// `BackendContext` 借用 `get_proc` 闭包，二者必须同生命周期。闭包要
-/// 捕获 `ash::Instance`（device 的 proc 解析走它），而 `BackendContext`
-/// 又要借用闭包——这是自引用。解法：把两者放进同一个 `Box`，用
-/// `Box::leak` 把该分配延长到 `'static`（会话销毁时随进程结束回收，
-/// 代价是一小块永不释放的内存）。
 pub struct VkSession {
     inner: Box<SessionInner>,
 }
 
-/// 会话内部结构：`get_proc` 闭包与借用它的 `BackendContext` 同处一个
-/// 分配里。
 struct SessionInner {
-    /// 自建 instance/device 的所有权（[`VkSession::new`] 路径）。ANGLE
-    /// 句柄路径（[`VkSession::from_angle`]）为 `None`——两边资源都归
-    /// ANGLE 所有，**绝不销毁**。
     owned: Option<OwnedSession>,
-    /// 物理设备句柄（Skia 的 backend context 引用它）。
     physical_device: vk::PhysicalDevice,
-    /// 队列句柄。
     queue: vk::Queue,
-    /// 队列族索引。
     queue_index: usize,
-    /// Skia 的 Vulkan backend 上下文（引用上面的句柄）。
     backend: vk::BackendContext<'static>,
 }
 
-/// [`VkSession::new`] 自建资源的所有权。
 struct OwnedSession {
     _instance: std::sync::Arc<ash::Instance>,
     _device: ash::Device,
@@ -80,25 +48,16 @@ struct OwnedSession {
 impl Drop for SessionInner {
     fn drop(&mut self) {
         if self.owned.is_none() {
-            // ANGLE 借来的 device：Skia 析构前 device 必须还活着——
-            // 「渲染会话先于 GL 会话析构」的字段序保证这一点。若 display
-            // 被提前 eglTerminate（见 FrameRenderer::new 的会话遮蔽修复），
-            // VMA destroy 会撞已销毁的 device（lvp 实测 ICD 内解引用）。
         }
-        // owned 的 instance/device 由字段顺序自动 drop；ANGLE 路径无事可做。
         let _ = &self.owned;
     }
 }
 impl VkSession {
-    /// 建 Vulkan 会话并交给 Skia 建立 backend 上下文。
-    ///
-    /// `VK_ICD_FILENAMES` 决定加载哪个 ICD；调用方负责设好。
     pub fn new() -> Result<Self> {
         bootstrap_icd();
         let entry = unsafe { ash::Entry::load() }
             .map_err(|e| anyhow!("Vulkan loader 加载失败（检查 VK_ICD_FILENAMES）: {e}"))?;
 
-        // Vulkan 1.1 是 Skia 的最低要求（Skia 侧 BackendContextBuilder 明确写明）。
         let app_name = ash::vk::ApplicationInfo::default()
             .application_name(c"opencat")
             .application_version(1)
@@ -109,9 +68,6 @@ impl VkSession {
         let instance = unsafe { entry.create_instance(&create_info, None) }
             .map_err(|e| anyhow!("Vulkan create_instance 失败: {e}"))?;
 
-        // 物理设备：默认优先硬件 GPU。只有显式要求 SwiftShader 时，
-        // 才要求软件 device；此时选不到软件 device 必须报错，不能静默
-        // 落到硬件。
         let phys = unsafe { instance.enumerate_physical_devices() }
             .map_err(|e| anyhow!("Vulkan enumerate_physical_devices 失败: {e}"))?;
         let devices: Vec<_> = phys
@@ -137,14 +93,12 @@ impl VkSession {
             tracing::debug!(device = %name, ?kind, "vulkan 物理设备");
         }
 
-        // 队列族：Skia 要 graphics 队列。
         let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
         let queue_index = families
             .iter()
             .position(|f| f.queue_flags.contains(ash::vk::QueueFlags::GRAPHICS))
             .ok_or_else(|| anyhow!("Vulkan 无 graphics 队列族"))? as u32;
 
-        // device + queue。
         let priority = [1.0f32];
         let queue_info = ash::vk::DeviceQueueCreateInfo::default()
             .queue_family_index(queue_index)
@@ -155,10 +109,6 @@ impl VkSession {
             .map_err(|e| anyhow!("Vulkan create_device 失败: {e}"))?;
         let queue = unsafe { device.get_device_queue(queue_index, 0) };
 
-        // 自引用：先把闭包与句柄放进 Box，再把 Box 泄漏成 'static，
-        // 这样 BackendContext 能安全借用闭包。
-        // instance 被闭包捕获（device 的 proc 解析走它），所以用 Arc
-        // 与结构体字段共享同一个 instance。
         let instance = std::sync::Arc::new(instance);
         let instance_handle = instance.handle();
         let device_handle = device.handle();
@@ -182,9 +132,6 @@ impl VkSession {
             }
         };
 
-        // Box::leak 先给闭包一个稳定的 'static 地址，再建 backend。
-        // `new_builder` 收 `&impl GetProc`（Sized），所以这里传具体类型
-        // 的引用，不擦成 trait object。
         let get_proc: &'static _ = Box::leak(Box::new(get_proc));
 
         let backend = unsafe {
@@ -197,9 +144,6 @@ impl VkSession {
                     queue_index as usize,
                 ),
                 get_proc,
-                // ANGLE 把 device 钉在低 API 版本（lavapipe 上 1.2+ 函数
-                // 全 NULL）。Skia 的 1.1 面够用（SwiftShader 同款验证过），
-                // 显式声明，避免 Skia 按 1.2 要求解析不存在的入口。
                 Some(vk::Version::new(1, 1, 0)),
             )
             .build()
@@ -219,39 +163,22 @@ impl VkSession {
         })
     }
 
-    /// 物理设备句柄（导入纹理等需要）。
     pub fn physical_device(&self) -> vk::PhysicalDevice {
         self.inner.physical_device
     }
 
-    /// 队列句柄。
     pub fn queue(&self) -> vk::Queue {
         self.inner.queue
     }
 
-    /// 队列族索引。
     pub fn queue_index(&self) -> usize {
         self.inner.queue_index
     }
 
-    /// Skia 的 Vulkan backend 上下文。
     pub fn backend(&self) -> &vk::BackendContext<'static> {
         &self.inner.backend
     }
 
-    /// 从 ANGLE 交出的 Vulkan 句柄建 Skia 会话（零拷贝的前提）。
-    ///
-    /// **为什么不能用 [`VkSession::new`]**：ANGLE 的 Vulkan 后端自己建
-    /// instance/device；Skia 若另建一套，两边就是不同的 `VkDevice`——
-    /// image 内存无法跨 device 共享，「ANGLE 导出 VkImage → Skia 导入」
-    /// 直接不成立。这个构造器把 Skia 的 backend 上下文直接建在 ANGLE 的
-    /// device 与 queue 上，两边共享同一份资源。
-    ///
-    /// 句柄所有权仍在 ANGLE：这里只借用，不销毁。get_proc 经由进程内
-    /// **ANGLE 自己的 `vkGetInstanceProcAddr`**（`EGL_VULKAN_GET_INSTANCE_
-    /// PROC_ADDR`）解析——绝不能用 ash 加载的系统 loader：ANGLE 的
-    /// instance 由 ANGLE 自带的 libvulkan 创建，跨 loader 调用直接段错误
-    /// （实测 Skia 在 vkEnumerateDeviceExtensionProperties 内崩）。
     pub fn from_angle(handles: &super::angle::AngleVulkanHandles) -> Result<Self> {
         let instance = ash::vk::Instance::from_raw(handles.instance as u64);
         let physical = ash::vk::PhysicalDevice::from_raw(handles.physical_device as u64);
@@ -266,17 +193,6 @@ impl VkSession {
             unsafe extern "system" fn(ash::vk::Instance, *const i8) -> *const std::ffi::c_void;
         let gipa: PfnGetInstanceProcAddr =
             unsafe { std::mem::transmute(handles.get_instance_proc_addr) };
-        // 全局命令兜底：ANGLE 的 gipa 是 libGLESv2 内部的 dispatch（ANGLE
-        // 的 Vulkan 后端编译在 libGLESv2 里），不认全局命令（返回 NULL，
-        // Skia 会直接调用 → 段错误）。全局命令**不带任何 ANGLE 句柄参数**，
-        // 用任一 Vulkan loader（优先进程内已加载的 libvulkan.so.1）解析都
-        // 语义等价。**仅白名单命令走这条路**——instance/device 级函数若
-        // gipa 拒绝，用别的 loader 解析会跨 loader 段错误（实测），宁可
-        // 返回 NULL 让 Skia 走降级。
-        /// Windows：解析与 ANGLE libEGL 同目录的 vulkan-1.dll。ANGLE 用
-        /// 绝对路径加载自带的 loader，`LoadLibraryA("vulkan-1.dll")` 走标准
-        /// 搜索序会命中 System32 的系统 loader——device 句柄不是它注册的，
-        /// 其 gdpa 一调就段错误（实测）。必须用 ANGLE 同目录的那份。
         #[cfg(target_os = "windows")]
         fn angle_loader() -> windows_sys::Win32::Foundation::HMODULE {
             use windows_sys::Win32::System::LibraryLoader as W;
@@ -337,8 +253,6 @@ impl VkSession {
             }
             #[cfg(target_os = "windows")]
             unsafe {
-                // 优先 ANGLE 同目录的 loader（与 device 句柄同源）；全局
-                // 命令语义与 loader 无关，但用同一份最稳。
                 let mut handle = (angle_loader)();
                 if handle.is_null() {
                     handle = windows_sys::Win32::System::LibraryLoader::LoadLibraryA(
@@ -364,16 +278,8 @@ impl VkSession {
                 std::ptr::null()
             }
         };
-        // device 句柄由 ANGLE 自带 loader 注册。设备级函数走同一个 loader
-        // 的 vkGetDeviceProcAddr，避免混合 dispatch。
         type PfnGetDeviceProcAddr =
             unsafe extern "system" fn(ash::vk::Device, *const i8) -> *const std::ffi::c_void;
-        // loader 级 gdpa：**不能**经 ANGLE gipa 取——ANGLE 对部分 device
-        // 命令有自己的 interpose（trace 里 vkQueueSubmit 与其他函数来自
-        // 不同模块），Skia/VMA 拿到混合 dispatch 后析构崩在 ICD 内。
-        // 直接 dlsym 真实 loader（ANGLE 自带 libvulkan.so.1 / vulkan-1.dll，
-        // 进程内已加载）的 vkGetDeviceProcAddr，device 句柄本就是它注册的，
-        // 函数表单一。
         let loader_gdpa: Option<PfnGetDeviceProcAddr> = unsafe {
             #[cfg(target_os = "linux")]
             {
@@ -455,7 +361,6 @@ impl VkSession {
                     let p = match loader_gdpa {
                         Some(f) => f(device, name.as_ptr() as *const i8),
                         None => {
-                            // 无 loader 可用（理论上不发生）：退回 ANGLE dispatch。
                             let p = gipa(instance, c"vkGetDeviceProcAddr".as_ptr());
                             if p.is_null() {
                                 std::ptr::null()
@@ -485,8 +390,6 @@ impl VkSession {
                     queue_index as usize,
                 ),
                 get_proc,
-                // ANGLE 实例钉在 Vulkan 1.1；显式声明 1.1 面，Skia 便不
-                // 再索要 loader 门控成 NULL 的 1.2/1.3 核心入口。
                 Some(vk::Version::new(1, 1, 0)),
             )
             .build()
@@ -553,7 +456,6 @@ fn choose_physical_device(
         .ok_or_else(|| anyhow!("Vulkan 无可用物理设备"))
 }
 
-/// ANGLE 导出 image 的元数据（从写回的 `VkImageCreateInfo` 解析）。
 #[derive(Debug)]
 pub struct AngleVkImageMeta {
     pub format: u32,
@@ -564,9 +466,6 @@ pub struct AngleVkImageMeta {
 }
 
 impl super::angle::AngleVulkanImage {
-    /// 解析 ANGLE 写回的 `VkImageCreateInfo`。
-    ///
-    /// ANGLE 按标准 Vulkan 布局写整个结构体；用 ash 的同型定义解引用。
     pub fn meta(&self) -> Result<AngleVkImageMeta> {
         let info = unsafe {
             (self.create_info.as_ptr() as *const ash::vk::ImageCreateInfo)
@@ -589,18 +488,6 @@ impl super::angle::AngleVulkanImage {
     }
 }
 
-/// 把 ANGLE 的 GL 纹理（流输出）零拷贝导入为 Skia image。
-///
-/// 路径：`export_vulkan_image` 拿 VkImage → 解析 create info → 包成 Skia 的
-/// Vulkan backend texture。Skia 的 device 必须来自 [`VkSession::from_angle`]
-/// （同一个 `VkDevice`），否则导入无意义。
-///
-/// layout 取 ANGLE 报告的 `initialLayout`；报告 UNDEFINED（ANGLE 未填或
-/// 版本差异）时按 SHADER_READ_ONLY_OPTIMAL 兜底——导出的采样纹理最终都
-/// 停在这个布局。
-///
-/// image 的内存归 ANGLE 的 GL 纹理所有（alloc 留空），调用方保证纹理在
-/// 采样期内存活（合成完成前不删）。
 pub fn import_stream_texture(
     skia: &mut skia_safe::gpu::DirectContext,
     native: crate::gpu::NativeTexture,
@@ -639,7 +526,6 @@ pub fn import_stream_texture(
     let backend_tex = unsafe {
         backend_textures::make_vk((width as i32, height as i32), &info, "gpu-stream-output")
     };
-    // ANGLE 的 GL 纹理是 bottom-left 原点（FBO 行序自底向上），与导入路径一致。
     images::borrow_texture_from(
         skia,
         &backend_tex,

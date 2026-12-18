@@ -1,4 +1,3 @@
-//! opencat-core — 纯数据 + trait + 算法，零 IO/平台依赖。
 
 pub mod ablate;
 pub(crate) mod analyze;

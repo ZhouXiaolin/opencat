@@ -19,40 +19,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Render a composition file to MP4, or to a single PNG frame.
     Render {
-        /// Input HTML/dist composition document.
         input: PathBuf,
-        /// Output path. Defaults to `out/<stem>.mp4`; a `.png` path renders one frame.
         output: Option<String>,
-        /// Frame index — only honored when `output` ends with `.png`.
         frame: Option<u32>,
-        /// Directory for relative asset paths (`assets/fonts/...`). Defaults to
-        /// the input file's directory. Set it when the input is a build artifact
-        /// living outside the project (e.g. `dist/index.html`).
         #[arg(long, value_name = "DIR")]
         base_dir: Option<PathBuf>,
-        /// Render only these frames as a PNG sequence into the `output`
-        /// directory (`frame_%04d.png`): `start:end[:step]` (end exclusive) or
-        /// a comma list. One extraction serves every listed frame.
         #[arg(long, value_name = "SPEC")]
         frames: Option<String>,
-        /// Render only frames `start:end` (end exclusive) into a video-only
-        /// MP4 segment (debug aid for the parallel pipeline).
         #[arg(long, value_name = "START:END", hide = true)]
         segment: Option<String>,
     },
-    /// Preview a composition in a native window (looped playback with audio).
     View {
-        /// Input HTML/dist composition document — the same artifact `render`
-        /// consumes (usually the compiled `dist/index.html`).
         input: PathBuf,
-        /// Directory for relative asset paths (`assets/fonts/...`). Defaults to
-        /// the input file's directory. Set it when the input is a build artifact
-        /// living outside the project (e.g. `dist/index.html`).
         #[arg(long, value_name = "DIR")]
         base_dir: Option<PathBuf>,
-        /// Preview scale (0, 1]. Defaults to 1.0 (composition resolution).
         #[arg(long)]
         scale: Option<f32>,
     },
@@ -78,9 +59,6 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Preserve the legacy bare-invocation form (`opencat input.html …`) by injecting the
-/// implicit `render` subcommand when the first argument is not itself a known
-/// subcommand or a help/version flag.
 fn default_render_subcommand(mut args: Vec<OsString>) -> Vec<OsString> {
     let inject = match args.get(1).and_then(|s| s.to_str()) {
         Some("render") | Some("view") | Some("help") | Some("-h") | Some("--help") | Some("-V")

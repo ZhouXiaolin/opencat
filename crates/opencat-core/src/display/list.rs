@@ -31,20 +31,11 @@ pub struct DisplayTransform {
     pub translation_y: f32,
     pub bounds: DisplayRect,
     pub transforms: Vec<crate::style::Transform>,
-    /// Static anchor (fractions of `bounds`) that `transforms` pivot around.
     pub origin: crate::style::TransformOrigin,
-    /// This node's own transform chain as one 4×4, in the node's local space
-    /// (origin at its top-left). `None` when the chain is purely 2-D — the
-    /// renderer then takes the cheap `DrawOp` path.
     pub local_m4: Option<crate::geom::Mat4>,
-    /// CSS `perspective` on this node, applied to its children's 3-D space.
     pub perspective: Option<f32>,
-    /// CSS `transform-style: preserve-3d`.
     pub preserve_3d: bool,
-    /// CSS `backface-visibility: hidden`.
     pub backface_hidden: bool,
-    /// Rotation-only part of `local_m4`. `backface-visibility` must ignore
-    /// `translateZ`, which moves a face without turning it away.
     pub rotation_m4: Option<crate::geom::Mat4>,
 }
 
@@ -71,27 +62,14 @@ pub struct TextDisplayItem {
     pub bounds: DisplayRect,
     pub text: String,
     pub style: ComputedTextStyle,
-    /// `background-clip: text` — resolved background layers to paint through
-    /// the glyph outlines instead of `style.color`. `None` = normal solid text.
     pub text_fill: Option<Vec<crate::style::BackgroundFill>>,
-    /// Box the `text_fill` layers map over, in this item's coordinates. Set
-    /// when the layers come from a `background-clip: text` ancestor (the
-    /// ancestor's box); `None` = the text's own glyph-run box.
     pub text_fill_box: Option<DisplayRect>,
-    /// Node background painted as the inline box behind the glyphs (CSS
-    /// `background` on a text element — pill/badge chips). Empty when the
-    /// layers are routed into `text_fill` (`background-clip: text` paints no
-    /// box) or the node carries no background.
     pub background: Vec<crate::style::BackgroundFill>,
     pub background_border_radius: crate::style::BorderRadius,
     pub background_blend_mode: BlendMode,
     pub allow_wrap: bool,
     pub truncate: bool,
-    /// 自身折行的基准宽：布局测量用的取整前盒宽（见 `LayoutNode::wrap_width`）。
-    /// `bounds.width` 是取整后的绘制盒宽，只管对齐与背景。
     pub wrap_width: f32,
-    /// 行内流里的逐行片段（相对 `bounds` 原点）：存在时逐片段单行绘制，
-    /// 不再按 `wrap_width` 折行。
     pub fragments: Option<std::sync::Arc<[crate::layout::tree::TextFragment]>>,
     pub drop_shadow: Vec<DropShadow>,
     pub text_shadows: Vec<TextShadow>,
@@ -145,8 +123,6 @@ pub struct BitmapDisplayItem {
 pub struct DrawScriptDisplayItem {
     pub bounds: DisplayRect,
     pub commands: std::sync::Arc<Vec<crate::script::canvas_op::CanvasOp>>,
-    /// HTML 画布位图 → CSS 盒的缩放（盒尺寸与位图相同时为 None）。命令流在
-    /// 位图空间作画；画布坐标系（filter 长度的解释空间）= 本缩放之后。
     pub bitmap_scale: Option<(f32, f32)>,
     pub drop_shadow: Vec<DropShadow>,
     pub hidden_subtree: Vec<crate::display::tree::HiddenChildDisplayNode>,
@@ -157,8 +133,6 @@ crate::fp_struct! {
     #[derive(Clone, Debug, Default)]
     pub struct RectPaintStyle {
         pub background: Vec<BackgroundFill> => [Paint],
-        // blend_mode / background_blend_mode 是绘制输入（进 OCIR），3b 补进
-        // Paint 维。
         pub blend_mode: BlendMode => [Paint],
         pub background_blend_mode: BlendMode => [Paint],
         pub border_radius: BorderRadius => [Paint],
@@ -168,7 +142,6 @@ crate::fp_struct! {
         pub border_bottom_width: Option<f32> => [Paint] opt_bits,
         pub border_left_width: Option<f32> => [Paint] opt_bits,
         pub border_color: Option<ColorToken> => [Paint],
-        /// 分边颜色（top/right/bottom/left），`None` 的边走 `border_color`。
         pub border_top_color: Option<ColorToken> => [Paint],
         pub border_right_color: Option<ColorToken> => [Paint],
         pub border_bottom_color: Option<ColorToken> => [Paint],
@@ -192,7 +165,6 @@ crate::fp_struct! {
         pub border_bottom_width: Option<f32> => [Paint] opt_bits,
         pub border_left_width: Option<f32> => [Paint] opt_bits,
         pub border_color: Option<ColorToken> => [Paint],
-        /// 分边颜色（top/right/bottom/left），`None` 的边走 `border_color`。
         pub border_top_color: Option<ColorToken> => [Paint],
         pub border_right_color: Option<ColorToken> => [Paint],
         pub border_bottom_color: Option<ColorToken> => [Paint],
@@ -225,16 +197,12 @@ pub struct SvgPathDisplayItem {
     pub view_box: [f32; 4],
 }
 
-/// `<svg src>` / `<svg inline>` 显示项：文件路径或内联 markup 在渲染时经
-/// `render::svg` 的缓存入口展开（PLAN §4）。
 #[derive(Clone, Debug)]
 pub struct SvgDisplayItem {
     pub bounds: DisplayRect,
     pub src: std::path::PathBuf,
     pub inline: Option<std::sync::Arc<str>>,
     pub preserve_aspect_ratio: Option<String>,
-    /// 按视口裁剪内容。内联 svg 的浏览器默认（UA 样式 `svg:not(:root)
-    /// {overflow:hidden}`）是裁；作者显式 `overflow: visible` 时置 false。
     pub clip_overflow: bool,
 }
 

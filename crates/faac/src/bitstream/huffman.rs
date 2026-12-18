@@ -1,4 +1,3 @@
-// Huffman code tables and encoder — merged from huffdata.c and huff2.c.
 
 #![allow(dead_code)]
 
@@ -1421,12 +1420,10 @@ pub static BOOK12: [Hcode32; 2 * SF_DELTA as usize + 1] = [
     h32(19, 524275),
 ];
 
-// --- Huffman encoding --------------------------------------------------------
 
 use super::writer::BitStream;
 use crate::codec::{CoderInfo, SpectralData, WindowType};
 
-// --- Constants (huff2.h) ------------------------------------------------------
 
 pub const HCB_ZERO: i32 = 0;
 pub const HCB_ESC: i32 = 11;
@@ -1445,10 +1442,7 @@ pub fn clamp_sf_diff(diff: i32) -> i32 {
     diff.clamp(-SF_DELTA, SF_DELTA)
 }
 
-// --- Internal helpers ---------------------------------------------------------
 
-/// Encode an AAC ESC value (used for spectral coefficients ≥ 16). Returns the
-/// total bit length of the produced codeword (stored in `*code`).
 fn escape(x: i32, code: &mut i32) -> i32 {
     if x > MAX_HUFF_ESC_VAL {
         eprintln!("huff2::escape: x_quant > {}", MAX_HUFF_ESC_VAL);
@@ -1467,18 +1461,14 @@ fn escape(x: i32, code: &mut i32) -> i32 {
     }
     base >>= 1;
 
-    // Separator bit (0).
     *code <<= 1;
 
-    // Mantissa.
     *code <<= preflen + 4;
     *code |= x - base;
 
     (preflen << 1) + 5
 }
 
-/// Return the book table for a given book index (1..=11). Book 0 (HCB_ZERO)
-/// has no entries; callers never request it here.
 fn book_for(bnum: i32) -> &'static [Hcode16] {
     match bnum {
         1 => &BOOK01,
@@ -1496,7 +1486,6 @@ fn book_for(bnum: i32) -> &'static [Hcode16] {
     }
 }
 
-/// Push a finished spectral codeword into `coder->s[]` and bump `datacnt`.
 #[inline]
 fn store_spectral(coder: &mut CoderInfo, data: i32, len: i32) {
     let datacnt = coder.datacnt as usize;
@@ -1504,7 +1493,6 @@ fn store_spectral(coder: &mut CoderInfo, data: i32, len: i32) {
     coder.datacnt += 1;
 }
 
-/// Append sign bits for non-zero values, returning (data_with_signs, extra_bits).
 #[inline]
 fn append_sign_bits(qp: &[i32], mut data: i32) -> (i32, i32) {
     let mut extra = 0i32;
@@ -1520,18 +1508,11 @@ fn append_sign_bits(qp: &[i32], mut data: i32) -> (i32, i32) {
     (data, extra)
 }
 
-/// Count sign bits for non-zero values.
 #[inline]
 fn count_sign_bits(qp: &[i32]) -> i32 {
     qp.iter().filter(|&&q| q != 0).count() as i32
 }
 
-/// Encode `qs[0..len]` with book `bnum`.
-///
-/// When `coder` is `Some`, the produced codewords are appended to
-/// `coder.s[]` (so the syntax layer can emit them later via `put_bit`).
-/// When `None`, only the bit count is computed. Returns the total bit count
-/// for the chunk, or -1 on bounds-check failure.
 fn huffcode(qs: &[i32], len: usize, bnum: i32, mut coder: Option<&mut CoderInfo>) -> i32 {
     let book = book_for(bnum);
     let mut bits = 0i32;
@@ -1660,12 +1641,8 @@ fn huffcode(qs: &[i32], len: usize, bnum: i32, mut coder: Option<&mut CoderInfo>
     bits
 }
 
-// --- Methods on CoderInfo -----------------------------------------------------
 
 impl CoderInfo {
-    /// Choose the smallest book that encodes `qs[0..len]`, store it in
-    /// `self.book[self.bandcnt]`, and (if non-zero) append the codewords to
-    /// `self.s[]` for later bitstream emission.
     pub fn huffbook(&mut self, qs: &[i32], len: usize) -> i32 {
         let maxq = qs[..len].iter().map(|q| q.abs()).max().unwrap_or(0);
 
@@ -1700,8 +1677,6 @@ impl CoderInfo {
         0
     }
 
-    /// Emit the section_data() syntax element (book IDs + run lengths) and
-    /// return its bit count. With `write=false` only counts.
     pub fn write_books(&self, stream: &mut BitStream, write: bool) -> i32 {
         let (maxcnt, cntbits) = if self.block_type == WindowType::OnlyShortWindow {
             (7, 3)
@@ -1752,8 +1727,6 @@ impl CoderInfo {
         bits
     }
 
-    /// Emit the scalefactor section (delta-coded, with separate trackers for
-    /// regular SF, intensity stereo, and PNS).
     pub fn write_sf(&self, stream: &mut BitStream, write: bool) -> i32 {
         let mut bits = 0i32;
         let mut lastsf = self.global_gain;
@@ -1828,7 +1801,6 @@ mod tests {
         let mut code = 0i32;
         let len = escape(32, &mut code);
         assert_eq!(len, 7);
-        // prefix "1", separator "0", mantissa "00000" -> 0b1000000 = 64
         assert_eq!(code, 0b1_0_00000);
     }
 
@@ -1837,7 +1809,6 @@ mod tests {
         let mut code = 0i32;
         let len = escape(33, &mut code);
         assert_eq!(len, 7);
-        // prefix "1", separator "0", mantissa "00001" -> 0b1000001
         assert_eq!(code, 0b1_0_00001);
     }
 }

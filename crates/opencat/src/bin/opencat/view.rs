@@ -1,4 +1,3 @@
-//! Native window preview: looped playback of the composition with audio.
 
 use std::num::{NonZeroU16, NonZeroU32};
 use std::path::{Path, PathBuf};
@@ -137,8 +136,6 @@ impl AudioPlayback {
     }
 }
 
-/// 从 winit 窗口解出平台句柄。这是本程序唯一需要认识平台的地方——
-/// 图形上下文、Skia 后端、每帧 surface 全在 `opencat_engine::present` 里。
 fn window_handle(window: &Window) -> Result<WindowHandle> {
     let raw = window
         .window_handle()
@@ -206,7 +203,6 @@ struct SeeApp {
     win_h: u32,
     width: i32,
     height: i32,
-    /// 合成画布的缩放（见 `view()`）；1.0 表示按合成原分辨率预览。
     render_scale: f32,
     total_frames: u32,
     fps: u32,
@@ -241,9 +237,6 @@ impl ApplicationHandler for SeeApp {
 
         #[cfg(target_os = "linux")]
         {
-            // EGL path needs an X11 display handle (pure Wayland wl_surface
-            // support would require wayland-egl). Backend forced via
-            // EventLoopBuilder::with_x11 below.
             let x11_ok = event_loop
                 .display_handle()
                 .map_err(|e| anyhow!("display handle unavailable: {e}"))
@@ -278,10 +271,6 @@ impl ApplicationHandler for SeeApp {
                 return;
             }
         };
-        // 呈现器把 wgpu 加入本窗口的图形上下文，再把 3D 渲染器注入管线——
-        // 这样 3D 输出纹理对本节点的 Skia 有效，合成时零拷贝导入。必须在
-        // 首帧渲染前完成（`preset` 只设一次）。后端不支持时保持懒初始化
-        //（走 CPU 读回）。
         let mut presenter = match window_handle(&window).and_then(|handle| unsafe {
             PreviewPresenter::for_window(handle, &self.pipeline, self.width, self.height)
         }) {
@@ -327,8 +316,6 @@ impl ApplicationHandler for SeeApp {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
-                // 借出呈现器（`&mut self` 的 `preview_frame` 需要独占 self），
-                // 画完再放回。
                 let Some(mut presenter) = self.presenter.take() else {
                     return;
                 };
@@ -377,8 +364,6 @@ pub fn view(input: PathBuf, base_dir_arg: Option<PathBuf>, scale_arg: Option<f32
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf()
     });
-    // 预览缩放，取值 (0, 1]。默认 1.0（原分辨率）：实测合成只占每帧 ~3.5ms，
-    // 瓶颈在视频解码，降分辨率收益很小。
     let scale = scale_arg.unwrap_or(1.0);
     if !(scale > 0.0 && scale <= 1.0) {
         return Err(anyhow!("--scale must be in (0, 1], got {scale}"));
@@ -393,12 +378,7 @@ pub fn view(input: PathBuf, base_dir_arg: Option<PathBuf>, scale_arg: Option<f32
 
     let mut media_ctx = MediaContext::new();
     media_ctx.set_composition_fps(info.fps);
-    // 播放时视频解码是瓶颈（一帧 1080p 软解可达数十毫秒），所以把解码挪到
-    // 后台线程，按 web 预览器那套「播放头前后各留一段帧」的窗口持续预取。
     media_ctx.enable_realtime_decode();
-    // 预热所有视频素材：第一次解一个 1080p 素材要 ~300ms（探测占大头），落在
-    // 播放中间就是一帧卡顿，还会连锁触发跳帧。这里用开播前的时间做掉。两边都要
-    // 预热——解码线程和本线程各有自己的解码器和元数据缓存。
     let video_assets: Vec<_> = pipeline
         .pipeline()
         .catalog()
@@ -435,7 +415,6 @@ pub fn view(input: PathBuf, base_dir_arg: Option<PathBuf>, scale_arg: Option<f32
         use winit::event_loop::EventLoopBuilder;
         use winit::platform::x11::EventLoopBuilderExtX11;
         let mut builder = EventLoopBuilder::new();
-        // Force the winit X11 backend (see resumed()).
         builder.with_x11();
         builder
             .build()

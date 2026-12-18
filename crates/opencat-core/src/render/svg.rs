@@ -1,12 +1,3 @@
-//! SVG 后端：`usvg::Tree` → DrawOp 序列。
-//!
-//! 解析交给 usvg（本地 resvg 检出，锚点 054ccf39），绘制侧把树遍历翻译成
-//! DrawOp（PLAN §2/§3）。resvg 的 tiny-skia renderer 是移植参考：
-//! 组语义按 `should_isolate` 分离，隔离组走 `SaveLayer`；形状遮罩走
-//! `ClipPath`；滤镜/图案是 P2/P4 范围，遇到时降级（正常画内容，不套效果）。
-//!
-//! `EmitState.ts` 是执行端 CTM 的镜像：SaveLayer 的层界、渐变 user-space
-//! 坐标推导等需要绝对矩阵时从它读，op 流里的 Concat 与它同步推进。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -27,19 +18,9 @@ use crate::render::builder::DrawOpBuilder;
 
 mod svg_text;
 
-// ---------------------------------------------------------------------------
-// Tree 加载与缓存
-// ---------------------------------------------------------------------------
 
-/// 内联 markup（`<svg inline>`）的树缓存：键是 (markup 内容哈希, 解析字
-/// 体库身份)——同一图标每帧重建字符串，哈希稳定即命中，免逐帧重解析。
-/// 文件文档（`<svg src>`）的树挂在宿主交回的
-/// [`crate::svg_asset::SvgDocument`] 上，不走这里。
 static INLINE_TREE_CACHE: OnceLock<Mutex<HashMap<(u64, usize), Arc<usvg::Tree>>>> = OnceLock::new();
 
-/// scoped 文档库（core 文本栈的 fontdb 0.23）→ usvg 解析侧 fontdb 0.24
-/// 的换轨缓存：键是 0.23 库的 Arc 指针，entry 同时持 0.23 克隆（指针不被
-/// 释放复用）与 0.24 换轨产物——同一文档库只换轨一次。
 static USVG_DB_CACHE: OnceLock<
     Mutex<HashMap<usize, (Arc<fontdb::Database>, Arc<usvg::fontdb::Database>)>>,
 > = OnceLock::new();
@@ -54,10 +35,6 @@ fn system_font_db() -> Arc<usvg::fontdb::Database> {
     }))
 }
 
-/// 把 scoped 库的全部 face 字节复刻进 usvg 侧 0.24 库。fontdb 双版本并存
-/// （0.23=cosmic-text 0.19，0.24=usvg 0.48），Arc 无法共享；换轨只取字节
-/// （File 读盘、Binary 克隆，按来源去重），五个 generic 族注册名从 0.23
-/// 侧镜像——两边对 `serif` 等兜底的解析一致。
 fn usvg_db_of(doc: &Arc<fontdb::Database>) -> Arc<usvg::fontdb::Database> {
     let id = Arc::as_ptr(doc) as usize;
     if let Some((_, db)) = USVG_DB_CACHE
@@ -119,8 +96,6 @@ fn usvg_db_of(doc: &Arc<fontdb::Database>) -> Arc<usvg::fontdb::Database> {
 
 fn parse_tree(text: &str, hrefs: &HashMap<String, Arc<[u8]>>) -> Option<usvg::Tree> {
     let mut opt = usvg::Options::default();
-    // 外部 `<image href>` 只认宿主预读交回的字节。core 不读盘、不联网；
-    // 缺席的引用让 usvg 丢弃该 image 节点（浏览器 404 语义）。
     opt.image_href_resolver = usvg::ImageHrefResolver {
         resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
         resolve_string: Box::new(move |href, opts| {
@@ -128,13 +103,6 @@ fn parse_tree(text: &str, hrefs: &HashMap<String, Arc<[u8]>>) -> Option<usvg::Tr
             image_kind_of(href, bytes, opts)
         }),
     };
-    // 解析字体库：fork 版 usvg 在解析期就做文本布局（tree/text.rs convert
-    // → layout_text + flatten），布局失败整个 `<text>` 节点被静默丢弃。
-    // 库里没有的族不能只落系统字体——frame 渲染/resolve 都在 `scope_font_db`
-    // 作用域内（pipeline/frame.rs），inline svg 必须借它看见文档 @font-face
-    // （frame-md 手写标注 'Just Another Hand' 消失的根因）。作用域缺席时
-    // （img 语义 parse_img、探测直调）回系统扫描：浏览器里 `<img>` svg
-    // 本就隔离文档字体，系统字体是那边的正确口径。
     let scoped = crate::text::script_font_db();
     if text.contains("<text") || text.contains(":text") {
         opt.fontdb = if scoped.is_empty() {
@@ -143,11 +111,6 @@ fn parse_tree(text: &str, hrefs: &HashMap<String, Arc<[u8]>>) -> Option<usvg::Tr
             usvg_db_of(&scoped)
         };
     }
-    // 永不失败的 select_font：fork usvg 对族全 miss 丢整个 `<text>` 节点
-    // （fonts_cache 无 entry → span 跳过，per-char fallback 根本不触发）。
-    // default 查询 miss 后按浏览器口径补：栈内 generic 按声明序 → 注册
-    // sans → 任一 face。Linear 流反正用 core 文本栈重排（svg_text 模块），
-    // 这里只为布局存活与 flatten 产物正确。
     opt.font_resolver = usvg::FontResolver {
         select_font: Box::new(|font, db| {
             let default = usvg::FontResolver::default_font_selector();
@@ -183,15 +146,9 @@ fn parse_tree(text: &str, hrefs: &HashMap<String, Arc<[u8]>>) -> Option<usvg::Tr
     if let Ok(tree) = usvg::Tree::from_str(text, &opt) {
         return Some(tree);
     }
-    // 浏览器语义:`width="0" height="0"` 的根 svg 是合法的 defs 容器
-    // (hyperframes 语料用它收集 filter defs)。usvg 拒绝非正尺寸——根标签
-    // 宽高为 0 时按 1px 占位重试;显示面积由布局盒(0)驱动,树只承载
-    // defs/path 引用。
     usvg::Tree::from_str(&patch_zero_size_root(text), &opt).ok()
 }
 
-/// 预读交回的编码字节 → usvg image kind。字节格式由魔数判定；文本形态
-/// 按嵌套 svg 解析（SVG 规范：嵌套文档忽略其外部引用）。
 fn image_kind_of(href: &str, bytes: &[u8], opt: &usvg::Options) -> Option<ImageKind> {
     let bitmap = |kind: fn(Arc<Vec<u8>>) -> ImageKind| Some(kind(Arc::new(bytes.to_vec())));
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
@@ -215,8 +172,6 @@ fn image_kind_of(href: &str, bytes: &[u8], opt: &usvg::Options) -> Option<ImageK
     None
 }
 
-/// 根 `<svg …>` 标签里 width/height 为 0 时替换为 1(引号双形态)。其余
-/// 原样返回——重试只发生在首次解析失败之后,不影响正常形态。
 fn patch_zero_size_root(text: &str) -> String {
     let Some(lt) = text.find("<svg") else {
         return text.to_string();
@@ -248,8 +203,6 @@ fn patch_zero_size_root(text: &str) -> String {
     format!("{}{}{}", &text[..name_end], patched, &text[head_end..])
 }
 
-/// 解析宿主交回的文档（markup + 外部引用字节）。缓存由
-/// [`crate::svg_asset::SvgDocument`] 持有。
 pub(crate) fn parse_document(
     markup: &str,
     hrefs: &HashMap<String, Arc<[u8]>>,
@@ -257,8 +210,6 @@ pub(crate) fn parse_document(
     parse_tree(markup, hrefs)
 }
 
-/// 解析内联 svg markup 并按内容哈希缓存。内联串没有文件语义：无
-/// 外部引用（lucide/react 图标是自包含的）。
 pub fn load_tree_markup(markup: &str) -> Option<Arc<usvg::Tree>> {
     use std::hash::{Hash, Hasher};
     let db = crate::text::script_font_db();
@@ -278,13 +229,6 @@ pub fn load_tree_markup(markup: &str) -> Option<Arc<usvg::Tree>> {
     Some(tree)
 }
 
-/// 把 style 属性里的 CSS 语法 `transform` 折成 SVG 1.1 属性语法。
-///
-/// usvg 的 transform 解析器只认 SVG 语法（无单位、无 `translate3d`），而
-/// 脚本（gsap CSSPlugin）写进 style 的是 CSS 语法
-/// （`translate(6597px, 904.5px) scale(1.03, 1.03)`）。不折算时 usvg 解析
-/// 失败、整个 transform 被丢掉，元素落回用户坐标原点——codex `#send`
-/// 的脉冲帧（`svgOrigin` 补间）里整组按钮跑到画布外消失。
 fn normalize_style_transforms(markup: &str) -> String {
     if !markup.contains("transform:") {
         return markup.to_string();
@@ -351,7 +295,6 @@ fn transforms_to_svg(transforms: &[crate::style::Transform]) -> Option<String> {
             T::SkewXDeg { value } => parts.push(format!("skewX({value})")),
             T::SkewYDeg { value } => parts.push(format!("skewY({value})")),
             T::SkewDeg { x, y } => parts.push(format!("skewX({x}) skewY({y})")),
-            // SVG 1.1 属性语法表达不了 3D 与百分比平移，按 2D 投影丢弃。
             T::Rotate3 { .. }
             | T::TranslateZ { .. }
             | T::RotateXDeg { .. }
@@ -363,21 +306,12 @@ fn transforms_to_svg(transforms: &[crate::style::Transform]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// svg 的 intrinsic 渲染尺寸（`tree.size()`，width/height/viewBox 归一后的
-/// 画布尺寸；resvg CLI 输出 PNG 用同一尺寸）。
 pub fn tree_size(tree: &usvg::Tree) -> (f32, f32) {
     let s = tree.size();
     (s.width(), s.height())
 }
 
-// ---------------------------------------------------------------------------
-// 发射入口
-// ---------------------------------------------------------------------------
 
-/// 把整棵树画进 `builder`，视口映射到 `dst`（元素盒子，画布坐标）。
-///
-/// usvg 已把根 viewBox→viewport 的映射（含 preserveAspectRatio）编码进根
-/// group 的 `abs_transform`，所以这里只做 tree.size()→dst 的盒子缩放。
 pub fn emit_svg(builder: &mut DrawOpBuilder, tree: &usvg::Tree, dst: Rect4, clip_overflow: bool) {
     if crate::env::flag("OC_SVG_TEXT_DEBUG") {
         fn walk(g: &usvg::Group, out: &mut Vec<String>) {
@@ -405,9 +339,6 @@ pub fn emit_svg(builder: &mut DrawOpBuilder, tree: &usvg::Tree, dst: Rect4, clip
         ts: Transform::identity(),
     };
     builder.push(DrawOp::Save);
-    // svg 元素自身是视口：内容裁在盒子里（UA 样式的 overflow:hidden 语义）。
-    // 作者显式 `overflow: visible` 时不裁（codex 的 `#typed` 层把 viewBox
-    // 外的字形露在盒外）。
     if clip_overflow {
         builder.push(DrawOp::BeginPath);
         builder.push(DrawOp::Path(PathOp::AddRect {
@@ -454,9 +385,6 @@ struct EmitState {
     ts: Transform,
 }
 
-/// CTM 前乘 + 同步发出 Concat。DrawOp::Concat 的执行端按**列主序**读
-/// （replay: `new_all(m0, m3, m6, m1, m4, m7, m2, m5, m8)`），与
-/// ShaderSpec local_matrix 的行主序约定不同，见 executor/paint.rs。
 fn concat(builder: &mut DrawOpBuilder, state: &mut EmitState, t: Transform) {
     state.ts = state.ts.pre_concat(t);
     builder.push(DrawOp::Concat {
@@ -464,9 +392,6 @@ fn concat(builder: &mut DrawOpBuilder, state: &mut EmitState, t: Transform) {
     });
 }
 
-// ---------------------------------------------------------------------------
-// 组与节点遍历（参考 resvg render.rs）
-// ---------------------------------------------------------------------------
 
 fn render_nodes(builder: &mut DrawOpBuilder, state: &mut EmitState, parent: &usvg::Group) {
     for node in parent.children() {
@@ -486,16 +411,11 @@ fn render_node(builder: &mut DrawOpBuilder, state: &mut EmitState, node: &usvg::
             render_image(builder, state, image);
         }
         usvg::Node::Text(text) => {
-            // Linear 流走 core 文本栈（cosmic-text shaping + 本模块 SVG
-            // 定位语义）；竖排/textPath 回退 usvg 布局（svg_text 模块）。
             svg_text::render_text(builder, state, text);
         }
     }
 }
 
-/// clipPath 的有效子形状数（resvg clip.rs draw_children 的同类集合：
-/// Path/Text/Group；Image 等忽略）。Text 按展开后的 glyph 数计——多字形
-/// 是 union 语义，必须走 mask 化路径（逐个 ClipPath 求交会剪成空集）。
 fn clip_shape_count(group: &usvg::Group) -> usize {
     group
         .children()
@@ -526,21 +446,13 @@ fn render_group(builder: &mut DrawOpBuilder, state: &mut EmitState, group: &usvg
             group.children().len()
         );
     }
-    // 多子形状的 clipPath 转 mask（见 emit_clip）需要层载体（DstIn 挂在
-    // SaveLayer 上），非隔离组此时也要走隔离路径。
     let mask_clip = group
         .clip_path()
         .is_some_and(|c| clip_shape_count(c.root()) > 1);
-    // Save 先于组矩阵落盘：执行端 Restore 回滚到进组前的 CTM。若 Save 晚于
-    // Concat，Restore 只能恢复到组矩阵生效后，矩阵会泄漏给后续兄弟
-    // （use x=60 的兄弟叠加成 y=120→180 出界的实例教训）。隔离组的
-    // SaveLayer 也一样隐含 save，必须吃在 Concat 前面。
     builder.push(DrawOp::Save);
     concat(builder, state, group.transform());
 
     if !group.should_isolate() && !mask_clip {
-        // 非隔离组：clip 是唯一需要落盘的状态（几何裁剪，与 resvg 的
-        // 隔离层路径相比少一次离屏，结果一致）。
         if let Some(clip) = group.clip_path() {
             emit_clip(builder, state, clip);
         }
@@ -550,23 +462,11 @@ fn render_group(builder: &mut DrawOpBuilder, state: &mut EmitState, group: &usvg
         return;
     }
 
-    // 隔离组：SaveLayer{alpha, blend} → clip → mask → 内容 → Restore。
-    // resvg 的层序是 内容→filter→clip→mask 后合成。无 filter 时 clip/mask
-    // 在层内作用于内容（等价）。有 filter 时 clip/mask 必须作用于 filter
-    // **输出**：filter 挂内层、clip/mask 留外层——clip 是活动状态会裁内层
-    // 合成结果，mask 的 DstIn 在外层 Restore 时罩 filter 输出；组 blend/
-    // 透明度也留外层（resvg 在最后应用）。
-    // 载体 paint 的颜色 alpha 必须是 1：执行端把它当层合成 alpha 用，
-    // 组透明度走独立的 `alpha` 字段（SaveLayer 语义见 replay.rs）。
     let mut paint = PaintSpec {
         fill: FillSpec::Solid([0.0, 0.0, 0.0, 1.0]),
         ..PaintSpec::default()
     };
     paint.blend_mode = convert_blend_mode(group.blend_mode());
-    // SVG `<filter>`：链随层 paint 下发（层内容 = SourceGraphic）。
-    // 多 filter 级联（`url(#a) url(#b)`）：前链输出即后链 SourceGraphic，
-    // 后链的 source_crop 裁剪发生在后链入口，与 resvg 逐 filter 区域化
-    // 求值一致。任一链挂不上（feImage 子树空等）则整组不挂 filter（同单链）。
     let chains: Option<Vec<_>> = group
         .filters()
         .iter()
@@ -603,7 +503,6 @@ fn render_group(builder: &mut DrawOpBuilder, state: &mut EmitState, group: &usvg
             backdrop: false,
         });
         render_nodes(builder, state, group);
-        // 三个栈帧各弹一次：内外两层 + 组自身的 Save。
         builder.push(DrawOp::Restore);
         builder.push(DrawOp::Restore);
         builder.push(DrawOp::Restore);
@@ -622,33 +521,20 @@ fn render_group(builder: &mut DrawOpBuilder, state: &mut EmitState, group: &usvg
             emit_mask(builder, state, mask);
         }
         render_nodes(builder, state, group);
-        // 两个栈帧各弹一次：SaveLayer 隐含 save，组自身的 Save 也要配平——
-        // 少发一个会让组矩阵与 clip 泄漏给后续兄弟（nested-svg stroke 框被
-        // 平移 (50,50) 的实例教训）。
         builder.push(DrawOp::Restore);
         builder.push(DrawOp::Restore);
     }
     state.ts = outer_ts;
 }
 
-// ---------------------------------------------------------------------------
-// clip（形状遮罩 → ClipPath）
-// ---------------------------------------------------------------------------
 
-/// `<mask>` 的 emit：内容子树（user space，与使用处同系）+ kind + region
-/// 随 `MaskClip` 下发；嵌套 mask（mask.mask()）展开为串联的多个 MaskClip
-/// （resvg mask.rs：region 剪内容 → 内层 mask → type 混合，串联求交等价）。
 fn emit_mask(builder: &mut DrawOpBuilder, state: &mut EmitState, mask: &usvg::Mask) {
-    // mask 有内容才有遮罩意义；空 root 是"整元素遮没"（resvg 同），
-    // 用空 clip 表达。空剪在 clip 坐标系之外也成立。
     if mask.root().children().is_empty() {
         emit_empty_clip(builder);
         return;
     }
     let subtree = builder
         .record_subtree(|b| {
-            // mask 内容是 user space 坐标：子树从恒等开始，执行端离屏时
-            // 会套当时的组 CTM（与 DrawPath 同一坐标系约定）。
             let mut sub_state = EmitState {
                 ts: Transform::default(),
             };
@@ -675,25 +561,12 @@ fn emit_mask(builder: &mut DrawOpBuilder, state: &mut EmitState, mask: &usvg::Ma
     }
 }
 
-/// 把 clipPath 的形状逐个 `ClipPath`（求交）。子形状保留各自 fill-rule；
-/// clip 内 stroke 无效、paint 颜色无关（resvg clip.rs 同语义）。
-///
-/// ClipPath 是活动 canvas 状态（Save/Restore 会把它一起弹掉），所以这里
-/// 不用 Save 保护矩阵：先 concat clip.transform 供形状定标，ClipPath 落盘
-/// （执行端按设备空间记录）后再 concat 逆矩阵把 CTM 抵消回去。
 fn emit_clip(builder: &mut DrawOpBuilder, state: &mut EmitState, clip: &usvg::ClipPath) {
     let t = clip.transform();
     concat(builder, state, t);
-    // 多子形状：SVG 语义是子形状 union（clip-rule 只管单个形状内部的
-    // 自交），ClipPath op 串联是求交，表达不了——转 MaskClip(kind=alpha)。
-    // resvg clip.rs 正是子形状以 Clear 擦同一张 coverage 后 apply_mask，
-    // 与 mask 的 DstIn 管线同源位对齐。子形状 fill 默认黑（alpha=1），
-    // alpha 直取即 coverage。单子形状仍走 ClipPath op（shapes/structure
-    // 已对齐的边缘量化不受影响）。
     if clip_shape_count(clip.root()) > 1 {
         emit_clip_as_mask(builder, clip);
     } else if emit_clip_shapes(builder, state, clip.root()) == 0 {
-        // clipPath 无有效子形状（invisible/空）：剪掉一切（resvg 同语义）。
         emit_empty_clip(builder);
     }
     match t.invert() {
@@ -705,8 +578,6 @@ fn emit_clip(builder: &mut DrawOpBuilder, state: &mut EmitState, clip: &usvg::Cl
     }
 }
 
-/// 多子形状 clipPath → MaskClip：内容子树（user space）+ alpha 折算 +
-/// region（子树 bbox 外扩 AA 裙边；coverage 实际形状由子树渲染决定）。
 fn emit_clip_as_mask(builder: &mut DrawOpBuilder, clip: &usvg::ClipPath) {
     let subtree = builder
         .record_subtree(|b| {
@@ -717,7 +588,6 @@ fn emit_clip_as_mask(builder: &mut DrawOpBuilder, clip: &usvg::ClipPath) {
             Ok::<(), ()>(())
         })
         .expect("subtree recording cannot fail");
-    // 空 bbox = 全剪（mask_push_tiny 的退化 region → 全 0 coverage）。
     let r = clip.root().bounding_box();
     let (x, y, w, h) = (r.x() - 1.0, r.y() - 1.0, r.width() + 2.0, r.height() + 2.0);
     builder.push(DrawOp::MaskClip {
@@ -732,9 +602,6 @@ fn emit_clip_as_mask(builder: &mut DrawOpBuilder, clip: &usvg::ClipPath) {
     });
 }
 
-/// clip 内容只消费形状：走执行端 current_path（BeginPath+Path+ClipPath）。
-/// 返回发出的形状数：0 表示 clipPath 无有效子形状（invisible/空），
-/// 语义是剪掉一切（resvg 同：空 clip 覆盖图为全透明），调用方须补空剪。
 fn emit_clip_shapes(
     builder: &mut DrawOpBuilder,
     state: &mut EmitState,
@@ -756,7 +623,6 @@ fn emit_clip_shapes(
                 for op in ops {
                     builder.push(DrawOp::Path(op));
                 }
-                // usvg 已把 clip-rule 折进子形状的 fill.rule（resvg 同源）。
                 builder.push(DrawOp::ClipPath {
                     anti_alias: true,
                     fill_type: fill_type(path.fill().map(|f| f.rule())),
@@ -766,16 +632,10 @@ fn emit_clip_shapes(
                 let outer = state.ts;
                 let gt = group.transform();
                 concat(builder, state, gt);
-                // 带组属性的 clip 子形状（如 clip-path）被 usvg 包成组
-                // （converter.rs convert_group）：先发内层 clip 再递归形状
-                // ——ClipPath 全是 Intersect，与 resvg 的「子内容离屏套
-                // 内层 clip 再合回」等价。
                 if let Some(inner) = group.clip_path() {
                     emit_clip(builder, state, inner);
                 }
                 emitted += emit_clip_shapes(builder, state, group);
-                // 逆矩阵必须落盘：ClipPath 是设备空间记录，组变换泄漏进
-                // CTM 会缩放/旋转后续子形状的 clip（with-transform 实例）。
                 if let Some(inv) = gt.invert() {
                     concat(builder, state, inv);
                 }
@@ -790,8 +650,6 @@ fn emit_clip_shapes(
     emitted
 }
 
-/// 全剪 clip：0×0 矩形（任何区域与它求交为空）。tiny 覆盖图路径与 skia
-/// 空路径 clip 都符合「剪掉一切」语义。
 fn emit_empty_clip(builder: &mut DrawOpBuilder) {
     builder.push(DrawOp::BeginPath);
     builder.push(DrawOp::Path(PathOp::AddRect {
@@ -806,9 +664,6 @@ fn emit_empty_clip(builder: &mut DrawOpBuilder) {
     });
 }
 
-// ---------------------------------------------------------------------------
-// path 绘制（参考 resvg path.rs）
-// ---------------------------------------------------------------------------
 
 fn render_path(builder: &mut DrawOpBuilder, path: &usvg::Path) {
     if !path.is_visible() {
@@ -833,8 +688,6 @@ fn render_path(builder: &mut DrawOpBuilder, path: &usvg::Path) {
     let aa = path.rendering_mode().use_shape_antialiasing();
     let fill = fill_paint(path, aa);
     let stroke = stroke_paint(path, aa);
-    // `<pattern>` 填充不走 PaintSpec（paint 是 intern 表，塞不下子树引用），
-    // 用专用 FillPattern/StrokePattern op：tile 内容录成 picture recording。
     let pattern_fill = path
         .fill()
         .filter(|f| matches!(f.paint(), usvg::Paint::Pattern(_)));
@@ -845,7 +698,6 @@ fn render_path(builder: &mut DrawOpBuilder, path: &usvg::Path) {
     if fill.is_none() && stroke.is_none() && pattern_fill.is_none() && pattern_stroke.is_none() {
         return;
     }
-    // 水平/垂直线段无法填充（resvg 同规则跳过）。
     let can_fill = (fill.is_some() || pattern_fill.is_some())
         && path.data().bounds().width() > 0.0
         && path.data().bounds().height() > 0.0;
@@ -866,8 +718,6 @@ fn render_path(builder: &mut DrawOpBuilder, path: &usvg::Path) {
             paint: paint_id,
         });
     };
-    // stroke pattern 的描边样式（width/cap/join/miter），与 stroke_paint
-    // 同规则；opacity 取 stroke 不透明度（与 resvg stroke pattern 同源）。
     let pattern_stroke_spec = pattern_stroke.map(|s| StrokeSpec {
         width: s.width().get(),
         cap: convert_cap(s.linecap()),
@@ -921,12 +771,6 @@ fn render_path(builder: &mut DrawOpBuilder, path: &usvg::Path) {
     }
 }
 
-/// `<pattern>` 填充/描边的 emit：tile 内容录成 picture recording（subtree），
-/// 元数据（user space 归一后的 tile rect / patternTransform（含
-/// transform-origin）/ opacity）随 op 下发。usvg 已把 units /
-/// contentUnits / viewBox 全部折算进 rect 与 root（user space），引擎侧
-/// 只需补运行时的 CTM 缩放（resvg render_pattern_pixmap 同式）。
-/// `stroke` 为 `Some` 时发 StrokePattern（描边样式随 op 内联）。
 fn emit_pattern(
     builder: &mut DrawOpBuilder,
     path: &usvg::Path,
@@ -940,8 +784,6 @@ fn emit_pattern(
     };
     let subtree = builder
         .record_subtree(|b| {
-            // tile 内容从 pattern 内容空间原点开始画（引擎离屏时再叠
-            // scale(sx,sy)），子树 emit 不继承外层 CTM。
             let mut sub_state = EmitState {
                 ts: Transform::default(),
             };
@@ -955,7 +797,6 @@ fn emit_pattern(
         fill_type,
         ops: path_ops(path.data()),
     });
-    // asAffine 序（tiny 0.12 from_row 对接序）：[sx ky kx sy tx ty]。
     let pattern_transform = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty];
     let tile = Rect4 {
         x: rect.x(),
@@ -985,7 +826,6 @@ fn emit_pattern(
     }
 }
 
-/// tiny-skia path 段 → PathOp。所有段都是绝对坐标（usvg 归一）。
 fn path_ops(data: &tiny_skia_path::Path) -> Vec<PathOp> {
     let mut ops = Vec::new();
     for seg in data.segments() {
@@ -1019,12 +859,10 @@ fn fill_type(rule: Option<usvg::FillRule>) -> FillType {
     }
 }
 
-/// 填充 paint；无 fill 或渐变缺 stop 时返回 None。
 fn fill_paint(path: &usvg::Path, aa: bool) -> Option<PaintSpec> {
     fill_paint_of(path.fill()?, aa)
 }
 
-/// `usvg::Fill` → paint（text glyph 与 path 共用）。
 fn fill_paint_of(fill: &usvg::Fill, aa: bool) -> Option<PaintSpec> {
     let fill_spec = paint_to_fill(fill.paint(), fill.opacity())?;
     Some(PaintSpec {
@@ -1044,7 +882,6 @@ fn stroke_paint(path: &usvg::Path, aa: bool) -> Option<PaintSpec> {
     stroke_paint_of(path.stroke()?, aa)
 }
 
-/// `usvg::Stroke` → paint（text glyph 与 path 共用）。
 fn stroke_paint_of(stroke: &usvg::Stroke, aa: bool) -> Option<PaintSpec> {
     if stroke.width().get() <= 0.0 {
         return None;
@@ -1075,7 +912,6 @@ fn stroke_paint_of(stroke: &usvg::Stroke, aa: bool) -> Option<PaintSpec> {
     Some(spec)
 }
 
-/// paint → FillSpec。Pattern 是 P2 缺口（PLAN §3），返回 None 跳过该 paint。
 fn paint_to_fill(paint: &usvg::Paint, opacity: usvg::Opacity) -> Option<FillSpec> {
     match paint {
         usvg::Paint::Color(c) => Some(FillSpec::Solid([
@@ -1093,14 +929,11 @@ fn paint_to_fill(paint: &usvg::Paint, opacity: usvg::Opacity) -> Option<FillSpec
                 colors,
                 tile_mode: convert_spread(lg.spread_method()),
                 local_matrix: ts_matrix(&lg.transform()),
-                // SVG/resvg 插值在 unpremul 空间（与浏览器 CSS 渐变相反）。
                 interpolate_premul: false,
             }))
         }
         usvg::Paint::RadialGradient(rg) => {
             let (stops, colors) = gradient_stops(rg.stops(), opacity)?;
-            // 焦点圆 (fx, fy, fr)：usvg 已把缺省 fx/fy 归一化为 cx/cy、
-            // fr 归一化为 0，与 cx/cy/r 同值时按普通 radial 处理。
             let focal = [rg.fx(), rg.fy(), rg.fr().get()];
             let is_trivial = focal[0] == rg.cx() && focal[1] == rg.cy() && focal[2] == 0.0;
             Some(FillSpec::Shader(ShaderSpec::RadialGradient {
@@ -1186,9 +1019,6 @@ fn convert_blend_mode(mode: usvg::BlendMode) -> BlendMode {
     }
 }
 
-/// tiny-skia Transform → ShaderSpec local_matrix（行主序直通，
-/// executor/paint.rs 的 skia_matrix_from_row_major 按参数序展开）。
-/// 单位阵返回 None 省一次换算。
 fn ts_matrix(t: &Transform) -> Option<[f32; 9]> {
     let ident = Transform::identity();
     if t.sx == ident.sx
@@ -1203,14 +1033,7 @@ fn ts_matrix(t: &Transform) -> Option<[f32; 9]> {
     Some([t.sx, t.kx, t.tx, t.ky, t.sy, t.ty, 0.0, 0.0, 1.0])
 }
 
-// ---------------------------------------------------------------------------
-// filter（P4：`<filter>` primitive 链 → FilterChainSpec）
-// ---------------------------------------------------------------------------
 
-/// `<filter>` → 扁平 primitive 表。`result` 名映射成下标随 `FilterInput::Prim`
-/// 引用；usvg 解析器已把缺省 `in` 与悬空引用归一化为前驱 result，树里到达的
-/// `Reference` 全部可解析（查不到时按规范兜底 SourceGraphic）。feImage 需要
-/// 子树光栅化合成，首版整个 filter 降级返回 None（同未挂，无回归）。
 fn emit_filter_chain(
     builder: &mut DrawOpBuilder,
     filter: &usvg::filter::Filter,
@@ -1231,7 +1054,6 @@ fn emit_filter_chain(
                 .get(name.as_str())
                 .copied()
                 .map(FilterInput::Prim)
-                // 规范回退：无前驱用 SourceGraphic，否则前一个 primitive。
                 .unwrap_or(if idx == 0 {
                     FilterInput::SourceGraphic
                 } else {
@@ -1304,7 +1126,6 @@ fn emit_filter_chain(
             }
             usvg::filter::Kind::ConvolveMatrix(fe) => {
                 let m = fe.matrix();
-                // usvg 不暴露 kernelUnitLength（resvg 忽略之），恒 1。
                 FilterPrimKind::ConvolveMatrix {
                     order: (m.columns(), m.rows()),
                     kernel: m.data().to_vec(),
@@ -1384,9 +1205,6 @@ fn emit_filter_chain(
                 stitch: fe.stitch_tiles(),
             },
             usvg::filter::Kind::Image(fe) => {
-                // feImage：引用子树独立成根（usvg 已把内/外链统一转换），按
-                // 恒等 TS 录制（内容坐标 = 文档 user space，同 mask 子树约定；
-                // 执行端离屏时不再套组 CTM，而是平移 -region.xy 像素化）。
                 let subtree = builder
                     .record_subtree(|b| {
                         let mut sub_state = EmitState {
@@ -1428,8 +1246,6 @@ fn emit_filter_chain(
     })
 }
 
-/// feColorMatrix 四种 `type` 统一展开成 20 值行主序矩阵（Saturate/HueRotate/
-/// LuminanceToAlpha 用 SVG 规范公式预展开，engine 只吃 Matrix 一种）。
 fn color_matrix_values(kind: &usvg::filter::ColorMatrixKind) -> [f32; 20] {
     match kind {
         usvg::filter::ColorMatrixKind::Matrix(v) => {
@@ -1439,9 +1255,6 @@ fn color_matrix_values(kind: &usvg::filter::ColorMatrixKind) -> [f32; 20] {
         }
         usvg::filter::ColorMatrixKind::Saturate(s) => {
             let s = s.get();
-            // | 0.213+0.787s  0.715-0.715s  0.072-0.072s 0 0 |
-            // | 0.213-0.213s  0.715+0.285s  0.072-0.072s 0 0 |
-            // | 0.213-0.213s  0.715-0.715s  0.072+0.928s 0 0 |
             [
                 0.213 + 0.787 * s,
                 0.715 - 0.715 * s,
@@ -1468,7 +1281,6 @@ fn color_matrix_values(kind: &usvg::filter::ColorMatrixKind) -> [f32; 20] {
         usvg::filter::ColorMatrixKind::HueRotate(deg) => {
             let rad = deg.to_radians();
             let (c, s) = (rad.cos(), rad.sin());
-            // 规范 hueRotate 矩阵。
             [
                 0.213 + c * 0.787 - s * 0.213,
                 0.715 - c * 0.715 - s * 0.715,
@@ -1518,7 +1330,6 @@ fn light_spec(src: usvg::filter::LightSource) -> LightSpec {
             points_at_y: l.points_at_y,
             points_at_z: l.points_at_z,
             specular_exponent: l.specular_exponent.get(),
-            // resvg 对 None 的语义是不截断；180°（cos=-1）在 skia 侧等价。
             limiting_cone_angle: l.limiting_cone_angle.unwrap_or(180.0),
         },
     }
@@ -1533,7 +1344,6 @@ fn color_channel(c: usvg::filter::ColorChannel) -> u8 {
     }
 }
 
-/// usvg Color + Opacity → 非预乘 [r,g,b,a]（0..1）。
 fn rgba(c: usvg::Color, opacity: usvg::Opacity) -> [f32; 4] {
     [
         c.red as f32 / 255.0,
@@ -1543,9 +1353,6 @@ fn rgba(c: usvg::Color, opacity: usvg::Opacity) -> [f32; 4] {
     ]
 }
 
-// ---------------------------------------------------------------------------
-// image（参考 resvg image.rs）
-// ---------------------------------------------------------------------------
 
 fn render_image(builder: &mut DrawOpBuilder, state: &mut EmitState, image: &usvg::Image) {
     if !image.is_visible() {
@@ -1553,17 +1360,12 @@ fn render_image(builder: &mut DrawOpBuilder, state: &mut EmitState, image: &usvg
     }
     match image.kind() {
         ImageKind::SVG(tree) => {
-            // 嵌套 svg：root transform 已含摆放，直接递归。
             render_group(builder, state, tree.root());
         }
         ImageKind::JPEG(data)
         | ImageKind::PNG(data)
         | ImageKind::GIF(data)
         | ImageKind::WEBP(data) => {
-            // Core 是纯协议层：编码字节原样进 bytes 表，解码与重采样归
-            // engine（与 Static 通道同一分层）。resvg 端同构于
-            // render_raster 的 fill_rect((0,0,natural_w,natural_h))，自然
-            // 尺寸矩形铺在 image_ts 之后的局部空间，摆位全在 CTM 里。
             let data = builder.intern_bytes(data);
             let size = image.size();
             builder.push(DrawOp::ImageRect {

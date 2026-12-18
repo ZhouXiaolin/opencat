@@ -1,9 +1,3 @@
-//! `#[wasm_bindgen]` 暴露给 JS 的资源预加载 API。
-//!
-//! - [`preload_assets`]: 解析 composition → 收集资源请求 → 下载到 `BlobStore`
-//! - [`get_blob_bytes`]: 按 `AssetId` 取字节（扁平资源 / Draw IR）
-//! - [`get_skottie_bundle_assets`]: 按 bundle id 取 Lottie 依赖 map（CanvasKit）
-//! - [`load_resource_bytes`]: 按 CanvasKit 的 `(path, name)` 形状取字节
 
 use js_sys::{Function, Uint8Array};
 use std::cell::RefCell;
@@ -21,7 +15,6 @@ use crate::resource::blob_store::BlobStore;
 
 thread_local! {
     static BLOB_STORE: RefCell<BlobStore> = RefCell::new(BlobStore::new());
-    /// Prepared resource catalog from the most recent preload_assets call.
     static CATALOG: RefCell<Option<PreparedResourceCatalog>> = const { RefCell::new(None) };
 }
 
@@ -33,13 +26,11 @@ fn put_blobs(blobs: BlobStore) {
     BLOB_STORE.with(|s| *s.borrow_mut() = blobs);
 }
 
-/// Take the catalog built by the most recent [`preload_assets`] call.
 pub(crate) fn take_catalog() -> Option<PreparedResourceCatalog> {
     CATALOG.with(|s| s.borrow_mut().take())
 }
 
 fn font_manifest_from_source(source: &str) -> anyhow::Result<opencat_core::fonts::FontManifest> {
-    // Same envelope contract as parse_source: fonts ride inside the extract.
     let trimmed = source.trim_start();
     if !trimmed.starts_with('{') {
         anyhow::bail!(
@@ -58,7 +49,6 @@ fn font_manifest_from_source(source: &str) -> anyhow::Result<opencat_core::fonts
     opencat_core::parse::extract::font_manifest_from_extract(extract, &meta)
 }
 
-/// 下载 composition source 引用的全部资源，把字节放进 BlobStore，返回 catalog JSON。
 #[wasm_bindgen]
 pub async fn preload_assets(source: &str) -> Result<String, JsValue> {
     let font_manifest = font_manifest_from_source(source)
@@ -66,13 +56,10 @@ pub async fn preload_assets(source: &str) -> Result<String, JsValue> {
 
     let mut blobs = take_blobs();
 
-    // Fonts: same bytes in BlobStore (provider) + font_store (fontdb merge on load).
     if !font_manifest.is_empty() {
         for face in &font_manifest.faces {
             let (id, raw) = match &face.source {
                 FontSource::Path(path) => {
-                    // Logical locator — web host interprets against document
-                    // base/VFS (same contract as lottie paths).
                     let id = AssetId::new(
                         ResourceKind::Font,
                         font_asset_id(&FontSource::Path(path.clone())),
@@ -116,7 +103,6 @@ pub async fn preload_assets(source: &str) -> Result<String, JsValue> {
         let primary = match &request.source {
             LottieSource::Url(url) => crate::resource::fetch::fetch_bytes(url).await,
             LottieSource::Path(path) => {
-                // Logical locator — web host interprets against document base/VFS.
                 crate::resource::asset_reader::read_path(path).await
             }
             LottieSource::Unset => continue,
@@ -124,17 +110,12 @@ pub async fn preload_assets(source: &str) -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("preload_assets lottie: {e}")))?;
         let json = std::str::from_utf8(&primary)
             .map_err(|e| JsValue::from_str(&format!("preload_assets lottie utf-8: {e}")))?;
-        // Host-only: parse metadata + deps from JSON; bytes stay in BlobStore.
         let meta = parse_lottie_meta(json)
             .map_err(|e| JsValue::from_str(&format!("preload_assets lottie metadata: {e}")))?;
         let dependencies = meta.dependencies.clone();
         catalog.lotties.insert(bundle_id.clone(), meta);
         let primary_arc = std::sync::Arc::<[u8]>::from(primary);
-        // Bundle id for DrawOp / FrameMediaPlan / Skottie.
         blobs.insert(bundle_id.clone(), primary_arc.clone());
-        // Skottie / FrameMediaPlan read it by bundle id — the web
-        // BlobStore is one flat map, so insert under both. (Engine keeps these
-        // in separate structures and keys probe bytes by path/url only.)
         let probe_key = match &request.source {
             LottieSource::Path(p) => AssetId::new(ResourceKind::Image, p.clone()),
             LottieSource::Url(u) => asset_id_for_url(u),
@@ -182,7 +163,6 @@ pub fn get_blob_bytes(asset_id: &str) -> Option<Uint8Array> {
     })
 }
 
-/// Skottie / `MakeManagedAnimation` asset dictionary: `{ "image_0.png": Uint8Array, ... }`.
 #[wasm_bindgen]
 pub fn get_skottie_bundle_assets(bundle_id: &str) -> JsValue {
     let obj = js_sys::Object::new();
@@ -202,7 +182,6 @@ pub fn get_skottie_bundle_assets(bundle_id: &str) -> JsValue {
     obj.into()
 }
 
-/// CanvasKit-style lookup (`path`, `name`) → host-owned bytes.
 #[wasm_bindgen]
 pub fn load_resource_bytes(path: &str, name: &str) -> Option<Uint8Array> {
     let id = if path == "opencat" {
@@ -229,22 +208,16 @@ pub fn clear_blobs() {
     crate::resource::font_store::clear();
 }
 
-/// 注册宿主侧 VFS reader。
-///
-/// 传入的 JS 函数签名为 `(path: string) => Uint8Array | ArrayBuffer | number[] | Promise<...>`。
-/// 配置后，web 端的 `path="..."` 资源会通过该函数读取 bytes。
 #[wasm_bindgen]
 pub fn set_asset_reader(reader: Function) {
     crate::resource::asset_reader::set_reader(reader);
 }
 
-/// 清除宿主侧 VFS reader。清除后 web 端 `path="..."` 资源会再次不可用。
 #[wasm_bindgen]
 pub fn clear_asset_reader() {
     crate::resource::asset_reader::clear_reader();
 }
 
-/// Host-owned Lottie JSON metadata parser (issue #40).
 fn parse_lottie_meta(json: &str) -> anyhow::Result<opencat_core::lottie::LottieMeta> {
     use serde::Deserialize;
 

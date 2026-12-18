@@ -1,23 +1,3 @@
-//! WebGPU 命令流执行器 —— `wgpu_opcode` 流到 wgpu crate 的一对一映射。
-//!
-//! 与 GL 执行器（`stream_executor.rs`）同契约：core 的录制面
-//! （`webgpu_api.js`）把浏览器 WebGPU 调用序列编码成 `[opcode][payload]`
-//! 流；这里逐 op 重放到真 wgpu 设备上。句柄是 realm 级持久 id，资源映射表
-//! 跨帧存活（g-device-api 的 fallback 纹理等只在首帧录制）；绘制命令每帧
-//! 自足。输出 v1 走 CPU readback（copy → mapAsync → 行重排 → BGRA→RGBA），
-//! 回填 `FrameMediaPlan::generated_images` 的占位条目（`gpu=None`）——
-//! 纹理直通 Skia 的零拷贝路径后续按需做。
-//!
-//! 与 GL 执行器的刻意差异：无共享上下文（无 make_current/restore 纪律）；
-//! render pass 命令「录到 PASS_END、QUEUE_SUBMIT 时重放」——wgpu 的
-//! `RenderPass` 借用 encoder，无法跨命令存进映射表，而流序保证 pass 命令
-//! 连续成段，重放语义与原生 begin/end 一致。
-//!
-//! 枚举映射：wgpu 30 的枚举不再实现 `FromStr`，规格名（'bgra8unorm'、
-//! 'triangle-list'…）到手写解析表（`spec` 模块），与 WebGPU 规格拼写一致。
-//!
-//! 错误 fail-loud：描述符缺字段、未知句柄一律 anyhow 带流上下文冒泡；
-//! uncaptured error 接 stderr。
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -51,7 +31,6 @@ use wgpu::{
     VertexFormat, VertexState, VertexStepMode,
 };
 
-// ── 规格名 → wgpu 枚举解析表（wgpu 30 无 FromStr）────────────────────
 
 mod spec {
     use super::*;
@@ -104,8 +83,6 @@ mod spec {
             "depth32float" => TextureFormat::Depth32Float,
             "depth32float-stencil8" => TextureFormat::Depth32FloatStencil8,
             other => {
-                // 压缩纹理族（bc*-*/etc2-*/astc-*）：语料 2D 图表不用，
-                // 拼写透传 wgpu 的变体名（kebab→Pascal 首段）。
                 let _ = other;
                 return None;
             }
@@ -306,13 +283,11 @@ mod spec {
         })
     }
 
-    /// 带 spec 名报错的通用包装。
     pub fn must<T>(what: &str, s: &str, p: P<T>) -> Result<T> {
         p(s).ok_or_else(|| anyhow!("无法解析 {what} '{s}'"))
     }
 }
 
-// ── 句柄类别（bind group entry 解析与 destroy 分派）──────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -329,7 +304,6 @@ enum Kind {
     QuerySet,
 }
 
-/// 跨帧持久资源映射（realm 句柄 → wgpu 资源）。
 #[derive(Default)]
 struct WgpuResources {
     buffers: HashMap<u32, Buffer>,
@@ -340,31 +314,19 @@ struct WgpuResources {
     bind_groups: HashMap<u32, BindGroup>,
     pipeline_layouts: HashMap<u32, PipelineLayout>,
     shaders: HashMap<u32, ShaderModule>,
-    /// WGSL 源文本（pipeline 创建时做 VertexState 补齐判别用，见
-    /// create_render_pipeline 内的 G2 缺口注释）。
     shader_codes: HashMap<u32, String>,
     render_pipelines: HashMap<u32, RenderPipeline>,
     compute_pipelines: HashMap<u32, ComputePipeline>,
     query_sets: HashMap<u32, QuerySet>,
     kind_of: HashMap<u32, Kind>,
-    /// bind group 的 desc JSON（回放期跨 pipeline 重绑时重建用，按
-    /// (pipeline, index) 缓存）。
     bind_group_desc: HashMap<u32, Value>,
-    /// 派生 BGL 的 bind group → 派生源 pipeline（wgpu 严格身份校验适配，
-    /// 见 apply_pass_cmd 的 rebind）。
     bg_owner: HashMap<u32, u32>,
-    /// auto 派生 layout 的 pipeline（desc 无 layout/'auto'）。Dawn 语义：
-    /// 只接受自身派生 BGL 的 bind group，显式 BGL 绑上即整 buffer 拒绝。
     pipeline_auto: HashMap<u32, bool>,
-    /// pipeline 声明的顶点缓冲槽数（draw 校验网用：wgpu 要求声明槽在
-    /// draw 时**全部已绑定**，未绑 = 整 command buffer 校验拒绝）。
     pipeline_vertex_slots: HashMap<u32, u32>,
-    /// draw 校验网用的空绑定替身（32 字节零区，声明槽补绑取空切片）。
     dummy_vertex_buffer: Option<Buffer>,
     readback_buf: Option<Buffer>,
 }
 
-/// 帧内录制状态（流尾即帧尾，逐帧重建）。
 #[derive(Default)]
 struct FrameState {
     encoders: HashMap<u32, Vec<u32>>, // encoder → 保序段列表
@@ -375,8 +337,6 @@ struct FrameState {
     metal_sink: Option<*mut MetalStreamSink>,
 }
 
-/// 段类别：Copy = encoder 级拷贝（desc_range=None，命令直接打 encoder）；
-/// Render/Compute = pass 段（desc_range=Some，pass 命令 begin/end 之间重放）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SegKind {
     Copy,
@@ -427,8 +387,6 @@ impl WgpuStreamExecutor {
         self.metal_sink = sink;
     }
 
-    /// 惰性建设备：首个 WebGPU 流触发。Windows/Linux 固定 Vulkan，macOS 固定
-    /// Metal。`OC_ANGLE_SWIFTSHADER` 只选择 Vulkan device，不是 backend。
     fn ensure_runtime(&mut self) -> Result<()> {
         if self.rt.is_none() {
             #[cfg(target_os = "macos")]
@@ -437,7 +395,6 @@ impl WgpuStreamExecutor {
             let backends = wgpu::Backends::VULKAN;
             #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
             let backends = wgpu::Backends::PRIMARY;
-            // SwiftShader 配置下，Skia/ANGLE/wgpu 必须看到同一份 ICD。
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             crate::gpu::vk::bootstrap_icd();
             let instance = Instance::new(InstanceDescriptor {
@@ -447,14 +404,6 @@ impl WgpuStreamExecutor {
                 backend_options: Default::default(),
                 display: None,
             });
-            // OC_WGPU_POWER=low → LowPower 请求（Optimus 机器取核显），缺省
-            // HighPerformance。shaders-align S1c 实锤：headless Edge/Chrome 的
-            // WebGPU 固定落核显（Intel UHD630），HighPerformance 拿独显
-            // （NVIDIA MX250）；同段 WGSL 的 hash33 微探针在 NVIDIA 驱动上
-            // f32 tie 节点整格翻转、核显逐位 IEEE——驱动 fast-math 差异，
-            // 与 shader 编译器开关无关。对齐 corpus 用 OC_WGPU_POWER=low
-            // 选择 Vulkan 物理设备；不能用 enumerate_adapters 过滤——未
-            // 经过 hal 初始化的 adapter 调 request_device 会崩。
             let power = match std::env::var("OC_WGPU_POWER").ok().as_deref() {
                 Some("low") => PowerPreference::LowPower,
                 _ => PowerPreference::HighPerformance,
@@ -501,10 +450,6 @@ impl WgpuStreamExecutor {
                     info.backend
                 );
             }
-            // 与录音面 webgpu_api.js 的 SUPPORTED_FEATURES 对齐：three 系 TSL
-            // 页面拿 rg11b10ufloat 当渲染目标，设备不申请该可选特性时
-            // createTexture 校验拒绝 RENDER_ATTACHMENT。adapter 不支持则降级，
-            // 不当硬门槛。
             if adapter.features().contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE) {
                 want_features |= wgpu::Features::RG11B10UFLOAT_RENDERABLE;
             }
@@ -523,8 +468,6 @@ impl WgpuStreamExecutor {
             }))
             .map_err(|e| anyhow!("wgpu: request_device 失败: {e}"))?;
             device.on_uncaptured_error(std::sync::Arc::new(|e| {
-                // wgpu 30 的 Display 只打 "Validation Error" 空壳，细节在
-                // source 链——逐层展开，否则验证失败不可定位（不变式 2）。
                 let mut msg = format!("{e}");
                 let mut src = std::error::Error::source(&e);
                 while let Some(s) = src {
@@ -538,7 +481,6 @@ impl WgpuStreamExecutor {
         Ok(())
     }
 
-    /// 执行全部 WebGPU 流并回填占位（CPU readback，`gpu=None`）。
     pub fn execute(
         &mut self,
         streams: &[&GpuStream],
@@ -548,7 +490,6 @@ impl WgpuStreamExecutor {
             return Ok(());
         }
         self.ensure_runtime()?;
-        // 借用分割：rt / res / frame 三段互不相交，循环内各自独占。
         #[cfg(target_os = "macos")]
         {
             self.frame.metal_sink = self.metal_sink;
@@ -713,9 +654,6 @@ fn execute_stream(
     rt: &WgpuRuntime,
     res: &mut WgpuResources,
     frame: &mut FrameState,
-    // 可变借用直通：CANVAS_CONFIGURE 的格式/usage 写回执行器字段——流头
-    // 不携带格式，后续流（每帧一条、无 configure）沿用上次 configure，
-    // 否则重落默认 Bgra8Unorm，与按画布格式编译的管线失配（16 HDR 画布）。
     out_format: &mut TextureFormat,
     out_usage: &mut TextureUsages,
     out_alpha: &mut u8,
@@ -727,7 +665,6 @@ fn execute_stream(
     frame.cmd_buffers.clear();
     frame.out_handle = None;
 
-    // draw 校验网替身（惰性建一次；32 字节零区，补绑只取空切片）。
     if res.dummy_vertex_buffer.is_none() {
         res.dummy_vertex_buffer = Some(rt.device.create_buffer(&BufferDescriptor {
             label: Some("opencat-wgpu-vb-dummy"),
@@ -766,12 +703,10 @@ fn execute_stream(
         eprintln!("[wgpu-dump] ops = {:02x?}", ops);
     }
 
-    // ── 逐 op 顺序解释（创建类立即映射；pass 命令录段）────────────────
     let mut i = 0usize;
     while i < ops.len() {
         let opcode = ops[i];
         i += 1;
-        // QUEUE_SUBMIT / PASS_SET_BIND_GROUP_DYNAMIC 变长（count 首部）；其余按定长表切。
         let payload: Vec<u8> = if opcode == W::QUEUE_SUBMIT {
             let count =
                 ops.get(i..i + 4)
@@ -782,7 +717,6 @@ fn execute_stream(
                 .ok_or_else(|| anyhow!("QUEUE_SUBMIT: payload 截断"))?
                 .to_vec()
         } else if opcode == W::PASS_SET_BIND_GROUP_DYNAMIC {
-            // 定长 16 首部（pass/index/bg/count）+ u32 偏移 × count。
             let count =
                 ops.get(i + 12..i + 16)
                     .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
@@ -823,10 +757,6 @@ fn execute_stream(
                     | TextureUsages::RENDER_ATTACHMENT
                     | TextureUsages::COPY_SRC
                     | TextureUsages::COPY_DST;
-                // 输出纹理按 configure 格式首建（首个 getCurrentTexture 前
-                // 必有 configure——g-device-api 构造器序）；G2 每轮 canvas
-                // tick 都重发 configure，参数未变则复用——纹理重建会让上
-                // 一轮 fake-resolve 已画内容丢失。
                 let same = out_texture.as_ref()
                     .is_some_and(|t| out_texture_same(t, stream.width, stream.height, fmt));
                 if !same {
@@ -845,10 +775,6 @@ fn execute_stream(
                     eprintln!("[wg-copy] insert canvas tex {h}");
                 }
                 frame.out_handle = Some(h);
-                // 随行尺寸（录制端 getCurrentTexture 带 canvas.width 此刻
-                // 值）：同一帧流内 canvas 尺寸可变（页面 renderer.setSize），
-                // Chrome 的 current texture 跟随该值；流头只在帧首定型，故
-                // 在取面点重建输出纹理。旧流（4 字节无尺寸）按流头走。
                 if payload.len() >= 12 {
                     let w = u32(&payload, 4)?;
                     let hgt = u32(&payload, 8)?;
@@ -864,10 +790,6 @@ fn execute_stream(
                         ));
                     }
                 }
-                // canvas current texture 句柄注册为输出纹理别名（wgpu
-                // Texture 是 Arc 内核，clone 共享同一后端资源）——G2 的
-                // fake-resolve copy 目标按普通纹理引用它，录制面不为其
-                // 发 TEXTURE_CREATE。
                 let tex = out_texture.as_ref().expect("out texture").clone();
                 res.textures.insert(h, tex);
                 res.kind_of.insert(h, Kind::Texture);
@@ -894,9 +816,6 @@ fn execute_stream(
                     .get("size")
                     .and_then(Value::as_u64)
                     .ok_or_else(|| anyhow!("BUFFER_CREATE: 缺 size: {v}"))?;
-                // 补 COPY_DST：mappedAtCreation 的上传替身走 write_buffer，
-                // 回读替身走 copy_buffer——真浏览器语义里这两条不经 usage
-                // 门（映射写入/读取不算 queue 拷贝），执行器承载要补足。
                 let usage = BufferUsages::from_bits_truncate(
                     v.get("usage").and_then(Value::as_u64).unwrap_or(0) as u32,
                 ) | BufferUsages::COPY_DST;
@@ -930,9 +849,6 @@ fn execute_stream(
                     sample_count: v.get("sampleCount").and_then(Value::as_u64).unwrap_or(1) as u32,
                     dimension,
                     format: fmt_of(&v)?,
-                    // 补 COPY_SRC：录制面声明的 usage 可能缺读回/拷贝位（与
-                    // configure 补位同一自由度），多余 usage 声明合法，渲染
-                    // 语义不变。
                     usage: TextureUsages::from_bits_truncate(
                         v.get("usage").and_then(Value::as_u64).unwrap_or(0) as u32,
                     ) | TextureUsages::COPY_SRC,
@@ -1021,8 +937,6 @@ fn execute_stream(
                 let handle = u32(&payload, 0)?;
                 let r = u32(&payload, 4)? as usize;
                 let v: Value = json_at(r, bytes, ranges)?;
-                // 派生布局的 bind group 记 desc 与派生源——回放期跨
-                // pipeline 重绑时重建（apply_pass_cmd 的 rebind 分支）。
                 if let Some(owner) = v
                     .get("layout")
                     .and_then(|l| l.get("ph"))
@@ -1100,10 +1014,6 @@ fn execute_stream(
                 let pipe = res.create_render_pipeline(&rt.device, handle, &v)?;
                 res.render_pipelines.insert(handle, pipe);
                 res.kind_of.insert(handle, Kind::RenderPipeline);
-                // Dawn 语义对齐（批次 G）：auto 派生 layout 的 pipeline 只
-                // 接受自身 getBindGroupLayout 建的 bind group——显式 BGL 绑
-                // 上即整 command buffer 拒绝（g-device-api 在 anim 类案上的
-                // 真实失败形态）。记录 auto 供 PASS_SET_BIND_GROUP 校验。
                 let auto = match v.get("layout") {
                     None | Some(Value::Null) => true,
                     Some(l) => l.as_str() == Some("auto"),
@@ -1135,8 +1045,6 @@ fn execute_stream(
                     });
                 res.compute_pipelines.insert(handle, pipe);
                 res.kind_of.insert(handle, Kind::ComputePipeline);
-                // auto 派生 layout 判据与 render pipeline 同构（预扫校验
-                // 对 compute 段同样生效——派生 bg 只认派生源 pipeline）。
                 let auto = match v.get("layout") {
                     None | Some(Value::Null) => true,
                     Some(l) => l.as_str() == Some("auto"),
@@ -1253,8 +1161,6 @@ fn execute_stream(
                         .get(&buf_h)
                         .copied()
                         .ok_or_else(|| unknown("commandBuffer", buf_h))?;
-                    // encoder 整体作废（Dawn default-layout 校验）时跳过该
-                    // command buffer：Dawn 只丢这一个，submit 继续。
                     if let Some(cb) = finish_encoder(rt, res, frame, enc_h, bytes, ranges)? {
                         cmd_bufs.push(cb);
                     }
@@ -1293,11 +1199,6 @@ fn execute_stream(
                 );
             }
             W::ENC_COPY_TEXTURE_TO_TEXTURE => {
-                // 流内照录（copy_segment 组合分支）。帧尾镜像只收「写画布」
-                // 的 copy：那是 G2 的呈现语义（offscreen→swapchain），同
-                // encoder 内回放无效，须独立 encoder 重放。three 等页面自身的
-                // 纹理拷贝（如 mipmap 生成）目的地不是画布，按原位置执行，
-                // 不得改写成 source→out（会把画布纹理拷回自身）。
                 let enc = u32(&payload, 0)?;
                 let seg = copy_segment(frame, enc)?;
                 seg.cmds.push((opcode, payload.to_vec()));
@@ -1350,7 +1251,6 @@ fn execute_stream(
         }
     }
 
-    // ── 兜底提交：流尾有未 submit 的 encoder 时照常冲刷（异常帧）──────
     let enc_ids: Vec<u32> = frame.encoders.keys().copied().collect();
     for enc in enc_ids {
         if let Some(buf) = finish_encoder(rt, res, frame, enc, bytes, ranges)? {
@@ -1358,13 +1258,9 @@ fn execute_stream(
         }
     }
 
-    // ── 回填：CPU readback → entry.rgba（gpu=None）────────────────────
     if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
         eprintln!("[wg-copy] readback out_texture");
     }
-    // ── fake-resolve 帧尾直通：G2 的 t2t copy（pass 画 offscreen→画布
-    // 纹理）是呈现语义，帧尾用独立 encoder+submit 回放——混入同 encoder
-    // 的该 copy 在 wgpu 30 下静默无效。desc 驱动，dst 一律取输出纹理。
     if !resolve_copies.is_empty() {
         if let Some(out_tex2) = out_texture.as_ref() {
             let out_sz = out_tex2.size();
@@ -1412,10 +1308,8 @@ fn execute_stream(
         .iter_mut()
         .find(|e| e.id == stream.image_id)
     else {
-        // 占位不可见：照常执行（资源创建只在首帧），丢弃输出。
         return Ok(());
     };
-    // readback 前排空队列——首读发生在未排空的队列上会拿到零内容。
     rt.device
         .poll(PollType::wait_indefinitely())
         .map_err(|e| anyhow!("opencat-wgpu-readback: 队列排空 poll 失败: {e}"))?;
@@ -1449,9 +1343,7 @@ fn execute_stream(
     Ok(())
 }
 
-/// encoder 级拷贝命令的录段（desc_range=None 的伪段）。
 fn copy_segment<'f>(frame: &'f mut FrameState, enc: u32) -> Result<&'f mut RecordedPass> {
-    // 拷贝段 id：与真实 pass 句柄空间错开（PASS 命令永远带真句柄）。
     const COPY_SEG_BASE: u32 = 0x8000_0000;
     let seg_id = COPY_SEG_BASE.wrapping_add(enc);
     if !frame.segments.contains_key(&seg_id) {
@@ -1471,7 +1363,6 @@ fn copy_segment<'f>(frame: &'f mut FrameState, enc: u32) -> Result<&'f mut Recor
         .ok_or_else(|| unknown("copySegment", seg_id))
 }
 
-/// 重放 encoder 的全部段并 finish。无任何段时返回 None。
 fn finish_encoder(
     rt: &WgpuRuntime,
     res: &mut WgpuResources,
@@ -1496,8 +1387,6 @@ fn finish_encoder(
         };
         match seg.kind {
             SegKind::Copy => {
-                // encoder 级拷贝段：命令直接打 encoder（纹理拷贝的描述符
-                // 在流字节里，重放时带上下文重解析）。
                 if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                     eprintln!("[wg-enc] enc={enc} copy-seg {} cmds", seg.cmds.len());
                 }
@@ -1510,18 +1399,6 @@ fn finish_encoder(
                     .desc_range
                     .ok_or_else(|| anyhow!("pass 段（kind={:?}）缺 desc_range", seg.kind))?;
                 let v: Value = json_at(desc_range as usize, bytes, ranges)?;
-                // 阶段一：预扫段命令，按 Dawn 的 default-layout 校验判定
-                // 整段是否作废。Dawn 原文（真 Edge 实测，anim 案）：
-                //   "The current pipeline was created with a default layout,
-                //    and is not compatible with the BindGroup set at group
-                //    index 0 which uses a BindGroupLayout that was not created
-                //    by the pipeline. Either use the bind group layout returned
-                //    by calling getBindGroupLayout(0) on the pipeline when
-                //    creating the bind group, or provide an explicit pipeline
-                //    layout when creating the pipeline."
-                // 报错点在 Draw 编码期，后果是**整个 CommandEncoder 作废**。
-                // 判据因此是「bg 的派生源必须是当前 pipeline 本人」——跨
-                // pipeline 复用（哪怕两边都是 auto 派生、内容等价）同样拒。
                 let mut rejected = false;
                 {
                     let mut pre = None;
@@ -1550,8 +1427,6 @@ fn finish_encoder(
                     return Ok(None);
                 }
                 if seg.kind == SegKind::Render {
-                    // 阶段二（&）：回放。bound_vbs = 本 pass 已绑顶点缓冲槽
-                    //（draw 校验网用，见 bind_missing_vertex_buffers）。
                     let mut rpass = res.begin_render_pass(&mut encoder, &v)?;
                     let mut cur_pipeline = None;
                     let mut bound_vbs: Vec<u32> = Vec::new();
@@ -1560,9 +1435,6 @@ fn finish_encoder(
                     }
                     drop(rpass); // end()
                 } else {
-                    // compute pass：无附件（desc 语料只带 label；timestampWrites
-                    // 录制面已 throw，这里不解析附件语义）。命令面是
-                    // SET_PIPELINE / SET_BIND_GROUP / DISPATCH(±INDIRECT)。
                     let mut cpass = encoder.begin_compute_pass(&ComputePassDescriptor {
                         label: None,
                         timestamp_writes: None,
@@ -1579,9 +1451,6 @@ fn finish_encoder(
     Ok(Some(encoder.finish()))
 }
 
-/// compute pass 段命令回放。SET_PIPELINE/SET_BIND_GROUP 与 render pass 共
-/// opcode，句柄按 Kind 分派；render 专属命令（顶点缓冲/draw 族）走到这里
-/// 即 fail-loud（流类别错乱，不留静默替身）。
 fn apply_compute_pass_cmd(
     res: &WgpuResources,
     cur_pipeline: &mut Option<u32>,
@@ -1614,7 +1483,6 @@ fn apply_compute_pass_cmd(
                 cpass.set_bind_group(idx, res.bind_group_ref(bg)?, &[]);
             }
         }
-        // {pass, x(4), y(8), z(12)}
         W::PASS_DISPATCH_WORKGROUPS => {
             let (x, y, z) = (u32(p, 4)?, u32(p, 8)?, u32(p, 12)?);
             if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
@@ -1625,7 +1493,6 @@ fn apply_compute_pass_cmd(
             }
             cpass.dispatch_workgroups(x, y, z);
         }
-        // {pass, buffer(4), offset(8): u64}
         W::PASS_DISPATCH_WORKGROUPS_INDIRECT => {
             let buffer = res.buffer_ref(u32(p, 4)?)?;
             let offset = u64at(p, 8)?;
@@ -1719,10 +1586,6 @@ fn apply_encoder_copy(
     Ok(())
 }
 
-/// draw 校验网：pipeline 声明而本 pass 未绑的顶点缓冲槽，补绑空替身
-/// （stride=0 声明槽需要的字节区间也是 0，空切片即满足）。wgpu 对声明槽
-/// 是硬约束——"requires vertex buffer N to be set"，未绑整 command
-/// buffer 校验拒绝。兜底对象：VertexState 补齐（G2 缺口）注入的声明槽。
 fn bind_missing_vertex_buffers(
     res: &WgpuResources,
     cur_pipeline: &Option<u32>,
@@ -1768,9 +1631,6 @@ fn apply_pass_cmd(
                     res.bind_group_desc.get(&bg)
                 );
             }
-            // 跨 pipeline 的派生 bind group 复用已在 finish_encoder 预扫
-            // 阶段按 Dawn 语义整段拒掉（auto layout 只认自身派生的 BGL），
-            // 走到这里的绑定都合法，直接取原对象。
             if opcode == W::PASS_SET_BIND_GROUP_DYNAMIC {
                 let count = u32(p, 12)? as usize;
                 let mut offsets = Vec::with_capacity(count);
@@ -1836,7 +1696,6 @@ fn apply_pass_cmd(
         W::PASS_SET_STENCIL_REFERENCE => {
             rpass.set_stencil_reference(u32(p, 4)?);
         }
-        // {pass, vertices(4), instances(8), first_vertex(12), first_instance(16)}
         W::PASS_DRAW => {
             if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                 eprintln!(
@@ -1858,7 +1717,6 @@ fn apply_pass_cmd(
                 first_instance..first_instance.saturating_add(instances),
             );
         }
-        // {pass, indices(4), instances(8), first_index(12), base_vertex: i32(16), first_instance(20)}
         W::PASS_DRAW_INDEXED => {
             if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
                 eprintln!(
@@ -1898,7 +1756,6 @@ fn apply_pass_cmd(
     Ok(())
 }
 
-// ── 资源解析与描述符构建（&self 只读借用）────────────────────────────
 
 impl WgpuResources {
     fn buffer_ref(&self, h: u32) -> Result<&Buffer> {
@@ -1944,8 +1801,6 @@ impl WgpuResources {
         ))
     }
 
-    /// 派生布局引用（{"ph","pi"}）：从 render/compute pipeline 取
-    /// get_bind_group_layout —— wgpu 自动派生与 WebGPU 规格同构。
     fn derived_layout(&self, v: &Value) -> Result<BindGroupLayout> {
         let ph = field_u32(v, "ph")?;
         let pi = field_u32(v, "pi")?;
@@ -1988,7 +1843,6 @@ impl WgpuResources {
         } else if let Some(tv) = resource_v.get("textureView") {
             BindingResource::TextureView(self.view_ref(h_of(tv)?)?)
         } else {
-            // 直接句柄：kind 决定 sampler 还是 view。
             let h = h_of(resource_v)?;
             match res_kind(self, h)? {
                 Kind::Sampler => BindingResource::Sampler(
@@ -2001,8 +1855,6 @@ impl WgpuResources {
         Ok(BindGroupEntry { binding, resource })
     }
 
-    /// 建 bind group：layout（显式或派生）与 entries 全部解析成 wgpu 类型
-    /// 后在本函数作用域内创建——描述符借用不出函数。
     fn create_bind_group(&mut self, device: &wgpu::Device, v: &Value) -> Result<BindGroup> {
         let layout_v = v
             .get("layout")
@@ -2034,15 +1886,6 @@ impl WgpuResources {
         }))
     }
 
-    /// 建 render pipeline：描述符借用的模块/布局/顶点布局全部在本作用域
-    /// 内存活，create 完成即归还。
-    // ── G2 mesh shader 的 varying 配对缺陷（批次 G）────────────────────
-    // G2 的 mesh GLSL 模板里 vertex 端漏输出 fragment 要的 v_Data/v_Radius/
-    // v_StylePacked3_（WGSL 显式 location 后暴露）。WebGPU 规范未定义未供
-    // 输入的值：Dawn/D3D12 与 wgpu/D3D12 各自的寄存器残值让 SDF coverage
-    // smoothstep(0, fwidth(常量)=0, df) 走不同浮点路径——ref 侧恰出 1.0，
-    // 引擎侧恒 0.949（柱面整体 alpha 偏差 4.7%）。命中「fragment 输入未被
-    // vertex 供出」时把 coverage 行补成确定值 1.0，匹配 ref 实测行为。
     fn fragment_inputs_missing_vertex_outputs(fs: &str, vs: &str) -> bool {
         let frag_locs = |src: &str| -> Vec<u32> {
             let main_at = match src.find("fn main(") {
@@ -2071,8 +1914,6 @@ impl WgpuResources {
         !fs_locs.is_empty() && !vs_locs.is_empty() && fs_locs.iter().any(|l| !vs_locs.contains(l))
     }
 
-    /// coverage 行补 1：G2 wasm 编译器产物里该行恒为
-    /// `opacity_t = smoothstep(0f, <e1>, <e2>);`（唯一），文本级替换。
     fn patch_mesh_coverage(fs: &str) -> String {
         let mut out = String::with_capacity(fs.len());
         for line in fs.lines() {
@@ -2087,10 +1928,6 @@ impl WgpuResources {
         out
     }
 
-    /// 顶点入口的参数表文本（`@vertex fn NAME(…) ` 的括号区）。`entry` 给定
-    /// 时只取同名入口，否则取全部 @vertex 入口（并集，保守）。找不到结构时
-    /// 返回空串——空串扫不出 @location，等于放弃补齐（与误注入相比，放弃是
-    /// 安全侧：缺真顶点输入的 pipeline 在 wgpu 创建期就报 invalid，fail-loud）。
     fn vertex_param_region(code: &str, entry: Option<&str>) -> String {
         let mut regions: Vec<&str> = Vec::new();
         let mut rest = code;
@@ -2141,7 +1978,6 @@ impl WgpuResources {
         handle: u32,
         v: &Value,
     ) -> Result<RenderPipeline> {
-        // TEMP 诊断（批次 G，收口删）：句柄进 label 供 exclusive 校验错误定位
         let ph_label = Some(format!("oc-ph-{handle}"));
         let vertex_v = v
             .get("vertex")
@@ -2158,8 +1994,6 @@ impl WgpuResources {
             constants: &vs_constants,
             zero_initialize_workgroup_memory: true,
         };
-        // 描述符借用本地表：attribute 存储必须活到 create 调用之后，所以
-        // 两段式——先收集所有权 Vec，再统一建引用布局。
         let mut pairs: Vec<(&Value, Option<Vec<VertexAttribute>>)> = Vec::new();
         for b in vertex_v
             .get("buffers")
@@ -2192,18 +2026,6 @@ impl WgpuResources {
             }
             pairs.push((b, Some(attributes)));
         }
-        // G2 缺口补齐（与 ref 护栏 ref.html 同构）：g-device-api 在
-        // inputLayout 未挂（空批次/picking 变体）时建 pipeline，VertexState
-        // 无顶点声明而 WGSL 引用 @location → wgpu 同样 validation error →
-        // pipeline invalid → 后续 draw 毒化整帧命令。把 shader 引用而
-        // VertexState 缺失的 location 补进 arrayStride=0 的兜底 buffer
-        // （float32x4 与各 vecN<f32> 输入兼容）。
-        //
-        // 扫描域**只允许是顶点入口的参数表**：整份代码扫描会把 fragment 的
-        // `-> @location(0)` 输出与 final_Input 的输入误判成顶点输入（全屏
-        // 三角类 shader 全中招）。且补出的声明槽在 wgpu 是硬约束——draw 时
-        // 未绑定即 "requires vertex buffer N to be set" 整 buffer 拒绝，
-        // 「无害多余声明」不成立；回放侧配 draw 校验网兜底（apply_pass_cmd）。
         let fallback_v = Value::Null;
         if let Some(code) = self.shader_codes.get(&vs_handle) {
             let vs_params = Self::vertex_param_region(code, vs_entry);
@@ -2261,10 +2083,8 @@ impl WgpuResources {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        // fs 常量与颜色目标表同因活到 create：提升到函数作用域。
         let fs_constants: Vec<(&str, f64)>;
         let mut targets: Vec<Option<ColorTargetState>> = Vec::new();
-        // 补丁版 module 的所有权活到 create 调用之后（fs_module 借它）。
         let coverage_patched: Option<wgpu::ShaderModule>;
         let fragment = match v.get("fragment") {
             Some(f) if !f.is_null() => {
@@ -2273,7 +2093,6 @@ impl WgpuResources {
                         .ok_or_else(|| anyhow!("fragment: 缺 module"))?,
                 )?;
                 let mut fs_module = self.shader_ref(fs_handle)?;
-                // varying 配对缺陷检测（见上方注释）：命中则用补丁版 module
                 if let Some(code) = self.shader_codes.get(&fs_handle) {
                     let vs_handle = h_of(
                         v.get("vertex")
@@ -2479,8 +2298,6 @@ impl WgpuResources {
         Ok(pipe)
     }
 
-    /// begin render pass：附件借用 self 的视图表，desc 在本作用域消费，
-    /// 返回的 RenderPass 只借 encoder。
     fn begin_render_pass<'e>(
         &'e self,
         encoder: &'e mut CommandEncoder,
@@ -2623,33 +2440,12 @@ fn res_kind(res: &WgpuResources, h: u32) -> Result<Kind> {
         .ok_or_else(|| anyhow!("句柄 {h} 未注册（kind 缺失）"))
 }
 
-/// Chrome/Tint 接受而 naga 30 拒绝的三类 WGSL 写法，进 naga 前的确定性归
-/// 一化（幂等，结构不匹配保持原文，绝不引入新语义）：
-/// 1. 深度纹理 textureLoad 标量 swizzle：深度纹理的 textureLoad 本就返回
-///    标量，three/TSL 生成器仍按 vec4 写 `.x` 尾巴（naga 报 invalid field
-///    accessor）。收集深度纹理声明名，对 `textureLoad( NAME, … )` 括号配
-///    平，去掉闭括号后紧随的 `[xyzw]+`；其余 swizzle 不动。
-/// 2. textureGather 的 f32 三参重载（texture, sampler, coords）：规范里
-///    component 缺省 0，Dawn 接受；naga 只认 depth 三参与 f32 四参，把第
-///    一参误当 component 报 const 错。对三参调用且第一参不是深度纹理名时
-///    前插显式 `0`（与规范缺省一致）。
-/// 3. 全字面量实参调用的浮点字面量物化（见 normalize_abstract_literal_calls）。
-/// 4. `ptr<storage,…>` 函数参数的调用点专用化（见
-///    normalize_storage_ptr_params）。
 fn normalize_wgsl_text(raw: &str) -> String {
     normalize_storage_ptr_params(&normalize_abstract_literal_calls(&normalize_depth_load_swizzles(
         raw,
     )))
 }
 
-/// 规则 3：naga 30.0.1 对全字面量实参的内建调用不物化抽象类型（WGSL 规
-/// 范应物化为 f32，Dawn 接受；naga 报 `Abstract types may only appear in
-/// constant expressions`）。最小可证伪集合：仅当一个调用的所有顶层实参
-/// 都是无后缀十进制数字字面量（可含正负号/科学计数法）时，给其中浮点字
-/// 面量（含小数点或指数）补 `f` 后缀；整数字面量、已有 f/h/u/i 后缀、非
-/// 字面量实参的调用一律不动；注释区跳过。嵌套调用各自独立判定——外层
-/// 含非常量实参即不触发，且外层触发时实参全为字面量、不可能嵌套内层调
-/// 用，改写区间天然不重叠。幂等：改完后实参带后缀，规则不再命中。
 fn normalize_depth_load_swizzles(code: &str) -> String {
     let bytes = code.as_bytes();
     let mut names: Vec<&str> = Vec::new();
@@ -2673,8 +2469,6 @@ fn normalize_depth_load_swizzles(code: &str) -> String {
                 .next()
                 .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
             if prev_ok && next_ok {
-                // `var NAME : TYPE`：类型名前回扫 ` : ` 注解，再取变量名
-                // ident 段。
                 let mut s = start;
                 while let Some(c) = code[..s].chars().next_back() {
                     if c.is_whitespace() {
@@ -2708,8 +2502,6 @@ fn normalize_depth_load_swizzles(code: &str) -> String {
             from = end;
         }
     }
-    // 待改点按原文坐标收集（[start, end) 替换为 text；嵌套 textureLoad 的
-    // 内层区间落在外层参数里，两两不重叠），最后统一拼接。
     let mut cuts: Vec<(usize, usize, &'static str)> = Vec::new();
     for (pos, _) in code.match_indices("textureLoad") {
         let after = pos + "textureLoad".len();
@@ -2857,9 +2649,6 @@ fn normalize_abstract_literal_calls(code: &str) -> String {
     out
 }
 
-/// 顶层实参是否为无后缀十进制数字字面量；命中返回 (起, 是否浮点, 末)。
-/// 浮点 = 含小数点或指数（这两种要补 `f`）；纯整数不加后缀；带后缀或其
-/// 他尾随字符（含十六进制）一律不命中。
 fn plain_decimal_literal_span(bytes: &[u8], a: usize, b: usize) -> Option<(usize, bool, usize)> {
     let (s, e) = trim_span(bytes, a, b);
     if s == e {
@@ -2907,8 +2696,6 @@ fn plain_decimal_literal_span(bytes: &[u8], a: usize, b: usize) -> Option<(usize
     Some((s, is_float, e))
 }
 
-/// 调用 `(` 起的括号配平：返回 (闭括号位置, 顶层逗号分割的参数区间表，
-/// 每段 [start, end) 不含逗号，末段到闭括号前)。
 fn top_level_call_span(bytes: &[u8], open: usize) -> (Option<usize>, Vec<(usize, usize)>) {
     let mut depth = 0i32;
     let mut close = None;
@@ -3658,7 +3445,6 @@ fn constants_of(stage: &Value) -> Result<Vec<(&str, f64)>> {
     Ok(out)
 }
 
-// ── readback ────────────────────────────────────────────────────────
 
 fn half_f32(h: u16) -> f32 {
     let sign = ((h >> 15) & 1) as u32;
@@ -3684,9 +3470,6 @@ fn half_f32(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-/// 回读以纹理真实 size/format 为准：bytes/px 按格式计算，bgra8 做 BGRA→RGBA
-/// 通道重排，rgba16float 做确定性 half→u8（clamp 0..1）转换；其余格式直接
-/// 报错（回读契约是 RGBA8）。
 fn readback_rgba(rt: &WgpuRuntime, res: &mut WgpuResources, tex: &Texture) -> Result<Vec<u8>> {
     let size = tex.size();
     let (w, h) = (size.width, size.height);
@@ -3742,7 +3525,6 @@ fn readback_rgba(rt: &WgpuRuntime, res: &mut WgpuResources, tex: &Texture) -> Re
     rx.recv()
         .map_err(|_| anyhow!("wgpu readback: 回调丢失"))?
         .map_err(|e| anyhow!("wgpu readback: map_async 失败: {e}"))?;
-    // 行重排（256 对齐）+ 通道重排/格式转换。
     let mut rgba = vec![0u8; row * h as usize];
     {
         let mapped = read_buf
@@ -3776,7 +3558,6 @@ fn readback_rgba(rt: &WgpuRuntime, res: &mut WgpuResources, tex: &Texture) -> Re
     Ok(rgba)
 }
 
-// ── payload 原始读取 ────────────────────────────────────────────────
 
 fn u32(p: &[u8], at: usize) -> Result<u32> {
     p.get(at..at + 4)
@@ -3806,7 +3587,6 @@ fn json_at(id: usize, bytes: &[u8], ranges: &[TableRange]) -> Result<Value> {
         .map_err(|e| anyhow!("描述符 JSON 解析失败: {e}"))
 }
 
-// ── JSON → wgpu 辅助 ────────────────────────────────────────────────
 
 fn unknown(kind: &str, h: u32) -> anyhow::Error {
     anyhow!("未知 {kind} 句柄 {h}（首帧后销毁或未创建）")
@@ -3850,8 +3630,6 @@ fn u32_opt(v: Option<&Value>) -> Option<u32> {
 }
 
 fn extent_of(v: &Value) -> Result<Extent3d> {
-    // GPUExtent3D 双形：sequence [w, h?, d?] 或 dict {width, height,
-    // depthOrArrayLayers}（与 origin_of 同一自由度；录制面 size 走数组）。
     if let Some(a) = v.as_array() {
         let at = |i: usize| -> u32 { a.get(i).and_then(Value::as_u64).unwrap_or(1) as u32 };
         return Ok(Extent3d {
@@ -3917,7 +3695,6 @@ fn fmt_of(v: &Value) -> Result<TextureFormat> {
     spec::must("format", s, spec::texture_format)
 }
 
-/// 必填枚举：JSON 缺字段用 default，给了就按 spec 名解析（解析失败报错）。
 fn enum_or<T: Copy>(v: Option<&Value>, p: fn(&str) -> Option<T>, default: T) -> Result<T> {
     match v.and_then(Value::as_str) {
         Some(s) => p(s).ok_or_else(|| anyhow!("无法解析枚举 '{s}'")),
@@ -3936,9 +3713,6 @@ fn binding_type_of(e: &Value) -> Result<BindingType> {
     if let Some(b) = e.get("buffer") {
         return Ok(BindingType::Buffer {
             ty: match b.get("type").and_then(Value::as_str).unwrap_or("uniform") {
-                // WebGPU 规范词汇（GPUBindGroupLayoutEntry.buffer.type）：
-                // 'storage' = 可写存储缓冲（LOAD|STORE），'read-only-storage'
-                // 才是只读。'mutable-storage' 是 g-device-api 方言的历史名。
                 "storage" | "mutable-storage" => BufferBindingType::Storage { read_only: false },
                 "read-only-storage" => BufferBindingType::Storage { read_only: true },
                 _ => BufferBindingType::Uniform,

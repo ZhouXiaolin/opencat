@@ -1,12 +1,3 @@
-// AAC bitstream syntax layer — the WriteCPE / WriteSCE / WriteICS / WriteADTS
-// family from bitstream.c. Kept separate from `bitstream.rs` (which only has
-// the byte-level bit writer) so the dependency direction is one-way:
-//   bitstream → syntax → frame
-//
-// Each writer takes a `write` flag mirroring the C `writeFlag` parameter:
-// when false, only bit accounting is performed (`bitStream` is touched at
-// most by `WriteAACFillBits`, which is harmless because it returns the same
-// count in both modes).
 
 #![allow(dead_code)]
 
@@ -24,8 +15,6 @@ use crate::codec::{CoderInfo, DEF_TNS_RES_OFFSET, MAX_SHORT_WINDOWS, WindowType}
 
 pub const ADTS_FRAMESIZE: usize = 1 << 13;
 
-/// Per-frame state needed by the bitstream syntax layer (the bits of the
-/// C `faacEncStruct` that `WriteBitstream` reads).
 pub struct FrameCtx<'a> {
     pub output_format: StreamFormat,
     pub mpeg_version: u32,
@@ -37,7 +26,6 @@ pub struct FrameCtx<'a> {
     pub name: &'a str,
 }
 
-// --- WriteFAACStr -------------------------------------------------------------
 
 fn write_faac_str(stream: &mut BitStream, version: &str, write: bool) -> i32 {
     let str_buf = format!("libfaac {}", version);
@@ -67,7 +55,6 @@ fn write_faac_str(stream: &mut BitStream, version: &str, write: bool) -> i32 {
     bitcnt
 }
 
-// --- WriteADTSHeader ----------------------------------------------------------
 
 fn write_adts_header(ctx: &FrameCtx, stream: &mut BitStream, write: bool) -> i32 {
     let bits = 56i32;
@@ -91,7 +78,6 @@ fn write_adts_header(ctx: &FrameCtx, stream: &mut BitStream, write: bool) -> i32
     bits
 }
 
-// --- CoderInfo bitstream methods ----------------------------------------------
 
 impl CoderInfo {
     fn grouping_bits(&self) -> i32 {
@@ -292,7 +278,6 @@ fn write_gain_control_data(stream: &mut BitStream, write: bool) -> i32 {
     LEN_GAIN_PRES
 }
 
-// --- WriteCPE ----------------------------------------------------------------
 
 fn write_cpe(
     coder_l: &CoderInfo,
@@ -337,7 +322,6 @@ fn write_cpe(
     bits
 }
 
-// --- WriteAACFillBits --------------------------------------------------------
 
 fn write_aac_fill_bits(stream: &mut BitStream, num_bits: i32, write: bool) -> i32 {
     let mut left = num_bits;
@@ -396,10 +380,7 @@ fn byte_align(stream: &mut BitStream, write: bool, bits_so_far: i32) -> i32 {
     j
 }
 
-// --- Orchestrators ------------------------------------------------------------
 
-/// Walk all SCE/CPE/LFE/Fill elements once with `write=false` to derive
-/// `used_bytes`. Returns the total bit count or -1 on overflow.
 fn count_bitstream(
     ctx: &mut FrameCtx,
     coder: &[CoderInfo],
@@ -456,8 +437,6 @@ fn count_bitstream(
     bits
 }
 
-/// Two-pass write: count first (sets `used_bytes`), then emit. Returns total
-/// bits written or -1 on error.
 pub fn write_bitstream(
     ctx: &mut FrameCtx,
     coder: &[CoderInfo],
@@ -468,10 +447,6 @@ pub fn write_bitstream(
     if count_bitstream(ctx, coder, channel, stream, num_channel) < 0 {
         return -1;
     }
-    // Reset stream cursor for the actual write pass: count_bitstream tried to
-    // write fill bits (count-only path doesn't touch buffer) but the C
-    // version's bitstream is freshly opened here. Our caller opens it once,
-    // so reset cursor manually.
     stream.num_bit = 0;
     stream.current_bit = 0;
     for b in stream.data.iter_mut() {

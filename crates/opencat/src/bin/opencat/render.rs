@@ -72,7 +72,6 @@ pub fn render(
             render_from_source_with_base(&source, base_dir, &output, &config)
         })
     };
-    // 进程退出前拆掉常驻 GL 会话（成败都拆）。
     release_gl_sessions();
     result?;
 
@@ -86,7 +85,6 @@ fn is_png_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
 }
 
-/// `start:end[:step]`（end 不含）或逗号列表 → 帧号表。
 fn parse_frames(spec: &str) -> anyhow::Result<Vec<u32>> {
     let bad = || anyhow::anyhow!("bad --frames spec `{spec}` (want start:end[:step] or a,b,c)");
     if spec.contains(':') {

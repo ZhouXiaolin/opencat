@@ -1,10 +1,3 @@
-//! rquickjs 适配层（js-openmp §7 trait 的 quickjs 实现）：每 worker 线程
-//! 一个独立 Runtime+Context，线程独占（建/用/弃同线程；team 保证 worker
-//! 永不跨线程）。与主 realm 的 `script/quickjs.rs`（RqJsContext）平行——
-//! 本文件是 omp 面带 rquickjs 类型的唯一模块。数据面照 `v8_team.rs`：行
-//! 调用（行值 + 令牌化实参 → flat slots 数组），无跨实例共享（数据全走
-//! JSON/数值段拷贝）。与 V8 腿唯一差异 = 预采段用 plain packed Array 而
-//! 非 Float64Array（bundle 模板只用 `length` 与 `buf[cur++]`，语义同形）。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,19 +20,12 @@ struct BundleInst {
     row: Persistent<Function<'static>>,
     set_caps: Persistent<Function<'static>>,
     set_prng: Persistent<Function<'static>>,
-    /// 已装载的 capture 帧（args_json 的 Arc 指针指纹，v8_team 同款）：
-    /// 同帧所有行共享同一 Arc，指针相等 = capture 已装载，跳过 set_caps
-    /// 与 JSON 重解析；换帧（指针不同）才解析一次并按槽序赋值。Prng 槽
-    /// 由 JS 侧模板强制赋 `__ocNext`（v_i 占位被忽略）。
     caps_key: Option<Arc<str>>,
 }
 
 impl RqWorker {
     pub fn new() -> Self {
         let runtime = Runtime::new().expect("rquickjs runtime");
-        // QuickJS 默认 JS 栈 256 KiB——比 V8（~1 MiB）小很多，递归语料
-        // （smallpt 的 radiance）会在 worker 里抛 Maximum call stack size
-        // exceeded，整条循环静默降级成串行。对齐到 1 MiB 以上。
         runtime.set_max_stack_size(4 * 1024 * 1024);
         let context = Context::full(&runtime).expect("rquickjs context");
         Self {
@@ -56,8 +42,6 @@ impl Default for RqWorker {
     }
 }
 
-/// 变参调用（rquickjs 的 `call` 只收定长 tuple，capture 实参数量不定 →
-/// 手动装 `Args` 再 `call_arg`）。
 fn call_variadic<'js, R: rquickjs::FromJs<'js>>(
     ctx: &Ctx<'js>,
     f: &Function<'js>,
@@ -71,7 +55,6 @@ fn call_variadic<'js, R: rquickjs::FromJs<'js>>(
     args.apply(f).map_err(|_| "call failed".to_string())
 }
 
-/// capture 装载：bundle 顶层 let 的帧值。指针指纹跳帧重装（v8_team 同款）。
 fn ensure_caps<'a>(
     ctx: &Ctx<'_>,
     bundles: &'a mut HashMap<String, BundleInst>,
@@ -184,7 +167,6 @@ impl JsWorker for RqWorker {
         context.with(|ctx| -> Result<RowOut, String> {
             let inst = ensure_caps(&ctx, bundles, bundle, &env.args_json)?;
 
-            // 行预采段 → plain packed Array（拷贝行段；stride=0 跳过）。
             if env.stride > 0 {
                 let lo = row.checked_mul(env.stride).ok_or("prng offset overflow")?;
                 let hi = lo + env.stride;
@@ -203,7 +185,6 @@ impl JsWorker for RqWorker {
                     .map_err(|_| exception(&ctx, "setPrng").to_string())?;
             }
 
-            // 行调用 = 单行值实参（capture 已在 IIFE 顶层 let，无需逐行传）。
             let row_fn: Function = inst
                 .row
                 .clone()
@@ -213,8 +194,6 @@ impl JsWorker for RqWorker {
                 .call((row_val,))
                 .map_err(|_| exception(&ctx, "row").to_string())?;
 
-            // 行产出 = 单段 Float64Array：头 [n_slots, n_ovals] + slots 四元组
-            // （arg/idx/acc/val）+ ovals 七元组。
             let typed = TypedArray::<f64>::from_value(result)
                 .map_err(|_| "row result not f64array".to_string())?;
             let bytes = unsafe { typed.as_bytes().unwrap_or_default() };
@@ -246,13 +225,8 @@ impl JsWorker for RqWorker {
     }
 }
 
-/// 进程级常驻团队（惰性：首次 isolate 派发时起线程池）。worker 数 =
-/// CPU 物理核数；引擎切换点 = 这个工厂（js-v8 → v8_team.rs / js-quickjs →
-/// 本文件）。
 pub fn global_team() -> &'static super::team::Team {
     static TEAM: std::sync::LazyLock<super::team::Team> = std::sync::LazyLock::new(|| {
-        // 物理核而非逻辑核：SMT 满载时每行被超线程打包+降频拖慢（v8_team
-        // 实测 ~4.5x）——worker 数钉物理核。
         let n = num_cpus::get_physical();
         super::team::Team::new(n, || Box::new(RqWorker::new()))
     });

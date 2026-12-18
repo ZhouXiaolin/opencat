@@ -14,9 +14,6 @@ pub enum TransitionKind {
     Wipe(WipeDirection),
     ClockWipe,
     Iris,
-    /// No effect: the incoming scene is drawn fully over the outgoing one for
-    /// the whole span. The overlap still counts as time, so this is how a hard
-    /// cut between two scenes that must overlap is expressed.
     Cut,
 }
 
@@ -89,7 +86,6 @@ pub struct GlTransition {
 }
 
 impl GlTransition {
-    /// Fill the `sksl` field using the GLSL-to-SKSL conversion in core.
     pub fn fill_sksl(&mut self) {
         if self.sksl.is_none() {
             self.sksl = crate::parse::gl_transition::gl_transition_sksl(&self.name).ok();
@@ -406,8 +402,6 @@ pub fn fade() -> FadeBuilder {
     FadeBuilder
 }
 
-/// A transition that consumes time but applies no effect: the incoming scene
-/// is simply drawn over the outgoing one.
 pub fn cut() -> CutBuilder {
     CutBuilder
 }

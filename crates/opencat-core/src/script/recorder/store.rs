@@ -14,19 +14,11 @@ use crate::style::{
     TransformOrigin, color_token_from_script_string,
 };
 
-/// 一条 WebGL/WebGPU 命令流的录制中间态（frame 级，reset 清空）。
-///
-/// `ops` 是 `[opcode: u8][payload]` 的连续字节流；`bytes`/`byte_ranges` 是
-/// 流内 intern 池（buffer 数据 / 纹理像素 / shader 源码），payload 带 range
-/// id。格式权威定义见 `ir::gpu_stream::gl_opcode`——本类型不解释字节。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GpuStreamRecord {
     pub target_id: String,
     pub width: u32,
     pub height: u32,
-    /// canvas 元素在目标节点坐标系里的流位置（块级流布局：前序 in-flow
-    /// 兄弟堆叠，如 rect-ring 容器里的 `<button>` 把 640×480 画布推到
-    /// (0,21)）。realm 导出占位 Image op 时用它，engine 无感知。
     pub x: f32,
     pub y: f32,
     pub backend: u8,
@@ -34,17 +26,9 @@ pub struct GpuStreamRecord {
     pub ops: Vec<u8>,
     pub bytes: Vec<u8>,
     pub byte_ranges: Vec<crate::ir::draw_types::TableRange>,
-    /// 帧间窗口 emit 自动重开的流：上一帧流已 take 发走、本帧 clear_frame
-    /// 之前，realm 的异步回调（GLTF onLoad 等）在此窗口 emit 的资源创建
-    /// op（createVertexArray/bufferData…）落在这里。这些 op 是「上一帧
-    /// 发送后、本帧开始前」的状态变化，属于本帧流的开头——clear_frame
-    /// 保留并摘标记。没有它，页面的异步加载类资源创建会被每帧清流吞掉
-    /// （vfx 手机 GLB：构造 op 全丢、VAO_BIND+DE 每帧到达，回放端空 VAO
-    /// 顶替 → drawElements INVALID_OPERATION → 手机只剩细条）。
     pub inter_frame: bool,
 }
 
-/// 离屏 canvas op 流 LRU 上限（每个 demo 只建 handful，防泄漏足够）。
 const OFFSCREEN_CANVAS_CAP: usize = 64;
 
 fn css_filter_from_value(value: &serde_json::Value) -> Option<CssFilter> {
@@ -99,12 +83,7 @@ fn css_filter_from_value(value: &serde_json::Value) -> Option<CssFilter> {
 }
 
 
-/// Serialize the engine's transform list as the CSS matrix string CSSPlugin
-/// reads back (`getComputedStyle(el).transform` → `"matrix(a, b, c, d, e, f)"`).
-/// The plugin parses that to recover the element's current x/y/rotation/scale
-/// so a `.to()` without explicit `from` starts where the node already is.
 fn css_transform_string(transforms: &[Transform]) -> String {
-    // 2×3 affine, row-major [a, b, c, d, e, f] — the CSS `matrix()` order.
     let mut m = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mul = |m: [f32; 6], n: [f32; 6]| -> [f32; 6] {
         [
@@ -145,11 +124,6 @@ fn css_transform_string(transforms: &[Transform]) -> String {
                     0.0,
                 ],
             ),
-            // 3D transforms have no 2D matrix form; the 2D part of the
-            // projection is what a 2D reader can act on, so nothing to add.
-            // Percent translates have no size to resolve against here (this
-            // string is a script-read projection of GSAP-only writes; the CSS
-            // parser resolves them at display build).
             Transform::Rotate3 { .. }
             | Transform::TranslateZ { .. }
             | Transform::RotateXDeg { .. }
@@ -164,14 +138,6 @@ fn css_transform_string(transforms: &[Transform]) -> String {
     )
 }
 
-/// 脚本写值 → 数值。
-///
-/// 同一个属性有两条写入通道：自研数值通道给 JSON 数字（`{ opacity: 1 }`），
-/// 原生 CSSPlugin 给 **CSS 文本**（`style.opacity = "1"`、
-/// `style.width = "660px"`）。两条通道落到同一个字段，所以统一在这里转。
-/// 单位只认 `px`；`%` / `auto` / `none` 没有声明式参照系可算，返回 None
-/// 好过按错误基准渲染。
-/// `"70%"` → 0.7（百分比文本才算；数字与 px 文本归 [`num_from_value`]）。
 fn pct_from_value(value: &serde_json::Value) -> Option<f32> {
     let text = value.as_str()?.trim().strip_suffix('%')?;
     text.trim().parse::<f32>().ok().map(|v| v / 100.0)
@@ -265,8 +231,6 @@ fn radius_longhand(
     }
 }
 
-/// CSS `font-family` 的脚本写值取首个可解析族名（逗号分隔的族栈按浏览器
-/// 顺序试，后续族不在字体库时由排版层逐族回退）。
 fn font_family_from_value(value: &serde_json::Value) -> Option<String> {
     let text = value.as_str()?.trim();
     if text.starts_with("var(") {
@@ -277,8 +241,6 @@ fn font_family_from_value(value: &serde_json::Value) -> Option<String> {
     (!cleaned.is_empty()).then(|| cleaned.to_string())
 }
 
-/// CSS `font-family` 的完整族栈。脚本写 `var(--x)` 时返回 None：字面
-/// `var` 不是族名，不能顶掉继承的声明族栈。
 pub(crate) fn font_stack_from_value(value: &serde_json::Value) -> Option<Vec<String>> {
     let text = value.as_str()?.trim();
     if text.starts_with("var(") {
@@ -296,12 +258,6 @@ pub(crate) fn font_stack_from_value(value: &serde_json::Value) -> Option<Vec<Str
     (!stack.is_empty()).then_some(stack)
 }
 
-/// `stroke-dasharray` 的脚本侧取值 → `StrokeDash`。
-///
-/// 脚本写的是 **CSS 文本**（DrawSVG 每帧写 `"1200px,1400px"`，起点写
-/// `"0px, 999999px"`，结束时写 `"none"`），所以字符串按 CSS 语义解析：
-/// `none` 表示无虚线，单段复制成等距虚线，两段即 dash/gap。数字与数组
-/// 是便利写法，与字符串同义。
 fn stroke_dash_from_value(value: &serde_json::Value) -> Option<crate::style::StrokeDash> {
     use crate::style::StrokeDash;
     match value {
@@ -336,37 +292,22 @@ fn clip_path_from_value(value: &serde_json::Value) -> Option<Option<ClipPath>> {
     ClipPath::parse_css(raw).map(Some)
 }
 
-// ── 内部子 store：按域分组的字段 + 邻近自己的方法。全部 store.rs 私有，
-//    绑定层只见 facade `MutationStore`。─────────────────────────────────
 
-/// 帧级样式 mutation 表 + realm 级初始样式（Tailwind/className 基准值）。
-/// `read_style_value`/`write_style_value` 的属性名→字段映射只在这一层。
 #[derive(Default)]
 struct StyleStore {
     styles: HashMap<String, std::sync::Arc<NodeStyleMutations>>,
-    /// Base-style values keyed by (node_id, property_name), set once before
-    /// scripts run. Not cleared during reset_for_frame so read_style_value
-    /// always sees Tailwind/className defaults. Stores JSON values (f32, string, etc.)
     initial_styles: HashMap<String, HashMap<String, serde_json::Value>>,
-    /// 文本写入计数（单调，不随帧清零）：布局探针据此判断同步布局是否过期。
     text_writes: u64,
-    /// html 持久文档（init-once）模式：样式表跨帧保留——脚本只跑一次，
-    /// 已结束补间写下的终值就是浏览器里内联样式的当前值，清掉会让
-    /// 淡出/位移过的元素在后续帧回到基准值。REPLAY 模式保持 false
-    /// （每帧重放脚本，帧级清空）。见 [`MutationStore::persist_frame_state`]。
     persistent: bool,
 }
 
 impl StyleStore {
-    /// 每帧重建面清空（initial_styles 是 realm 级，不清）。
     fn clear_frame(&mut self) {
         if !self.persistent {
             self.styles.clear();
         }
     }
 
-    /// Populate initial styles from a resolved NodeStyle. All animatable
-    /// property extraction is centralized here — callers just pass (id, &NodeStyle).
     fn set_initial_style_from_node(&mut self, id: &str, style: &NodeStyle) {
         if self.initial_styles.contains_key(id) {
             return;
@@ -392,7 +333,6 @@ impl StyleStore {
             };
         }
 
-        // f32
         add_f32!("opacity", opacity);
         add_f32!("strokeDashoffset", stroke_dashoffset);
         add_f32!("strokeWidth", stroke_width);
@@ -434,7 +374,6 @@ impl StyleStore {
         add_f32!("height", height);
         add_f32!("gap", gap);
         add_f32!("flexGrow", flex_grow);
-        // 圆角：gsap 的 `borderRadius` 补间按四个角的长写读起点。
         if let Some(radius) = style.border_radius {
             props.insert("borderRadius".into(), json!(radius.top_left));
             let corners = [
@@ -450,18 +389,12 @@ impl StyleStore {
                 props.insert((*key).into(), json!(value));
             }
         }
-        // Same text form `read_style_value` returns, so a script reading the
-        // CSS-declared dasharray sees the value the style sheet declared.
         if let Some(dash) = style.stroke_dasharray {
             props.insert(
                 "strokeDasharray".into(),
                 json!(format!("{}px,{}px", dash.dash, dash.gap)),
             );
         }
-        // Inset quads — `read_style_value` exposes them as left/top/right/bottom,
-        // so the initial seeding has to carry the same keys or a fresh
-        // `getBoundingClientRect` would read 0 for class-declared insets.
-        // 百分比声明同形种子化（`"87%"` 文本），补间从声明值起步。
         for (key, value) in [
             ("left", style.inset_left),
             ("top", style.inset_top),
@@ -494,18 +427,10 @@ impl StyleStore {
         if let Some(clip_path) = style.clip_path {
             props.insert("clipPath".into(), json!(clip_path.to_css_string()));
         }
-        // 样式表声明的变换以变换数组入种子：computed `transform` 要按元素
-        // 布局盒把百分比位移折成 px，盒子只在读取时（布局探针）才有，见
-        // [`MutationStore::computed_transform`]。
         if !style.transforms.is_empty() {
             props.insert("transform".into(), json!(style.transforms));
         }
 
-        // colors（fill/stroke 的种子在下方 SVG 表现属性段——同名标准键）
-        // CSS 的 `fill` / `stroke` 是 SVG 的表现属性，也是 computed style 报
-        // 的名字。MorphSVG 读 computed `fill` 决定 fillSafe（填充形状要考虑
-        // 绕向，描边形状不用）；`fill: none` 必须报 "none"，不能退化成
-        // 初始值黑色。
         if style.fill_none {
             props.insert("fill".into(), json!("none"));
         } else if let Some(ref c) = style.fill_color {
@@ -526,12 +451,9 @@ impl StyleStore {
         add_color!("color", text_color);
         add_color!("borderColor", border_color);
 
-        // strings
         if let Some(ref s) = style.svg_path {
             props.insert("morphSVG".into(), json!(s));
         }
-        // 元素自身定义的自定义属性：gsap 补间 `{"--x": v}` 从 computed 值
-        // 起步（继承值由 JS 侧沿祖先链读）。
         if let Some(deps) = &style.var_deps {
             for (name, text) in &deps.own_text {
                 props.insert(name.clone(), json!(text));
@@ -543,8 +465,6 @@ impl StyleStore {
         }
     }
 
-    /// Resolve px components of a gsap `transformOrigin` against the node's
-    /// declared box; semantics live in `css::origin_px_to_fractions`.
     fn origin_px_to_fractions(&self, id: &str, value: &str) -> String {
         let dim = |key: &str| {
             self.initial_styles
@@ -567,16 +487,10 @@ impl StyleStore {
         (dim("width"), dim("height"))
     }
 
-    /// Read the current value: mutation first, then base-style, then None.
-    /// Returns JSON: f32 as Number, color as String, path as String.
     fn read_style_value(&self, id: &str, property: &str) -> Option<serde_json::Value> {
-        // 1. Check current-frame mutations
         if let Some(mutations) = self.styles.get(id) {
             let v: Option<serde_json::Value> = match property {
-                // f32
                 "opacity" => mutations.opacity.map(|f| json!(f)),
-                // CSS 文本形式：DrawSVG 用 `getComputedStyle(...).strokeDasharray`
-                // 反推当前已画出的长度（"1200px,1400px" 里逗号前是实线段）。
                 "strokeDasharray" => mutations
                     .stroke_dasharray
                     .map(|d| json!(format!("{}px,{}px", d.dash, d.gap))),
@@ -653,17 +567,7 @@ impl StyleStore {
                         .inset_bottom_pct
                         .map(|p| json!(format!("{}%", p * 100.0)))
                 }),
-                // Standard CSS `transform` string — the shape CSSPlugin parses
-                // (via computed style) to decompose `from`-tween starting
-                // values, and the only transform write/read form left in the
-                // vocabulary (gsap shorthand keys are retired).
                 "transform" => Some(json!(css_transform_string(&mutations.transforms))),
-                // CSS text, the shape a browser's computed style reports.
-                // CSSPlugin hands this straight to `_applySVGOrigin`, which
-                // does `origin.split(" ")` — an array or a number here throws
-                // `origin.split is not a function` on every SVG tween.
-                // The stored origin is a box fraction plus a px offset per
-                // axis; it goes back out as a percentage, a length, or both.
                 "transformOrigin" => {
                     let o = mutations.transform_origin.unwrap_or_default();
                     let axis = |frac: f32, px: f32| match (frac, px) {
@@ -678,14 +582,11 @@ impl StyleStore {
                     )))
                 }
                 "cssText" => None,
-                // CSS 文本形式：CSSPlugin 按数字位置配对起止串，读回对象
-                //（"[object Object]"）会让每个函数从 0 起步（saturate(0) 发灰）。
                 "filter" => (!mutations.css_filter.is_empty())
                     .then(|| json!(mutations.css_filter.to_css_string())),
                 "clipPath" | "clip-path" => mutations
                     .clip_path
                     .map(|clip_path| json!(clip_path.to_css_string())),
-                // 单边 spacing：gsap from()/补间起点读取（读写对称）。
                 "marginLeft" => mutations.margin_left.map(|f| json!(f)),
                 "marginTop" => mutations.margin_top.map(|f| json!(f)),
                 "marginRight" => mutations.margin_right.map(|f| json!(f)),
@@ -698,7 +599,6 @@ impl StyleStore {
                     crate::style::Position::Relative => json!("relative"),
                     crate::style::Position::Absolute => json!("absolute"),
                 }),
-                // colors (serialize as "#RRGGBBAA" or "transparent")
                 "fill" => mutations.fill_none.then(|| json!("none")).or_else(|| {
                     mutations.fill_color.as_ref().map(|c| {
                         let (r, g, b, a) = c.rgba();
@@ -721,7 +621,6 @@ impl StyleStore {
                     let (r, g, b, a) = c.rgba();
                     json!(format!("#{:02x}{:02x}{:02x}{:02x}", r, g, b, a))
                 }),
-                // strings
                 "morphSVG" | "d" => mutations.svg_path.as_ref().map(|s| json!(s)),
                 "background" | "backgroundImage" => mutations.bg_image.as_ref().map(|s| json!(s)),
                 "boxShadow" => mutations.box_shadow_css.as_ref().map(|s| json!(s)),
@@ -742,18 +641,12 @@ impl StyleStore {
                 return v;
             }
         }
-        // 2. Fall back to initial styles (Tailwind base values)
         self.initial_styles
             .get(id)
             .and_then(|props| props.get(property).cloned())
     }
 
-    /// Unified write: set any animatable property from (id, property_name, JSON value).
-    /// Centralizes all property→field mapping in one place.
     fn write_style_value(&mut self, id: &str, property: &str, value: serde_json::Value) {
-        // `transformOrigin: '174px 0'` is how gsap (and the browser CSSOM) names
-        // a pixel anchor. The store keeps origins as box fractions, so the px
-        // has to be resolved against the box BEFORE the entry borrow starts.
         let origin_px = match (property, value.as_str()) {
             ("transformOrigin" | "svgOrigin", Some(text)) => {
                 Some(self.origin_px_to_fractions(id, text))
@@ -769,7 +662,6 @@ impl StyleStore {
         };
         let entry =
             std::sync::Arc::make_mut(self.styles.entry(id.to_string()).or_default());
-        // 自定义属性（`--x`）：原文入表，resolve 期挂上变量继承链重算 var()。
         if property.starts_with("--") {
             let text = match &value {
                 serde_json::Value::String(s) => s.clone(),
@@ -783,7 +675,6 @@ impl StyleStore {
             return;
         }
         match property {
-            // ── f32 ──
             "opacity" => {
                 entry.opacity = num_from_value(&value);
             }
@@ -792,7 +683,6 @@ impl StyleStore {
                     .as_str()
                     .map(|s| s.trim().eq_ignore_ascii_case("none"));
             }
-            // 空串 = 撤销内联写入，回落到样式表声明。
             "visibility" => {
                 use crate::style::Visibility;
                 entry.visibility = value.as_str().map(str::trim).and_then(|s| {
@@ -808,12 +698,9 @@ impl StyleStore {
                     }
                 });
             }
-            // `auto`/空串 = 撤销写入，回落到样式表声明。
             "zIndex" => {
                 entry.z_index = num_from_value(&value).map(|v| v.round() as i32);
             }
-            // CSS `transform-origin`（gsap 的 `svgOrigin` 由 CSSPlugin 在浏览器
-            // 侧折进 transform/transform-origin，store 只认标准名）。
             "transformOrigin" => {
                 if let Some(s) = origin_px.as_deref() {
                     entry.set_transform_origin(s);
@@ -830,17 +717,6 @@ impl StyleStore {
                     }
                 }
             }
-            // CSS `style.transform` — the write CSSPlugin actually makes
-            // (`translate(100px, 50px) rotate(30deg) scale(1.2)`). A declarative
-            // composition has no CSS cascade, so the string is parsed straight
-            // into the engine's transform list; anything the engine cannot
-            // express is dropped rather than silently mangled.
-            //
-            // This REPLACES the list, it does not append: `transform` is one
-            // CSS property, so a write drops whatever the previous string
-            // said. Appending instead keeps a stale `scale(2.6)` alive after
-            // CSSPlugin writes `translate(0px, 0px)` on the way back to rest,
-            // which renders a card that should be back to normal size at 2.6×.
             "transform" => {
                 if let Some(s) = value.as_str() {
                     entry.transforms = crate::css::parse_css_transform(s);
@@ -961,9 +837,6 @@ impl StyleStore {
                 }
             }
             "width" => {
-                // 长度解析不出时保持上一次写入：浏览器对无效值（GSAP 拼出
-                // 的 `autopx`）原样忽略，写成空声明会回落到样式表的
-                // `width: 0`（打字机文本整段不可见）。
                 let text = value.as_str().map(str::trim);
                 if matches!(text, Some("auto")) {
                     entry.width_auto = true;
@@ -1072,9 +945,6 @@ impl StyleStore {
                 entry.stroke_width = num_from_value(&value).map(|v| v.max(0.0));
             }
             "strokeDasharray" => {
-                // 三种写法都要收：脚本写 CSS 文本（DrawSVG 写
-                // "1200px,1400px" 或 "none"，ScrambleText 之外的插件也常这样）、
-                // 直接写两段数组、以及老的裸数字。
                 entry.stroke_dasharray = stroke_dash_from_value(&value);
             }
             "strokeDashoffset" => {
@@ -1106,25 +976,17 @@ impl StyleStore {
                     entry.clip_path = clip_path;
                 }
             }
-            // 单 filter 分量键（`brightness:` 等）不是标准 CSS style 属性——
-            // 标准形态只有 `filter: brightness(...)` 串（上面 `filter` 臂）。
-            // 退役的 gsap registry 曾写分量键，registry 已随 ctx 面退役。
 
-            // ── colors ──
             "backgroundColor" => {
                 if let Some(s) = value.as_str() {
                     entry.bg_color = color_token_from_script_string(s);
                 }
             }
-            // CSS `background`/`background-image` 原文：渐变、瓦片背景没有
-            // 颜色字段可放，整串交给 resolve 侧解析成背景层。
             "background" | "backgroundImage" => {
                 if let Some(s) = value.as_str() {
                     entry.bg_image = Some(s.to_string());
                 }
             }
-            // `background-position` 独立补间（gsap `backgroundPosition`）：
-            // 原文留存，resolve 侧套到背景层上（apply_bg_position_to_layers）。
             "backgroundPosition" | "background-position" => {
                 if let Some(s) = value.as_str() {
                     entry.bg_position = Some(s.to_string());
@@ -1137,8 +999,6 @@ impl StyleStore {
             }
             "fill" => {
                 if let Some(s) = value.as_str() {
-                    // `fill: none` 是「不填充」，不是一种颜色；它必须与
-                    // 「没声明 fill」区分开（MorphSVG 的 fillSafe 读这个）。
                     if s.trim().eq_ignore_ascii_case("none") {
                         entry.fill_color = None;
                         entry.fill_none = true;
@@ -1154,9 +1014,6 @@ impl StyleStore {
                 }
             }
             "color" => {
-                // CSS `color` 就是文字色（可继承）；HTML 文本的补间都写这个
-                // 属性（`tl.to(amount,{color:'#1f9d57'})`），只认 CamelCase
-                // 别名会让补间静默落空。
                 if let Some(s) = value.as_str() {
                     entry.text_color = color_token_from_script_string(s);
                 }
@@ -1207,7 +1064,6 @@ impl StyleStore {
                 }
             }
 
-            // ── enums ──
             "position" => {
                 if let Some(s) = value.as_str() {
                     entry.position = position_from_name(s);
@@ -1265,7 +1121,6 @@ impl StyleStore {
                 }
             }
 
-            // ── strings ──
             "text" => {
                 if let Some(s) = value.as_str() {
                     entry.text_content = Some(s.to_string());
@@ -1276,8 +1131,6 @@ impl StyleStore {
                     entry.svg_path = Some(s.to_string());
                 }
             }
-            // Overwrite semantics: the script sets the whole text-shadow stack
-            // (see NodeStyleMutations::text_shadows).
             "textShadow" => {
                 if let Some(shadows) = crate::script::mutations::text_shadows_from_value(&value) {
                     entry.text_shadows = Some(shadows);
@@ -1285,9 +1138,6 @@ impl StyleStore {
             }
 
             _ => {
-                // 宪法 fail-loud：未知键不再静默丢弃（曾经它把 `marginBottom`
-                // 这类补间整段吃掉）。渲染器长跑，逐帧重复会淹没日志——每键
-                // 只警一次。
                 if unknown_key_warn_once(property) {
                     eprintln!(
                         "[oc-store] unknown style key ignored: `{property}` (no store arm)"
@@ -1299,7 +1149,6 @@ impl StyleStore {
     }
 }
 
-/// 未知样式键的去重哨兵：每键只警第一次。进程级集合即可——键集是静态词表。
 fn unknown_key_warn_once(property: &str) -> bool {
     use std::collections::HashSet;
     use std::sync::Mutex;
@@ -1309,28 +1158,16 @@ fn unknown_key_warn_once(property: &str) -> bool {
     set.insert(property.to_string())
 }
 
-/// canvas op 流：帧级 `canvases` + 离屏持久 LRU。
 #[derive(Default)]
 struct CanvasStreams {
     canvases: HashMap<String, CanvasMutations>,
-    /// 离屏 canvas 的持久 op 流（id 前缀 `__oc_offscreen_` 路由，见
-    /// `entry`）。帧级 `canvases` 清空后仍可光栅化。
     offscreen_canvases: HashMap<String, CanvasMutations>,
     offscreen_recency: std::collections::VecDeque<String>,
-    /// html 持久文档模式：位图/svg markup 跨帧保留（浏览器画布语义）。
-    /// 「本帧有人写 = 页面重画」→ 丢弃旧内容重录；「没人写」→ 沿用
-    /// 上一帧的流。`touched` 是本帧已重画的 id 集，`clear_frame` 清空。
     persistent: bool,
     touched: std::collections::HashSet<String>,
 }
 
 impl CanvasStreams {
-    /// 离屏 canvas（未 resolve 的 id）的脚本命令流只读访问。
-    /// `document.createElement('canvas')` 的 2D 绘制与 DOM canvas 走同一套
-    /// `__canvas_*` 绑定落进 `canvases`；离屏 id 不会出现在显示树里，所以
-    /// `take_mutations` 后 resolve 静默忽略——脚本期消费点
-    /// （getImageData/toDataURL/createPattern/drawImage(canvas源)）经此读取，
-    /// 由 engine 侧 Skia 离屏重放光栅化。前缀 `__oc_offscreen_` 走持久 map。
     fn commands(&mut self, node_id: &str) -> Option<&CanvasMutations> {
         if node_id.starts_with("__oc_offscreen_") {
             let key = node_id.to_string();
@@ -1342,12 +1179,7 @@ impl CanvasStreams {
     }
 
     fn entry(&mut self, id: &str) -> &mut CanvasMutations {
-        // 离屏 canvas（`document.createElement('canvas')`，id 前缀
-        // `__oc_offscreen_`）持久保存：pattern 源 canvas 建一次、跨帧消费
-        // （fillPattern 每帧重铺），不能进帧级 `canvases`（reset_for_frame
-        // 清空）。消费时触碰 recency，容量封顶防泄漏。
         if id.starts_with("__oc_offscreen_") {
-            // 先摸 entry 再动 recency（避免同时可变借用两个 map）。
             if !self.offscreen_canvases.contains_key(id) {
                 self.offscreen_canvases
                     .insert(id.to_string(), CanvasMutations::default());
@@ -1360,35 +1192,22 @@ impl CanvasStreams {
             }
             return self.offscreen_canvases.get_mut(id).unwrap();
         }
-        // 持久文档：本帧首次写 = 页面重画这块画布（或整棵 svg 重序列化），
-        // 上一帧保留下来的内容作废。
         if self.persistent && self.touched.insert(id.to_string()) {
             self.canvases.remove(id);
         }
         self.canvases.entry(id.to_string()).or_default()
     }
 
-    /// 浏览器 width/height 赋值语义：画布重置——内容清空、后续绘制从
-    /// 空白开始（HTML spec: setting width/height resets the canvas）。
-    /// G2 的 OffscreenCanvasCreator 复用同一块离屏画布画多个 pattern 瓦片，
-    /// 每次画前重设 width；不清流会让下一个 pattern 光栅化出上一个的
-    /// 内容叠加。同时调用方需失效 JS 侧 raster 缓存。
     fn reset_offscreen_canvas(&mut self, id: &str) {
         if id.starts_with("__oc_offscreen_") {
             self.offscreen_canvases.remove(id);
         }
     }
 
-    /// 把一段内联 SVG 子树挂到 canvas 节点上。SVG 类渲染器（g-svg）不产
-    /// DrawOp，产的是整棵 `<svg>` 子树：这里只承载 markup，resolve 把它当成
-    /// `<svg inline>` 元素渲染。不进 chart 缓存——SVG 每帧重建，且缓存整体
-    /// 在批次 F（图表常驻）退役。
     fn set_svg(&mut self, node_id: &str, markup: String) {
         self.entry(node_id).svg = Some(markup);
     }
 
-    /// 每帧重建面清空（离屏 LRU 是跨帧持久，不清）。持久文档只清「本帧
-    /// 已重画」标记，内容留给没被重画的画布沿用。
     fn clear_frame(&mut self) {
         if self.persistent {
             self.touched.clear();
@@ -1398,28 +1217,15 @@ impl CanvasStreams {
     }
 }
 
-/// 本帧 GL/GPU 命令流录制态（帧级流 + 跨帧流头缓存 + realm 级句柄分配器）。
 #[derive(Default)]
 struct GlStreams {
-    /// 本帧录制的 GPU 命令流（key 顺序 = begin 顺序）。同 target 幂等复用。
     streams: Vec<GpuStreamRecord>,
-    /// 最近一次 `begin` 的流头（target → (w, h, attrs, x, y)），跨帧
-    /// 持久。持久 renderer 的帧内不再触发 getContext（three 只在构造时调
-    /// 一次 canvas.getContext），reset_for_frame 清流后没人重开——emit 时
-    /// 用缓存的头自动重开。
     stream_headers: HashMap<String, (u32, u32, u8, u8, f32, f32)>,
-    /// 资源句柄分配器（realm 级单调，跨帧不复位——buffer/texture/program
-    /// 的存活期由脚本侧的 delete 决定，与帧无关）。
     next_handle: u32,
-    /// 本帧流已被 take 发走。true = 此刻处于「上一帧已发、下一帧
-    /// clear_frame 未跑」的帧间窗口——emit 自动重开的流带 inter_frame
-    /// 标记，clear_frame 保留。
     taken: bool,
 }
 
 impl GlStreams {
-    /// 开一条目标 canvas 的命令流。同 target 同帧幂等：复用已开的流
-    /// （getContext 二次调用返回同一录制上下文，不重置已录命令）。
     fn begin(
         &mut self,
         target_id: &str,
@@ -1457,9 +1263,6 @@ impl GlStreams {
         });
     }
 
-    /// 追加一条命令字节（`[opcode][payload]`，JS 侧编码）。帧被清而流头
-    /// 还在（持久 renderer 本帧没走 getContext 路径）时按头自动重开；
-    /// 帧间窗口（上一帧已 take、本帧未 clear）的重开带 inter_frame 标记。
     fn emit(&mut self, target_id: &str, cmd: Vec<u8>) -> anyhow::Result<()> {
         if self.streams.iter().all(|s| s.target_id != target_id) {
             if let Some(&(w, h, backend, attrs, sx, sy)) = self.stream_headers.get(target_id) {
@@ -1480,11 +1283,7 @@ impl GlStreams {
         Ok(())
     }
 
-    /// intern 一段字节（buffer 数据 / 纹理像素 / shader 源码 UTF-8），
-    /// 返回 payload 用的 range id（内容寻址去重）。
     fn intern(&mut self, target_id: &str, data: Vec<u8>) -> anyhow::Result<u32> {
-        // 与 emit 同一重开语义：帧被清而流头还在（configure 前
-        // 的 fallback 资源 intern）时按头自动重开；帧间窗口带标记。
         if self.streams.iter().all(|s| s.target_id != target_id) {
             if let Some(&(w, h, backend, attrs, sx, sy)) = self.stream_headers.get(target_id) {
                 self.begin(target_id, w, h, backend, attrs, sx, sy);
@@ -1515,22 +1314,16 @@ impl GlStreams {
         Ok((stream.byte_ranges.len() - 1) as u32)
     }
 
-    /// 分配一个 GL 资源句柄（realm 级单调，从 1 起——0 是 GL 的 null；
-    /// derive Default 的 0 初值用 max(1) 消化）。
     fn alloc_handle(&mut self) -> u32 {
         self.next_handle = self.next_handle.max(1) + 1;
         self.next_handle - 1
     }
 
-    /// 本帧录制的全部 GPU 流（消耗性取出）。
     fn take_streams(&mut self) -> Vec<GpuStreamRecord> {
         self.taken = true;
         std::mem::take(&mut self.streams)
     }
 
-    /// 每帧重建面清空（流头缓存与句柄分配器跨帧持久，不清）。帧间窗口
-    /// （taken=true）emit 自动重开的流是上一帧发送后的状态变化，保留为
-    /// 本帧流的开头并摘标记。
     fn clear_frame(&mut self) {
         self.streams.retain_mut(|s| {
             if s.inter_frame {
@@ -1544,32 +1337,16 @@ impl GlStreams {
     }
 }
 
-/// 宿主注入的能力桥：GL 反射 / 资产读取 / 图像解码。core 不实现能力，
-/// 只转发给持有真实资源的宿主（engine 有 GL 上下文与文件系统根，web
-/// 纯录制场景不注入、走降级或明确报错）。
 #[derive(Default)]
 struct HostBridges {
-    /// 真 GL 反射器（宿主注入）：link 后 three 同步枚举 active
-    /// uniform/attribute，core 不解析 GLSL，问询转发给持有 GL 上下文的
-    /// 宿主（engine 侧编译→link→glGetActiveUniform）。`None` = 无 GL 宿主
-    /// （web 回放等纯录制场景，反射走降级空表）。
     glsl_reflector: Option<Box<dyn Fn(&str, &str) -> anyhow::Result<serde_json::Value> + Send>>,
-    /// 资产读取器（宿主注入）：按文档相对路径读字节（three FileLoader 的
-    /// fetch 垫 / GLB 主文件）。core 不持有文件系统根，路径解析在宿主。
     asset_reader: Option<Box<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send>>,
-    /// 图像解码器（宿主注入）：编码字节（webp/png/jpeg）→ (width, height,
-    /// rgba8)。three GLTFLoader 的 `createImageBitmap` 垫用，解码结果经
-    /// native 通道直写 surface。core 不依赖 image 解码 crate。
     image_decoder: Option<Box<dyn Fn(&[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> + Send>>,
-    /// 视频帧解码器（宿主注入）：（文档相对路径，媒体时刻秒）→ RGBA 帧。
-    /// three VideoTexture 的 face 像素源——浏览器由视频管线供帧，我们经
-    /// 宿主的解码池按 (asset, time) 取帧。core 不持有解码器。
     video_frame_decoder:
         Option<Box<dyn Fn(&str, f64) -> anyhow::Result<(Vec<u8>, u32, u32)> + Send>>,
 }
 
 impl HostBridges {
-    /// 注入真 GL 反射器（宿主在装配期调用一次）。
     fn set_glsl_reflector(
         &mut self,
         f: Box<dyn Fn(&str, &str) -> anyhow::Result<serde_json::Value> + Send>,
@@ -1577,7 +1354,6 @@ impl HostBridges {
         self.glsl_reflector = Some(f);
     }
 
-    /// link 反射问询：转发注入的反射器；未注入时给空表（无 GL 宿主场景）。
     fn glsl_reflect(&self, vs: &str, fs: &str) -> anyhow::Result<serde_json::Value> {
         match &self.glsl_reflector {
             Some(f) => f(vs, fs),
@@ -1585,7 +1361,6 @@ impl HostBridges {
         }
     }
 
-    /// 注入资产读取器 / 图像解码器（宿主在装配期调用一次）。
     fn set_asset_reader(&mut self, f: Box<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send>) {
         self.asset_reader = Some(f);
     }
@@ -1602,8 +1377,6 @@ impl HostBridges {
         self.video_frame_decoder = Some(f);
     }
 
-    /// 按文档相对路径读资产字节；未注入宿主时明确报错（调用方是
-    /// GLTFLoader 等 Web 加载链，静默空表没有意义）。
     fn asset_read(&self, path: &str) -> anyhow::Result<Vec<u8>> {
         match &self.asset_reader {
             Some(f) => f(path),
@@ -1611,7 +1384,6 @@ impl HostBridges {
         }
     }
 
-    /// 解码编码图像字节为 (width, height, rgba8)；语义同上。
     fn image_decode(&self, bytes: &[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> {
         match &self.image_decoder {
             Some(f) => f(bytes),
@@ -1619,7 +1391,6 @@ impl HostBridges {
         }
     }
 
-    /// 取视频帧 RGBA（文档相对路径，媒体时刻秒）；未注入宿主时明确报错。
     fn video_frame_decode(
         &self,
         path: &str,
@@ -1632,9 +1403,6 @@ impl HostBridges {
     }
 }
 
-/// 脚本侧生成的图像（canvas putImageData / surface auto-bake / GPU 句柄）。
-/// 帧内累积，渲染管线每帧取空进 pipeline `GeneratedImageTable`。Ids 按
-/// 内容确定性。
 #[derive(Default)]
 struct GeneratedImages {
     pending: Vec<crate::ir::FrameGeneratedImage>,
@@ -1645,13 +1413,10 @@ impl GeneratedImages {
         self.pending.push(image);
     }
 
-    /// Drain all pending generated images (called once per rendered frame by
-    /// the pipeline).
     fn take(&mut self) -> Vec<crate::ir::FrameGeneratedImage> {
         std::mem::take(&mut self.pending)
     }
 
-    /// Latest registered pixels for a generated image id (this frame).
     fn latest(
         &self,
         id: &crate::ir::GeneratedImageId,
@@ -1664,28 +1429,17 @@ impl GeneratedImages {
     }
 }
 
-/// 脚本侧文本与 DOM 覆盖层（全部 realm 级，不随帧清空）。
 #[derive(Default)]
 struct TreeAndText {
     text_sources: HashMap<String, ScriptTextSource>,
-    /// 声明树里每个节点的文本样式（脚本变更未施加），realm 级。
-    /// `getBoundingClientRect` 要给 SplitText 报盒子，盒子来自整形，整形要
-    /// 样式 —— 样式只在这一侧可得。
     text_styles: std::sync::Arc<HashMap<String, crate::style::ComputedTextStyle>>,
-    /// 脚本侧 DOM 覆盖层：动态节点（realm 级身份）+ 帧级子级视图。
-    /// 节点表不随帧清空（插件的模块级草稿元素要跨帧存活），结构每帧
-    /// 由 `begin_frame` 从声明树重建。
     tree: TreeOverlay,
 }
 
-/// 运行期 `appendChild` 的宿主子树覆盖（html 通道）。与样式同语义：
-/// 挂载关系是节点状态，持久文档跨帧保留，非持久随帧清空。
 #[derive(Default)]
 struct ChildOverrides {
     map: HashMap<String, crate::script::mutations::ChildOverride>,
     persistent: bool,
-    /// 结构变化计数：布局探针的缓存键并入它（text 不变而结构变了，
-    /// 挂载后的量高必须重测）。
     version: u64,
 }
 
@@ -1697,9 +1451,6 @@ impl ChildOverrides {
     }
 }
 
-/// 面向绑定层（bindings.rs / js_context.rs）的统一录制面。内部按域拆六个
-/// 子 store（样式 / canvas 流 / GL 流 / 宿主桥 / 生成图像 / 树与文本）+ 帧钟；
-/// 每个 pub 方法转发对应子 store，方法签名即绑定层 API 契约。
 #[derive(Default)]
 pub struct MutationStore {
     style: StyleStore,
@@ -1710,29 +1461,13 @@ pub struct MutationStore {
     tree_text: TreeAndText,
     children: ChildOverrides,
     current_frame: u32,
-    /// Scene-local frame override. The HTML driver may bind a composition
-    /// window's local clock; otherwise `current_frame` is the composition
-    /// frame under `frame = f(t)`.
     frame_override: Option<u32>,
-    /// Scene-local time override in seconds. Tween progress advances by elapsed
-    /// time, and a scene window may start between frames (a `<timeline>` boundary is
-    /// quantized to a frame, the author's placement is not). Without this the
-    /// fractional part of the scene start would be dropped, and every tween in
-    /// that scene would run that much early. `None` = derive from the frame.
     time_override_secs: Option<f64>,
     fps: u32,
-    /// 合成帧视口（`cqw`/`cqh` 折 px 的基准）。realm 每帧 `apply_frame_ctx`
-    /// 时注入；`(0,0)` = 未注入，容器单位写入按原值丢弃（与旧行为一致）。
     viewport: (f32, f32),
 }
 
 impl MutationStore {
-    /// Canvas 2D 批量椭圆填充：`beginPath + 满圈 arc + fill` 点列的一次
-    /// 跨界落流（halftone 语料每帧 ~30 万点，逐点 Value 化是毫秒级热点）。
-    /// 一条 [`DrawOp::FillOvalBatch`] 持整批数据（Arc 共享，零深拷贝），
-    /// 执行端展开逐点绘制——与逐条 op 序列位图一致，op 流/翻译/fingerprint
-    /// 各层从 480 万条/帧降到 count 条/帧。rects 每 4 个 f32 一点
-    /// (x, y, w, h)，colors 每 4 个 u8 一点 (r, g, b, a)。
     pub fn record_fill_oval_batch(
         &mut self,
         node_id: &str,
@@ -1751,12 +1486,6 @@ impl MutationStore {
         );
     }
 
-    /// Record a script-generated RGBA image (canvas `putImageData` path) and
-    /// return its draw payload. The pixels go to the generated-image table;
-    /// the caller records the matching
-    /// `DrawOp::Image { image: ImageRef::Generated { id }, .. }` for the
-    /// canvas node. Ids must be deterministic per content — re-recording the
-    /// same id with different pixels is a hard error downstream.
     pub fn record_frame_generated_image(
         &mut self,
         node_id: &str,
@@ -1795,10 +1524,6 @@ impl MutationStore {
         });
     }
 
-    /// Record a stream placeholder: the draw op (z-order contract) plus a
-    /// table entry carrying **no pixels** — the executing host renders the
-    /// frame's GPU stream section and patches the plan entry before draw
-    /// execution. Same id contract as [`Self::record_frame_generated_image`].
     pub fn record_frame_generated_image_deferred(
         &mut self,
         node_id: &str,
@@ -1819,35 +1544,18 @@ impl MutationStore {
         );
     }
 
-    /// Drain all pending generated images (called once per rendered frame by
-    /// the pipeline, which inserts them into the `GeneratedImageTable`).
     pub fn take_pending_generated_images(&mut self) -> Vec<crate::ir::FrameGeneratedImage> {
         self.generated.take()
     }
 
-    /// 把一段内联 SVG 子树挂到 canvas 节点上。SVG 类渲染器（g-svg）不产
-    /// DrawOp，产的是整棵 `<svg>` 子树：这里只承载 markup，resolve 把它当成
-    /// `<svg inline>` 元素渲染。不进 chart 缓存——SVG 每帧重建，且缓存整体
-    /// 在批次 F（图表常驻）退役。
     pub fn set_canvas_svg(&mut self, node_id: &str, markup: String) {
         self.canvases.set_svg(node_id, markup);
     }
 
-    /// 离屏 canvas（未 resolve 的 id）的脚本命令流只读访问。
-    /// `document.createElement('canvas')` 的 2D 绘制与 DOM canvas 走同一套
-    /// `__canvas_*` 绑定落进 `canvases`；离屏 id 不会出现在显示树里，所以
-    /// `take_mutations` 后 resolve 静默忽略——脚本期消费点
-    /// （getImageData/toDataURL/createPattern/drawImage(canvas源)）经此读取，
-    /// 由 engine 侧 Skia 离屏重放光栅化。前缀 `__oc_offscreen_` 走持久 map。
     pub fn canvas_commands(&mut self, node_id: &str) -> Option<&CanvasMutations> {
         self.canvases.commands(node_id)
     }
 
-    /// Register a frame-scoped generated image WITHOUT recording a draw op —
-    /// the pixels become available to later draws in the same frame (e.g. a
-    /// lambda-effect child sampling a baked render target). Same idempotency
-    /// contract as [`Self::record_frame_generated_image`]: re-recording the
-    /// same id with different pixels is a downstream hard error.
     pub fn register_frame_generated_image(
         &mut self,
         id: crate::ir::GeneratedImageId,
@@ -1858,10 +1566,6 @@ impl MutationStore {
         self.push_generated_image(id, width, height, rgba);
     }
 
-    /// 离屏 canvas `putImageData`：像素注册（同 record 契约）+ 一个带
-    /// `BlendMode::Src` 的 ImageRect op——Canvas 2D putImageData 是像素
-    /// 直写（无 alpha 混合），SrcOver 会让底下已画内容透出（heatmap
-    /// 瓦片先径向渐变、putImageData 着色覆盖的场景）。
     pub fn record_frame_put_image(
         &mut self,
         node_id: &str,
@@ -1887,7 +1591,6 @@ impl MutationStore {
         );
     }
 
-    /// Latest registered pixels for a generated image id (this frame).
     pub fn pending_generated_image(
         &self,
         id: &crate::ir::GeneratedImageId,
@@ -1895,10 +1598,7 @@ impl MutationStore {
         self.generated.latest(id)
     }
 
-    // ── GPU 命令流录制（webgl_api.js 录制面 → 执行宿主）──────────────
 
-    /// 开一条目标 canvas 的命令流。同 target 同帧幂等：复用已开的流
-    /// （getContext 二次调用返回同一录制上下文，不重置已录命令）。
     pub fn gl_stream_begin(
         &mut self,
         target_id: &str,
@@ -1913,29 +1613,22 @@ impl MutationStore {
             .begin(target_id, width, height, backend, attrs_bits, x, y);
     }
 
-    /// 追加一条命令字节（`[opcode][payload]`，JS 侧编码）。帧被清而流头
-    /// 还在（持久 renderer 本帧没走 getContext 路径）时按头自动重开。
     pub fn gl_stream_emit(&mut self, target_id: &str, cmd: Vec<u8>) -> anyhow::Result<()> {
         self.gl.emit(target_id, cmd)
     }
 
-    /// intern 一段字节（buffer 数据 / 纹理像素 / shader 源码 UTF-8），
-    /// 返回 payload 用的 range id（内容寻址去重）。
     pub fn gl_stream_intern(&mut self, target_id: &str, data: Vec<u8>) -> anyhow::Result<u32> {
         self.gl.intern(target_id, data)
     }
 
-    /// 分配一个 GL 资源句柄（realm 级单调，从 1 起——0 是 GL 的 null）。
     pub fn gl_alloc_handle(&mut self) -> u32 {
         self.gl.alloc_handle()
     }
 
-    /// 句柄序归零（html 通道帧首调用，见 bindings `gl_reset_handles`）。
     pub fn gl_reset_handles(&mut self) {
         self.gl.next_handle = 0;
     }
 
-    /// 注入真 GL 反射器（宿主在装配期调用一次）。
     pub fn set_glsl_reflector(
         &mut self,
         f: Box<dyn Fn(&str, &str) -> anyhow::Result<serde_json::Value> + Send>,
@@ -1943,12 +1636,10 @@ impl MutationStore {
         self.bridges.set_glsl_reflector(f);
     }
 
-    /// link 反射问询：转发注入的反射器；未注入时给空表（无 GL 宿主场景）。
     pub fn glsl_reflect(&self, vs: &str, fs: &str) -> anyhow::Result<serde_json::Value> {
         self.bridges.glsl_reflect(vs, fs)
     }
 
-    /// 注入资产读取器 / 图像解码器（宿主在装配期调用一次）。
     pub fn set_asset_reader(&mut self, f: Box<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send>) {
         self.bridges.set_asset_reader(f);
     }
@@ -1965,18 +1656,14 @@ impl MutationStore {
         self.bridges.set_video_frame_decoder(f);
     }
 
-    /// 按文档相对路径读资产字节；未注入宿主时明确报错（调用方是
-    /// GLTFLoader 等 Web 加载链，静默空表没有意义）。
     pub fn asset_read(&self, path: &str) -> anyhow::Result<Vec<u8>> {
         self.bridges.asset_read(path)
     }
 
-    /// 解码编码图像字节为 (width, height, rgba8)；语义同上。
     pub fn image_decode(&self, bytes: &[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> {
         self.bridges.image_decode(bytes)
     }
 
-    /// 取视频帧 RGBA（文档相对路径，媒体时刻秒）；语义同 image_decode。
     pub fn video_frame_decode(
         &self,
         path: &str,
@@ -1985,17 +1672,10 @@ impl MutationStore {
         self.bridges.video_frame_decode(path, time_secs)
     }
 
-    /// 本帧录制的全部 GPU 流（消耗性取出）。
     pub fn take_gpu_streams(&mut self) -> Vec<GpuStreamRecord> {
         self.gl.take_streams()
     }
 
-    /// 消耗性帧级 mutation 转移（`std::mem::take`，零拷贝）。仅取每帧重建
-    /// 的两个字段，清理面与 [`MutationStore::reset_for_frame`] 一致；
-    /// initial_styles、pending_generated_images 等 realm 级
-    /// 字段保持原位。调用方（realm `run_frame`、resolve `push_script_scope`）
-    /// 均为"录完即取、取后即弃"，take 与原快照语义等价且无深拷贝。
-    /// 持久文档的状态要留给下一帧，改走克隆。
     pub fn take_mutations(&mut self) -> StyleMutations {
         if self.style.persistent {
             return StyleMutations {
@@ -2011,24 +1691,13 @@ impl MutationStore {
         }
     }
 
-    /// html 持久文档（init-once）声明：页面脚本只跑一次，之后每帧只做
-    /// 绝对 seek。DOM 状态（内联样式/文本、canvas 位图、svg 属性 markup）
-    /// 因此跨帧留在 store 里——与浏览器一致：gsap 只重写在动的补间，
-    /// 已结束补间的终值靠元素自己保持。REPLAY 模式不声明，维持帧级清空。
     pub fn persist_frame_state(&mut self) {
         self.style.persistent = true;
         self.canvases.persistent = true;
-        // 脚本侧 DOM 覆盖层的挂载关系（appendChild/removeChild 的产物）同属
-        // 节点状态，跨帧保留（见 TreeOverlay::persistent）。
         self.tree_text.tree.set_persistent(true);
         self.children.persistent = true;
     }
 
-    /// 浏览器 width/height 赋值语义：画布重置——内容清空、后续绘制从
-    /// 空白开始（HTML spec: setting width/height resets the canvas）。
-    /// G2 的 OffscreenCanvasCreator 复用同一块离屏画布画多个 pattern 瓦片，
-    /// 每次画前重设 width；不清流会让下一个 pattern 光栅化出上一个的
-    /// 内容叠加。同时调用方需失效 JS 侧 raster 缓存。
     pub fn reset_offscreen_canvas(&mut self, id: &str) {
         self.canvases.reset_offscreen_canvas(id);
     }
@@ -2037,30 +1706,20 @@ impl MutationStore {
         self.canvases.entry(id)
     }
 
-    /// Populate initial styles from a resolved NodeStyle. All animatable
-    /// property extraction is centralized here — callers just pass (id, &NodeStyle).
     pub fn set_initial_style_from_node(&mut self, id: &str, style: &NodeStyle) {
         self.style.set_initial_style_from_node(id, style);
     }
 
-    /// Read the current value: mutation first, then base-style, then None.
-    /// Returns JSON: f32 as Number, color as String, path as String.
     pub fn read_style_value(&self, id: &str, property: &str) -> Option<serde_json::Value> {
         self.style.read_style_value(id, property)
     }
 
-    /// Unified write: set any animatable property from (id, property_name, JSON value).
-    /// Centralizes all property→field mapping in one place.
     pub fn write_style_value(&mut self, id: &str, property: &str, value: serde_json::Value) {
         let value = self.font_relative_to_px(id, property, value);
         let value = self.transform_viewport_to_px(property, value);
         self.style.write_style_value(id, property, value)
     }
 
-    /// `transform` 串里的视口相对长度（`vw`/`vh`/`cqw`/`cqh`）折成 px。
-    /// 变换函数的单位解析在 `css::parse_css_transform`（无上下文的纯换算），
-    /// `translateZ(13vw)` 这类参数在那里按 0 落空——脚本拼的 3D 环形排布
-    /// 整圈压回 z=0，所有词条叠在同一处。
     fn transform_viewport_to_px(
         &self,
         property: &str,
@@ -2114,13 +1773,6 @@ impl MutationStore {
         serde_json::json!(out)
     }
 
-    /// 字体相对长度（`em`）按元素字号折成 px（CSS Values §5.1.1）；容器
-    /// 查询单位（`cqw`/`cqh`）按合成帧视口折 px（语料的 query container
-    /// 恒为合成帧根，与 css/eval 的口径一致）。视口相对单位（`vw`/`vh`）
-    /// 与 `rem`/`pt` 等也在这里折 px。gsap 补间
-    /// `width: "1.25em"` 逐帧写出 `"0.55em"`；属性通道只认 px，带单位
-    /// 的值原先整条丢弃，元素停在样式表初值（inspector 的 👀 宽度停在 0，
-    /// 被 `overflow:hidden` 裁没）。`font-size` 的 em 相对父字号，不在通路上。
     fn font_relative_to_px(
         &self,
         id: &str,
@@ -2147,7 +1799,6 @@ impl MutationStore {
         let Some(text) = text else {
             return value;
         };
-        // 字号基准：本帧写入 > 声明 > 计算继承 > 根字号。
         let font_px = self
             .read_style_value(id, "fontSize")
             .and_then(|v| v.as_f64())
@@ -2159,12 +1810,6 @@ impl MutationStore {
             .unwrap_or(value)
     }
 
-    /// 文本写入计数：布局探针的同步布局失效键。
-    /// 浏览器 computed `transform`：样式表声明的变换（`translate(-50%, -50%)`
-    /// 居中写法）按元素盒 `width` × `height` 折成 `matrix(...)`。gsap
-    /// `_parseTransform` 据矩阵位移等于 `-offsetWidth / 2` 识别 xPercent=-50
-    /// 并在之后的写入里保留——读成 `none` 时它的 transform 写入会冲掉居中。
-    /// 本帧脚本写过 transform 或没有声明变换时返回 None（走常规读）。
     pub fn computed_transform(&self, id: &str, width: f32, height: f32) -> Option<String> {
         let declared = match self.read_style_value(id, "transform")? {
             serde_json::Value::Array(items) => items,
@@ -2184,8 +1829,6 @@ impl MutationStore {
     }
 
     pub fn text_writes(&self) -> u64 {
-        // 探针缓存键：文本写入数 + 结构变化计数（child override 挂载
-        // 改变宿主子树，同帧后续量高必须重建）。
         self.style
             .text_writes
             .wrapping_add(self.children.version << 32)
@@ -2195,10 +1838,6 @@ impl MutationStore {
         self.style.text_writes = self.style.text_writes.wrapping_add(1);
     }
 
-    /// 本帧到目前为止的样式突变（不消耗、不含 canvas 流）：布局探针按它
-    /// 现场布局，即浏览器同步布局看到的 DOM 状态。child_overrides 一并
-    /// 快照——挂载后的宿主高度必须含已挂子树，否则 push-up 类逻辑
-    /// （量 thread 再上移）量到缺子树的高度。
     pub fn style_snapshot(&self) -> StyleMutations {
         StyleMutations {
             mutations: self.style.styles.clone(),
@@ -2217,8 +1856,6 @@ impl MutationRecorder for MutationStore {
         host_id: &str,
         child_override: crate::script::mutations::ChildOverride,
     ) {
-        // 同 key 重插也算结构变化（同一帧多次 append 到同一宿主，
-        // 每次上报都是新子树）。
         self.children
             .map
             .insert(host_id.to_string(), child_override);
@@ -2389,7 +2026,6 @@ impl MutationRecorder for MutationStore {
     fn set_frame_override(&mut self, frame: Option<u32>) {
         self.frame_override = frame;
     }
-    /// Scene-local time the tween evaluator should use, in seconds.
     fn script_time_secs(&self) -> f64 {
         self.time_override_secs
             .unwrap_or_else(|| self.script_frame() as f64 / self.fps.max(1) as f64)

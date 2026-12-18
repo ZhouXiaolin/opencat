@@ -1,17 +1,3 @@
-//! Shared JS script runtime files.
-//!
-//! These JS files implement the user-facing animation and style API
-//! (`ctx.getNode()`, `ctx.animate()`, etc.) and are
-//! evaluated by both the desktop engine (via QuickJS) and the web
-//! frontend (via the browser's native JS engine).
-//!
-//! The files call into platform-specific "native" functions
-//! (`__record_*`, `__canvas_*`, `__animate_*`) which are provided
-//! by the host environment.
-//!
-//! Isolation unit (issue #20): one [`ScriptRealm`] per pipeline. Drivers
-//! inside a composition share that realm; separate pipelines never share
-//! ctx / dispatcher / globals. Hosts only implement [`js_context::JsContext`].
 
 pub mod animate;
 pub mod bindings;
@@ -40,29 +26,17 @@ use crate::style::{
     AlignItems, FlexDirection, JustifyContent, ObjectFit, Position, TextAlign,
 };
 
-/// External script file declared by logical path/url. Host supplies the text via
-/// [`crate::lifecycle::HostInputs::insert_script_text`]; core never reads files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptExternalRef {
     pub asset_id: AssetId,
-    /// Logical path or URL as authored (no host base-dir join).
     pub locator: String,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ScriptDriver {
-    /// Final JS source. Inline scripts set this at parse; external scripts are
-    /// empty until prepare injects host-supplied text.
     pub source: String,
-    /// Primary external (single-path case). Prefer [`Self::externals`] for the
-    /// full list used by prepare requirements.
     pub external: Option<ScriptExternalRef>,
-    /// Ordered external locators when a node joins multiple path scripts (or
-    /// mixes path + inline). Empty for pure-inline drivers.
     pub externals: Vec<ScriptExternalRef>,
-    /// Inline fragments to re-join with external texts at prepare (order:
-    /// all inlines first, then each external text — matches historical
-    /// join_scripts for pure-inline; for mix, inlines prefix the externals).
     pub inline_fragments: Vec<String>,
 }
 
@@ -76,7 +50,6 @@ impl ScriptDriver {
         })
     }
 
-    /// Declared external script. Source text is injected during lifecycle prepare.
     pub fn from_external(locator: impl Into<String>) -> Self {
         let locator = locator.into();
         let asset_id = asset_id_for_script_locator(&locator);
@@ -92,8 +65,6 @@ impl ScriptDriver {
         }
     }
 
-    /// Mixed or multi-external declaration. Prepare joins inline fragments with
-    /// host-supplied external texts (in declaration order of externals).
     pub fn from_pieces(inline_fragments: Vec<String>, external_locators: Vec<String>) -> Self {
         let externals: Vec<ScriptExternalRef> = external_locators
             .into_iter()
@@ -103,7 +74,6 @@ impl ScriptDriver {
             })
             .collect();
         let external = externals.first().cloned();
-        // Stable install key from the ordered asset id list.
         let key_material = externals
             .iter()
             .map(|e| e.asset_id.key.as_str())
@@ -142,8 +112,6 @@ impl ScriptDriver {
         !self.externals.is_empty() && self.source.is_empty()
     }
 
-    /// Apply host-supplied script texts (keyed by AssetId string) and produce
-    /// the final joined source. Missing externals leave source empty.
     pub fn resolve_with_host_texts(&mut self, texts: &std::collections::HashMap<String, String>) {
         if self.externals.is_empty() {
             return;
@@ -153,7 +121,6 @@ impl ScriptDriver {
             if let Some(t) = texts.get(&ext.asset_id.key) {
                 parts.push(t.clone());
             } else {
-                // Incomplete — leave source empty so prepare can fail-fast.
                 self.source.clear();
                 return;
             }
@@ -162,7 +129,6 @@ impl ScriptDriver {
     }
 }
 
-/// Canonical AssetId for a logical script locator (path or url).
 pub fn asset_id_for_script_locator(locator: &str) -> AssetId {
     if locator.starts_with("http://") || locator.starts_with("https://") {
         AssetId::new(ResourceKind::Script, format!("script:url:{locator}"))

@@ -1,18 +1,3 @@
-//! GPU 命令流执行器：把 core 录制面（`webgl_api.js`）产出的 WebGL2 命令流
-//! 一对一映射到 glow（真 GL 调用），结果回填 media plan 的占位条目。
-//!
-//! WebGL2 命令 ≈ OpenGL ES 调用序列——执行不是翻译，是直调。程序惰性编译
-//! 于 `PROGRAM_USE`（three 在 JS 侧已展开 shader 模板，流里就是最终源码）。
-//! uniform / attribute 按 (program, name) 寻址：真 location 由驱动 link 后
-//! 才定。core 的反射带驱动真 location（缺失时退回 active-attrib 枚举序），
-//! 这里按 link 后的 `glGetActiveAttrib` 序还原名字。
-//!
-//! 内容寻址缓存跨帧：不变纹理/程序不重传、不重编译（core 的 intern 去重
-//! 传输，这里去重上载）。
-//!
-//! 输出：每条流渲进自己的 FBO（RGBA8 纹理）。GPU 合成模式纹理句柄走
-//! [`crate::gpu::TextureRegistry`]（Skia 零拷贝采样），CPU 合成模式
-//! readback 像素直填占位条目。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -102,10 +87,6 @@ impl StreamBuckets {
 }
 
 
-/// 一次流执行的输出：颜色纹理 + 挂着它的 FBO（含深度附件）+ 尺寸。
-/// 携带尺寸是为了归还 [`GpuStreamExecutor::recycle`] 复用池时按 canvas
-/// 校验——1080p RGBA8 + DEPTH24_STENCIL8 的建/销在 Vulkan 驱动是同步
-/// 内存分配重操作，逐帧新建会把并行广播放大成千次分配。
 #[derive(Clone)]
 pub struct StreamOutput {
     pub tex: crate::gpu::NativeTexture,
@@ -116,67 +97,27 @@ pub struct StreamOutput {
 
 #[derive(Default)]
 pub struct GpuStreamExecutor {
-    /// 内容 hash → 编译好的程序（跨帧/跨流复用）。
     program_cache: HashMap<String, ProgramEntry>,
-    /// (纹理句柄, target, level) → 该槽当前装着的上传内容键：同槽同内容才
-    /// 跳过重传。html 通道每帧句柄序归零重放，句柄可能逐帧换主（按时间惰性
-    /// 建资源的合成会让后续句柄整体漂移）——"上传过的内容集合"会把旧主的
-    /// 内容错当成现状。
     texture_cache: HashMap<(u32, u32, i32), String>,
-    /// WebGL `UNPACK_FLIP_Y_WEBGL` 标志（影响下一次 texImage/SubImage2D）。
-    /// 桌面 GL 没有这个 pname，翻转由本执行器对上传字节手动做。
     unpack_flip_y: bool,
-    /// `GL_UNPACK_ALIGNMENT`（0 视作 GL 初值 4）。未定尺基础格式摊平时
-    /// 要按它算源行距。
     unpack_alignment: i32,
-    // ── WebGL 句柄 → GL 对象映射（跨流持久）─────────────────────────
-    // JS 侧句柄 realm 级单调、GL 对象存活由脚本 delete 决定；持久 renderer
-    // 的后续帧流里没有创建命令（three 只在首次构造时 create），映射必须
-    // 跨流存活，否则 useProgram/bindBuffer 全部悬空。
     obj_buffers: HashMap<u32, glow::Buffer>,
     obj_vaos: HashMap<u32, glow::VertexArray>,
     obj_textures: HashMap<u32, glow::NativeTexture>,
     obj_fbos: HashMap<u32, glow::NativeFramebuffer>,
     obj_renderbuffers: HashMap<u32, glow::NativeRenderbuffer>,
-    /// WebGL2 sampler 对象。采样状态（过滤/包裹/比较）在 WebGL2 里由
-    /// sampler 对象承担并覆盖纹理自身参数——g-device-api 每次 drawcall 都
-    /// `bindSampler`，糊弄会改像素，必须真建。
     obj_samplers: HashMap<u32, glow::NativeSampler>,
     shader_src: HashMap<u32, Vec<u8>>,
     shader_stage: HashMap<u32, u32>,
-    /// pid → (vs handle, fs handle)
     program_shaders: HashMap<u32, (Option<u32>, Option<u32>)>,
-    /// pid → link 前的 bindAttribLocation 请求表（按调用序）。真 program
-    /// 在 USE 时才惰性编译，编译必须重放这张表，否则驱动自然分配的
-    /// location 与调用方的固定常量（@antv 的 TEX=12/OFFSET=13）错位，
-    /// vertexAttribPointer 全部绑到无效槽。
     program_attrib_binds: HashMap<u32, Vec<(u32, String)>>,
-    /// 流内 pid → 内容 key（USE 时解析出 entry）。
     program_key_by_pid: HashMap<u32, String>,
-    /// VAO 的 element 绑定由执行器自己记账、VAO_BIND 时主动重绑。共享
-    /// GL 上下文上 VAO 状态会被其他人（Skia 合成、restore、驱动）踩掉，
-    /// 而 three 的 bindingStates 缓存使后续帧不再重发绑定——依赖驱动
-    /// 保留状态必然炸（drawElements 拿到 index=0 直接访问违例）。
     vao_element: HashMap<u32, u32>,
-    /// 本帧流输出 FBO。WebGL `bindFramebuffer(target, null)` 的语义是
-    /// 「绑回 canvas 绘制面」——离屏会话里没有 window system 默认帧缓冲，
-    /// 必须显式映射到这里。
     stream_out_fbo: u32,
-    /// 客户端可见的全局 GL 状态影子（three 的 JS 状态缓存视角）。
     client: ClientGlState,
-    /// 按 canvas（流 target_id）分桶的客户端状态影子。浏览器里每个 canvas
-    /// 是独立 GL 上下文，状态互不可见；执行器共用一份 GL 上下文，靠这里
-    /// 在流边界换入换出。
     clients: HashMap<String, ClientGlState>,
-    /// 流输出的复用池（按 canvas 一格）：合成/读回完成后 [`recycle`] 归还，
-    /// 下一帧同尺寸直接复用，免逐帧建销纹理+FBO+深度缓冲。
     out_pool: HashMap<String, StreamOutput>,
-    /// 本帧已交付 outputs 的 canvas 序（与 outputs 同序）；[`recycle`] 按
-    /// 序号把归还的输出版回 [`out_pool`] 对应格。
     out_pending: Vec<String>,
-    /// 本帧金属直传收集器（macOS）：GL 流输出纹理改由共享 MTLDevice 创建、
-    /// 经 EGLImage 导入为 FBO 颜色附件，渲染后借给 Skia，免 glReadPixels。
-    /// 渲染会话按帧 arm/release；`None` = 本帧走 CPU 回读。
     #[cfg(target_os = "macos")]
     metal_sink: Option<*mut crate::gpu::metal::MetalStreamSink>,
     probe: Option<GpuProbe>,
@@ -184,7 +125,6 @@ pub struct GpuStreamExecutor {
 
 #[cfg(target_os = "macos")]
 impl GpuStreamExecutor {
-    /// 渲染会话按帧挂入/撤下金属直传收集器（与 wgpu 执行器同姿势）。
     pub(crate) fn set_metal_sink(&mut self, sink: Option<*mut crate::gpu::metal::MetalStreamSink>) {
         self.metal_sink = sink;
     }
@@ -276,11 +216,6 @@ impl GpuStreamExecutor {
     }
 }
 
-/// GL 命令流客户端的"最后一次设置"状态。帧尾必须恢复到这个影子而不是
-/// GL 默认——WebGL 客户端（three 的 WebGLState）按客户端视角缓存状态、
-/// 只在变化时发命令：真 GL 被清回默认后，后续帧的增量命令全被缓存吞掉
-/// （enable(CULL_FACE)/useProgram/bindTexture 只发一次），剔除、深度测试、
-/// 程序绑定集体失效。
 #[derive(Clone)]
 struct ClientGlState {
     caps: Vec<(u32, bool)>,
@@ -300,27 +235,16 @@ struct ClientGlState {
     clear_depth: f32,
     clear_stencil: i32,
     active_unit: u32,
-    /// (纹理单元, target, 句柄) —— 跨帧被 three 缓存引用的绑定。
     tex_binds: Vec<(u32, u32, u32)>,
-    /// (target, 句柄) —— renderbuffer 绑定。
     rb_binds: Vec<(u32, u32)>,
-    /// 全局 ARRAY_BUFFER 句柄（element 归 VAO 账本管）。
     array_buffer: Option<u32>,
-    /// 当前绑定的 VAO 句柄（None = 无）。
     cur_vao: Option<u32>,
-    /// 当前绑定的 element buffer 句柄（None = 无）。
     cur_element: Option<u32>,
-    /// 当前使用的程序（内容 key；None = 无）。
     cur_program_key: Option<String>,
-    /// 视口 / 裁剪框（None = WebGL 初值，即画布尺寸；流首按流尺寸补）。
     viewport: Option<[i32; 4]>,
     scissor: Option<[i32; 4]>,
 }
 
-/// WebGL 的上下文初值 cap 表。影子必须**全量**记这些 cap：执行器把多个
-/// canvas 的流跑在同一个 GL 上下文上，换 canvas 时要靠这张表把上一个
-/// canvas 遗留的 cap 关掉——空表等于「什么都不关」，全屏 quad 会被别的
-/// canvas 留下的 CULL_FACE 整片剔除（实测 vfx-canvas 全黑即此因）。
 const DEFAULT_CAPS: [(u32, bool); 9] = [
     (glow::BLEND, false),
     (glow::CULL_FACE, false),
@@ -376,10 +300,6 @@ impl ClientGlState {
 }
 
 impl GpuStreamExecutor {
-    /// 客户端视角的当前纹理绑定（WebGL 语义，按 unit+target 持久）。
-    /// three 的 state.bindTexture 带缓存、命中时不再发 bind——持久
-    /// renderer 的后续帧流里可能没有 bind 命令，上传类命令必须从影子
-    /// 解析目标纹理，否则数据落到别的绑定上。
     fn bound_texture(&self, target: u32) -> Option<u32> {
         let binding_target = texture_bind_target(target);
         self.client
@@ -396,7 +316,6 @@ impl GpuStreamExecutor {
             .ok_or_else(|| anyhow!("{label} 无客户端绑定纹理"))
     }
 
-    /// 客户端视角的当前 buffer 绑定（ARRAY 全局；ELEMENT 归 VAO 账本）。
     fn bound_buffer(&self, target: u32) -> Option<u32> {
         if target == glow::ARRAY_BUFFER {
             self.client.array_buffer
@@ -405,7 +324,6 @@ impl GpuStreamExecutor {
         }
     }
 
-    /// 客户端视角的当前 renderbuffer 绑定。
     fn bound_renderbuffer(&self, target: u32) -> Option<u32> {
         self.client
             .rb_binds
@@ -416,8 +334,6 @@ impl GpuStreamExecutor {
     }
 }
 
-/// 行反转一段像素块（flipY 的手动等价）。行宽按字节数均分——不解释
-/// format/type，任何密度的行序都是同一个翻转。
 fn flip_rows_vertical(bytes: &mut [u8], height: u32) {
     let h = height as usize;
     if h <= 1 || bytes.is_empty() {
@@ -437,9 +353,6 @@ fn flip_rows_vertical(bytes: &mut [u8], height: u32) {
     }
 }
 
-/// 上传命令的 target → 纹理绑定点：cube 六个面是独立的上传 target，但
-/// 绑定与参数都挂在 TEXTURE_CUBE_MAP 上（面 target 传给 bind/texParameter
-/// 是 INVALID_ENUM）。
 fn texture_bind_target(target: u32) -> u32 {
     if (glow::TEXTURE_CUBE_MAP_POSITIVE_X..=glow::TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(&target) {
         glow::TEXTURE_CUBE_MAP
@@ -450,13 +363,9 @@ fn texture_bind_target(target: u32) -> u32 {
 
 struct ProgramEntry {
     program: glow::Program,
-    /// 顶点源码的属性声明序（core 扫描序号的映射基准）。
     attrib_names: Vec<String>,
     attrib_loc: HashMap<String, Option<u32>>,
     uniform_loc: HashMap<String, Option<glow::UniformLocation>>,
-    /// 活跃 uniform 的声明类型（数组同时登记裸名与 `name[0]`）。录制面
-    /// 的 uniform{1,2,3,4}fv / iv 同走一条变长命令、不带分量宽度，执行时
-    /// 按声明类型选 GL 入口。
     uniform_types: HashMap<String, u32>,
 }
 
@@ -465,10 +374,6 @@ impl GpuStreamExecutor {
         Self::default()
     }
 
-    /// 执行本帧全部 GPU 流并回填 plan。
-    ///
-    /// `textures = Some` 时，输出纹理登记到该表（Skia 零拷贝采样）。
-    /// `None` 时读回像素并直填 plan（GPU 句柄不产出）。
     pub fn execute(
         &mut self,
         gl: &Arc<glow::Context>,
@@ -478,12 +383,8 @@ impl GpuStreamExecutor {
         discard: bool,
     ) -> Result<Vec<StreamOutput>> {
         let mut outputs = Vec::new();
-        // 本帧交付账本重开：上一帧的 pending 只有在该帧输出被 recycle 时
-        // 有效；调用方丢弃（KEEP_STREAM_TEX 调试语义 / 错误路径）即作废。
         self.out_pending.clear();
         if section.streams.is_empty() {
-            // 没有任何流 = 本会话 GL 状态没被流碰过。restore 的一堆绑定
-            // 调用反而会踩掉 Skia 的状态缓存，直接早退。
             return Ok(outputs);
         }
         self.probe = if opencat_core::env::flag("OC_FRAME_TIMING") {
@@ -492,10 +393,6 @@ impl GpuStreamExecutor {
             None
         };
         for stream in &section.streams {
-            // 每个 canvas 在浏览器里是独立 GL 上下文：客户端状态影子按
-            // target 分桶。跑流前换入该 canvas 的影子（首次 = WebGL 初值），
-            // 跑完换回——否则上一个 canvas 的 cap/绑定会灌进这个 canvas
-            // 的流首，全屏 quad 被别人的 CULL_FACE 剔除、输出只剩 clear 色。
             let key = stream.target_id.clone();
             let mut saved = self.clients.remove(&key).unwrap_or_default();
             std::mem::swap(&mut self.client, &mut saved);
@@ -516,9 +413,6 @@ impl GpuStreamExecutor {
                 ));
             }
         }
-        // 无条件恢复:被丢弃的流(占位不可见)同样把状态留在流尾,下一帧的
-        // 执行不能从遗留状态开始。恢复到客户端影子(而非 GL 默认)——
-        // three 的缓存视角与真 GL 保持一致,后续帧的增量命令不被吞。
         let t_tail = self.probe.as_ref().map(|_| std::time::Instant::now());
         restore_default_state(self, gl);
         if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_tail) {
@@ -527,9 +421,6 @@ impl GpuStreamExecutor {
         Ok(outputs)
     }
 
-    /// 把合成/读回消费完的流输出归还复用池（替代删除），按本帧交付序
-    /// 版回各 canvas 的格。异常路径下 pending 与 outputs 不齐时残余丢弃
-    /// ——池缺失只损失复用，不损正确性（下次重建）。
     pub fn recycle(&mut self, outputs: Vec<StreamOutput>) {
         for (key, out) in self.out_pending.drain(..).zip(outputs) {
             self.out_pool.insert(key, out);
@@ -566,12 +457,6 @@ impl GpuStreamExecutor {
         let bytes: &[u8] = &stream.ops.bytes;
         let ranges: &[opencat_core::ir::draw_types::TableRange] = &stream.ops.byte_ranges;
 
-        // 流首状态对齐：GPU 管线下 Skia 合成与流执行共享上下文，上一帧
-        // restore 之后的 Skia pass 会改真状态（blend/depth 等）。客户端
-        // （three 的 WebGLState）只发增量命令——真状态若停在 Skia 遗留值，
-        // 影子外的一切增量都会被打到错误状态上（实测：blend 残留把流输出
-        // 的 alpha 通道整帧洗成 1、depth 残留毁掉机身的深度排序）。流首
-        // 无条件把真状态拉回客户端影子，增量命令的起点重新可信。
         let t_rs = self.probe.as_ref().map(|_| std::time::Instant::now());
         restore_default_state(self, gl);
         if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_rs) {
@@ -579,10 +464,6 @@ impl GpuStreamExecutor {
             pr.cur.state.1 += 1;
         }
 
-        // 输出纹理 + FBO：流画到自己的附件上（合成按占位 z 序采样）。优先
-        // 从复用池取同 canvas 上一次的槽（尺寸一致即复用，FBO 的颜色/深度
-        // 附件都在）——1080p 的纹理+深度缓冲建/销是驱动同步分配，逐帧来
-        // 会把并行放大成千次。
         #[cfg(target_os = "macos")]
         let in_plan = plan
             .generated_images
@@ -603,10 +484,6 @@ impl GpuStreamExecutor {
         let (out_tex, out_fbo) = self.pooled_output(gl, stream)?;
         self.stream_out_fbo = out_fbo;
 
-        // 常规帧的流不含 bindFramebuffer（three 的 rt 绑定走缓存不重发）；
-        // 执行器把输出 FBO 设为绘制目标，clear/draw 才有落点。realm 构建
-        // 帧（PMREM 等多 pass）流内的 bindFramebuffer 由 BIND_FRAMEBUFFER
-        // 臂处理：null 映射回 out_fbo。
         unsafe {
             gl.bind_framebuffer(
                 glow::FRAMEBUFFER,
@@ -616,10 +493,6 @@ impl GpuStreamExecutor {
             );
         }
 
-        // 视口/裁剪框按客户端影子恢复，缺省 = WebGL 初值（画布尺寸）。WebGL
-        // 客户端只在变化时发 viewport（three 的 WebGLState 以
-        // getParameter(VIEWPORT) 的初值为起点，裸 WebGL 页常常从不调用），
-        // 离屏会话的真视口却停在上下文初值（1×1）或上一个使用者的值。
         let full = [0, 0, stream.width as i32, stream.height as i32];
         let vp = self.client.viewport.unwrap_or(full);
         let sc = self.client.scissor.unwrap_or(full);
@@ -688,10 +561,6 @@ impl GpuStreamExecutor {
             }
         }
 
-        // 占位不在本帧 plan = 该 canvas 子树本帧不可见（opacity 0 / 裁剪/
-        // 移出屏）——流照常执行：three 等持久 renderer 的资源创建命令
-        // （program/纹理/VBO）只在首帧录一次，跳过执行会让 GL 侧永远收
-        // 不到它们。只丢弃输出，不回填 plan。
         let Some(entry) = plan
             .generated_images
             .iter_mut()
@@ -713,7 +582,6 @@ impl GpuStreamExecutor {
                 let _ = st;
                 return Ok(Vec::new());
             }
-            // 输出直接归还复用池（没进 plan，没人消费它）。
             self.out_pool.insert(
                 stream.target_id.clone(),
                 StreamOutput {
@@ -730,9 +598,6 @@ impl GpuStreamExecutor {
         let mut outputs = Vec::new();
         let textures = textures.filter(|_| !opencat_core::env::flag("OC_FORCE_CPU_STREAM"));
         if let Some(textures) = textures {
-            // 纹理登记到共享表；GL 资源的回收由调用方在合成完成后做
-            // （outputs 携带尺寸——调用方 [`GpuStreamExecutor::recycle`]
-            // 归还复用池，调用点持有 current 上下文）。
             let native = crate::gpu::NativeTexture::from_raw(out_tex.raw());
             let token = textures.publish(native, Box::new(()));
             entry.rgba = Arc::from(Vec::new());
@@ -754,7 +619,6 @@ impl GpuStreamExecutor {
                 width: stream.width,
                 height: stream.height,
             });
-            // 调试：dump 流输出纹理字节（与 CPU readback 路径对比用）。
             if let Some(dir) = opencat_core::env::value("OC_DUMP_STREAM_OUTPUT") {
                 let rgba =
                     readback_sync(gl, out_fbo, stream.width, stream.height, None)?;
@@ -848,7 +712,6 @@ impl GpuStreamExecutor {
                         pr.cur.flip.1 += 1;
                     }
                 }
-                // 调试：与 GPU 管线同格式 dump，供两端字节级对比。
                 if let Some(dir) = opencat_core::env::value("OC_DUMP_STREAM_OUTPUT") {
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = std::fs::write(
@@ -860,7 +723,6 @@ impl GpuStreamExecutor {
                 entry.rgba = Arc::from(rgba);
                 entry.gpu = None;
             }
-            // 像素已读回，输出直接归还复用池。
             self.out_pool.insert(
                 stream.target_id.clone(),
                 StreamOutput {
@@ -876,8 +738,6 @@ impl GpuStreamExecutor {
     }
 }
 
-/// 新建一条流的输出（颜色纹理 + 挂深度附件的 FBO）。仅复用池没有可用
-/// 槽（或尺寸不符）时走到这里。
 fn stream_output(
     gl: &Arc<glow::Context>,
     stream: &GpuStream,
@@ -909,18 +769,6 @@ fn destroy_metal_gl_output(
     crate::gpu::angle::destroy_metal_image(image);
 }
 
-/// 流执行结束:把共享 GL 上下文恢复到近默认态。
-///
-/// replay 把绑定面(program/VAO/buffer/纹理/FBO)留在流的目标上;Skia 与
-/// 我们共享同一 HGLRC,`resetContext(kAll)` 只失效 Skia 的缓存让它们重新
-/// 查询,并不改这些真实状态——flush 时驱动在遗留绑定上执行 Skia 的命令,
-/// 实测(Windows/NVIDIA)表现为访问违例。逐项还原到 GL 默认值。
-/// WebGL2 的 buffer target 枚举 → 本上下文可用的桌面值。
-/// g-device-api 的 setSubData 全走 WebGL 的 COPY_WRITE_BUFFER(0x8F37)：
-/// 直传被驱动按无效枚举拒掉（实测 err=0x500），数据落空，SDF 文字因此
-/// 错位；本执行器的 WGL legacy 上下文也不收桌面 4.4 的 0x94FA。退回
-/// ARRAY_BUFFER 上传——驱动语义自洽（pointer 前总是重新 bind），客户端
-/// 账本仍按原 target 记账，不会被上传踩掉。
 fn desktop_buffer_target(target: u32) -> u32 {
     match target {
         0x8F36 | 0x8F37 => glow::ARRAY_BUFFER, // COPY_READ/WRITE_BUFFER
@@ -963,9 +811,6 @@ impl GpuStreamExecutor {
 
 fn restore_default_state(ex: &mut GpuStreamExecutor, gl: &Arc<glow::Context>) {
     unsafe {
-        // 绑定类恢复到客户端最后看到的对象(three 的缓存只在变化时重发);
-        // 句柄已删的回落 None 并同步账本。VAO 先绑回——ELEMENT 绑定和
-        // attrib 状态都属于 VAO,绑回后按账本重挂 element。
         let vao = ex.client.cur_vao.and_then(|h| ex.obj_vaos.get(&h).copied());
         gl.bind_vertex_array(vao);
         if vao.is_none() {
@@ -1001,7 +846,6 @@ fn restore_default_state(ex: &mut GpuStreamExecutor, gl: &Arc<glow::Context>) {
             ex.client.array_buffer = None;
         }
         gl.bind_buffer(glow::ARRAY_BUFFER, ab);
-        // 纹理:先全清,再按影子恢复跨帧引用的绑定。
         for unit in 0u32..8 {
             gl.active_texture(glow::TEXTURE0 + unit);
             gl.bind_texture(glow::TEXTURE_2D, None);
@@ -1019,16 +863,11 @@ fn restore_default_state(ex: &mut GpuStreamExecutor, gl: &Arc<glow::Context>) {
             }
         }
         gl.active_texture(glow::TEXTURE0 + ex.client.active_unit);
-        // FBO/renderbuffer 不恢复绑定:协议规定每条流开画前由执行器自绑
-        // 输出 FBO,客户端(three)对 render target 的绑定在流内自恢复。
         gl.bind_renderbuffer(glow::RENDERBUFFER, None);
         gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-        // PMREM/WebGL2 的 MRT 会把 draw buffer 组合改掉;状态残留会让
-        // Skia 的合成 pass 落到不存在的 attachment 上。
         gl.draw_buffers(&[glow::BACK]);
-        // 全局值状态:恢复客户端影子。
         for (cap, on) in &ex.client.caps {
             if *on {
                 gl.enable(*cap);
@@ -1090,7 +929,6 @@ fn readback_sync(
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
     }
     let flip_t0 = flip_ns.as_ref().map(|_| std::time::Instant::now());
-    // GL 底部原点 → 合成顶部原点：逐行翻转。
     let row = width as usize * 4;
     let mut out = vec![0u8; rgba.len()];
     for (y, dst) in out.chunks_mut(row).enumerate() {
@@ -1103,16 +941,13 @@ fn readback_sync(
     Ok(out)
 }
 
-// ── 命令重放 ──────────────────────────────────────────────────────────
 
 struct Replay<'a> {
     gl: &'a Arc<glow::Context>,
     ops: &'a [u8],
     bytes: &'a [u8],
     ranges: &'a [opencat_core::ir::draw_types::TableRange],
-    /// 调试：`OC_TRACE_GL=<target_id>` 时打印本流每条命令。
     trace: bool,
-    /// 流所属 canvas（target_id）：错误信息定位用。
     target: String,
     probe: Option<StreamBuckets>,
 }
@@ -1125,15 +960,6 @@ struct ReplayState {
 impl<'a> Replay<'a> {
     fn run(&mut self, ex: &mut GpuStreamExecutor) -> Result<ReplayState> {
         let gl = self.gl;
-        // 句柄→GL 对象与 shader/program 元数据表都在 executor 上跨流持久
-        // （持久 renderer 的后续帧流没有创建命令）；state 只留帧内状态机。
-        //
-        // 但 program 是 GL 全局状态，跨帧保持——浏览器里 uniform 落在
-        // 当前 program 上，three 的流是增量的（程序没变就不重发
-        // useProgram）。帧内状态机必须继承客户端影子的当前 program，
-        // 否则流首的 uniform 找不到程序（"uniform 命令出现在
-        // USE_PROGRAM 之前"）。restore_default_state 已把真 GL 绑回同一
-        // 程序，继承与真状态一致。
         let mut state = ReplayState {
             program: ex
                 .client
@@ -1197,9 +1023,6 @@ impl<'a> Replay<'a> {
                         rd_u32(self.ops, &mut p);
                     }
                     gl_opcode::PROGRAM_CREATE => {
-                        // html 通道每帧句柄序归零重放：同一 pid 下一帧可能是
-                        // 另一份程序（惰性建 program 的合成会让后续句柄整体
-                        // 漂移）。新建即清旧映射；编译产物仍按源码键复用。
                         let pid = rd_u32(self.ops, &mut p);
                         ex.program_shaders.remove(&pid);
                         ex.program_key_by_pid.remove(&pid);
@@ -1234,15 +1057,10 @@ impl<'a> Replay<'a> {
                             state.program = Some(entry.program);
                             state.program_key = Some(key.clone());
                             ex.client.cur_program_key = Some(key);
-                            // 状态机之外必须真绑定：漏了它 draw 落到固定
-                            // 管线（compat profile 不报错、画默认色白三角）。
                             gl.use_program(Some(entry.program));
                         }
                     }
                     gl_opcode::SHADER_DELETE => {
-                        // WebGL 语义:attach 后 delete 只标记删除,program
-                        // 仍持引用(three 构造完就删)。源码/阶段表是惰性
-                        // 编译的元数据,跟随 program 生命周期,不随删。
                         let _ = rd_u32(self.ops, &mut p);
                     }
                     gl_opcode::PROGRAM_DELETE => {
@@ -1251,8 +1069,6 @@ impl<'a> Replay<'a> {
                         ex.program_key_by_pid.remove(&pid);
                         ex.program_attrib_binds.remove(&pid);
                     }
-                    // 删除即真删 GL 对象：html 通道每帧重放会删了再建（PMREM 之类
-                    // 用完即 dispose），只摘映射不删对象会逐帧泄漏整份存储。
                     gl_opcode::BUFFER_DELETE => {
                         let h = rd_u32(self.ops, &mut p);
                         if let Some(buf) = ex.obj_buffers.remove(&h) {
@@ -1335,9 +1151,6 @@ impl<'a> Replay<'a> {
                             .bound_buffer(target as u32)
                             .and_then(|h| ex.obj_buffers.get(&h).copied())
                             .ok_or_else(|| anyhow!("BUFFER_DATA 无客户端绑定 buffer"))?;
-                        // g-device-api 全部 setSubData 走 WebGL 的
-                        // COPY_WRITE_BUFFER(0x8F37)：枚举直传桌面 GL 是
-                        // INVALID_ENUM，buffer 全空——SDF 文字因此错位。
                         gl.bind_buffer(desktop_buffer_target(target as u32), Some(buf));
                         gl.buffer_data_u8_slice(
                             desktop_buffer_target(target as u32),
@@ -1381,8 +1194,6 @@ impl<'a> Replay<'a> {
                             Some(handle)
                         };
                         gl.bind_vertex_array(vao);
-                        // 绑定后按账本重挂 element：不信任驱动保留的 VAO
-                        // 状态（会被共享上下文的其他使用者踩掉）。
                         if let Some(eh) = ex.vao_element.get(&handle).copied() {
                             if let Some(buf) = ex.obj_buffers.get(&eh) {
                                 gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(*buf));
@@ -1581,9 +1392,6 @@ impl<'a> Replay<'a> {
                                 flip_rows_vertical(bytes, h);
                             }
                         }
-                        // WebGL2 允许 ALPHA / LUMINANCE / LUMINANCE_ALPHA /
-                        // RGB 这类未定尺基础格式当 internalformat，桌面 GL
-                        // 3.3 core 已移除——摊平成 RGBA8 并改写像素，语义等价。
                         let mut internal = internal;
                         let mut format = format;
                         let mut expanded = expand_unsized_upload(
@@ -1600,9 +1408,6 @@ impl<'a> Replay<'a> {
                             format = nfmt as u16;
                             data = Some(bytes);
                         }
-                        // 上传去重必须按纹理对象——同内容的不同纹理对象
-                        // （如多 canvas 各自的 SDF 图集）各自需要真实上传，
-                        // 只按内容 hash 去重会把后续纹理留成空纹理。
                         let tex_handle = ex.bound_texture(target as u32).unwrap_or(0);
                         let slot = (tex_handle, target as u32, level);
                         let content_key = format!(
@@ -1622,10 +1427,6 @@ impl<'a> Replay<'a> {
                                 ty as u32,
                                 data.as_deref(),
                             );
-                            // ANGLE（Chrome）把单 level 纹理的 mip 选择钳回
-                            // base level（D3D SRV 的 mip 范围语义）；桌面 GL
-                            // 无此钳制——mip 模式 sampler 对缺失 level 实测
-                            // 采出 (0,0,0,1)，SDF 文字因此成实心块。
                             if level == 0 {
                                 gl.tex_parameter_i32(
                                     texture_bind_target(target as u32),
@@ -1643,17 +1444,10 @@ impl<'a> Replay<'a> {
                     gl_opcode::PIXEL_STORE_I => {
                         let pname = rd_u16(self.ops, &mut p);
                         let value = rd_i32(self.ops, &mut p);
-                        // WebGL 专属 pixelStore 状态没有桌面 GL 平价:
-                        // FLIP_Y 由本执行器在下一次纹理上传时手动行反转,
-                        // premultiply/colorspace 无对应语义且 three 每次
-                        // 上传前都会重设,吞掉;UNPACK_ALIGNMENT 桌面合法,
-                        // 直通。
                         match pname as u32 {
                             0x9240 => ex.unpack_flip_y = value != 0,
                             0x9241 | 0x9243 => {}
                             0x0CF5 => {
-                                // UNPACK_ALIGNMENT：直通给桌面 GL，同时记下
-                                // 供未定尺格式摊平算源行距。
                                 ex.unpack_alignment = value;
                                 gl.pixel_store_i32(pname as u32, value);
                             }
@@ -1663,8 +1457,6 @@ impl<'a> Replay<'a> {
                     gl_opcode::DRAW_BUFFERS => {
                         let n = rd_u8(self.ops, &mut p) as usize;
                         let mut modes = [0u32; 8];
-                        // WebGL 默认帧缓冲的 BACK 在这里是流输出 FBO 的
-                        // COLOR_ATTACHMENT0（FBO 上传 BACK 是 INVALID_OPERATION）。
                         for m in modes.iter_mut().take(n) {
                             *m = match rd_u32(self.ops, &mut p) {
                                 glow::BACK => glow::COLOR_ATTACHMENT0,
@@ -1683,9 +1475,6 @@ impl<'a> Replay<'a> {
                         let target = rd_u16(self.ops, &mut p);
                         let handle = rd_u32(self.ops, &mut p);
                         let fbo = if handle == NULL_HANDLE {
-                            // WebGL null = canvas 绘制面 = 本帧流输出 FBO。
-                            // 绑 None 是桌面 GL 的 window system 帧缓冲，
-                            // 离屏会话里不存在——主 pass 的绘制会整体丢失。
                             Some(glow::NativeFramebuffer(
                                 std::num::NonZeroU32::new(ex.stream_out_fbo).unwrap(),
                             ))
@@ -1838,7 +1627,6 @@ impl<'a> Replay<'a> {
                         let range = rd_u32(self.ops, &mut p);
                         let mut data = self.texture_bytes(has_data, range)?;
                         let tex = ex.client_bound_texture(target, "TEX_SUB_IMAGE_2D")?;
-                        // 子区写入改了槽内容：下一次整图上传不能再按旧键跳过。
                         if let Some(th) = ex.bound_texture(target as u32) {
                             ex.texture_cache.remove(&(th, target as u32, level));
                         }
@@ -2071,8 +1859,6 @@ impl<'a> Replay<'a> {
                         let program = rd_u32(self.ops, &mut p);
                         let block_index = rd_u32(self.ops, &mut p);
                         let binding = rd_u32(self.ops, &mut p);
-                        // program pid 在 link/use 时解析（同 USE 路径的缓存）：
-                        // 块绑定是 program 对象状态，必须在真 program 上执行。
                         let key = ex.program_key_for(gl, program)?;
                         match ex.program_cache.get(&key) {
                             Some(entry) => {
@@ -2087,8 +1873,6 @@ impl<'a> Replay<'a> {
                         let name_range = rd_u32(self.ops, &mut p);
                         let name =
                             String::from_utf8_lossy(self.range_bytes(name_range)?).to_string();
-                        // link 前生效：真 program 在 USE 时惰性编译，这里
-                        // 只记账，编译时统一重放（program_key_for）。
                         ex.program_attrib_binds
                             .entry(program)
                             .or_default()
@@ -2378,7 +2162,6 @@ impl<'a> Replay<'a> {
                     }
                     other => bail!("gpu stream: 未知 opcode {other} @ {start}"),
                 }
-                // 定长命令的步进校验（变长命令自行消费）。
                 if let Some(len) = gl_opcode::PAYLOAD_LEN[opcode as usize] {
                     let consumed = p - start - 1;
                     if consumed != len as usize {
@@ -2414,7 +2197,6 @@ impl<'a> Replay<'a> {
         }
     }
 
-    /// 调试：range 内的 UTF-8 文本（uniform/attrib 名）。
     fn range_str(&self, range: u32) -> Result<&'a str> {
         Ok(std::str::from_utf8(self.range_bytes(range)?).unwrap_or("?"))
     }
@@ -2441,8 +2223,6 @@ impl<'a> Replay<'a> {
         Ok(out)
     }
 
-    /// 扫描序号（core `getAttribLocation` 的返回值，以 `index:` 编码进
-    /// name 槽）→ 真名 → 真 location；直接名字直取。
     fn attrib_loc(
         &self,
         ex: &mut GpuStreamExecutor,
@@ -2450,10 +2230,6 @@ impl<'a> Replay<'a> {
         name_range: u32,
     ) -> Result<Option<u32>> {
         let name = std::str::from_utf8(self.range_bytes(name_range)?)?;
-        // `index:<n>` 是录制面 getAttribLocation 的返回值——即反射会话里
-        // 该 attrib 的驱动 location（core 取反射的 `l` 字段）。vertexAttrib
-        // Pointer 是 VAO 状态、与程序无关，GL 语义上此时可能还没
-        // useProgram，所以这里不查 attrib_names，直接用 location。
         if let Some(idx) = name.strip_prefix("index:") {
             let loc: u32 = idx.parse()?;
             return Ok(Some(loc));
@@ -2483,7 +2259,6 @@ impl<'a> Replay<'a> {
         GpuStreamExecutor::resolve_uniform_on(ex, self.gl, key, name)
     }
 
-    /// uniform 的声明类型；`arr[3]` 这类非首元素名按裸名查。
     fn uniform_type(
         &self,
         ex: &mut GpuStreamExecutor,
@@ -2509,7 +2284,6 @@ impl<'a> Replay<'a> {
 }
 
 impl GpuStreamExecutor {
-    /// 解析（或惰性编译）`pid` 引用的程序，返回内容缓存 key。
     fn program_key_for(&mut self, gl: &Arc<glow::Context>, pid: u32) -> Result<String> {
         if let Some(key) = self.program_key_by_pid.get(&pid) {
             return Ok(key.clone());
@@ -2528,8 +2302,6 @@ impl GpuStreamExecutor {
             .get(&fid)
             .ok_or_else(|| anyhow!("gpu stream: program {pid} 缺 fs 源"))?;
         let base = format!("{}|{}", hash_bytes(vs), hash_bytes(fs));
-        // 重放 bindAttribLocation：绑定表进 key——同源码不同表必须各编
-        // 各的，否则先编译者的 location 布局会被后者复用。
         let binds = self
             .program_attrib_binds
             .get(&pid)
@@ -2548,8 +2320,6 @@ impl GpuStreamExecutor {
             format!("{base}|ab{}", hash_bytes(material.as_bytes()))
         };
         if !self.program_cache.contains_key(&key) {
-            // 执行上下文是 ANGLE（GLES3）：GLSL ES 300 原文直接编译，不做
-            // 桌面升级（WGL 时代的 naga 330 core 转换已随桌面 GL 退役）。
             let vs_src = std::str::from_utf8(vs)?;
             let fs_src = std::str::from_utf8(fs)?;
             let entry = compile_program_entry(gl, vs_src, fs_src, &binds)?;
@@ -2617,10 +2387,6 @@ impl GpuStreamExecutor {
     }
 }
 
-/// ANGLE GLES3 上下文把无 `#version` 的源当 ES 3.00 编（浏览器 WebGL 与
-/// GLSL ES 规范的默认是 ES 1.00）——页面上游的自定义 shader（varying/
-/// attribute 语法）会直接编译失败（vfx 实证）。显式补 `#version 100` 与
-/// 浏览器默认档同语义；已有 `#version`（含注释/空白前置的合法形式）不动。
 pub(crate) fn ensure_glsl_version(src: &str) -> String {
     if src.lines().any(|l| l.trim_start().starts_with("#version")) {
         return src.to_string();
@@ -2635,8 +2401,6 @@ fn compile_program_entry(
     attrib_binds: &[(u32, String)],
 ) -> Result<ProgramEntry> {
     unsafe {
-        // 调试：`OC_DEBUG_FS=1` 时把片元着色器换成纯红，用来区分「几何/绘制
-        // 通路坏了」与「shader 输出黑」。
         let fs_src = if opencat_core::env::flag("OC_DEBUG_FS") {
             if fs_src.starts_with("#version 300") {
                 "#version 300 es\nprecision mediump float;\nout vec4 ocDebugColor;\nvoid main(){ ocDebugColor = vec4(1.0, 0.0, 0.0, 1.0); }"
@@ -2667,9 +2431,6 @@ fn compile_program_entry(
         gl.attach_shader(program, fs);
         gl.delete_shader(vs);
         gl.delete_shader(fs);
-        // 重放 link 前的 bindAttribLocation：调用方（@antv 等固定布局的
-        // renderer）按请求值发 vertexAttribPointer，驱动自然分配的
-        // location 与之错位会让指针全落空。
         for (index, name) in attrib_binds {
             gl.bind_attrib_location(program, *index, name);
         }
@@ -2678,12 +2439,6 @@ fn compile_program_entry(
             let log = gl.get_program_info_log(program);
             bail!("program 链接失败: {log}");
         }
-        // attrib 序号表与 core 侧 getAttribLocation 的返回值同源同序：
-        // 都是驱动 glGetActiveAttrib 的真实序。core 的录制面把
-        // `getAttribLocation` 的返回值编成 `index:N`，这里按同一张驱动
-        // 序列表还原——词法声明扫描（scan_declarations）与此序不一致
-        // （#ifdef 内声明、去重、驱动重排），曾经把 three 的 position
-        // 指针错位到别的 attrib 上导致整个 draw 落空。
         let mut attrib_names = Vec::new();
         for i in 0..gl.get_active_attributes(program) {
             if let Some(a) = gl.get_active_attribute(program, i) {
@@ -2709,12 +2464,6 @@ fn compile_program_entry(
     }
 }
 
-/// 参考渲染器（Chrome `--use-angle=swiftshader`）的 sin/cos/dot 语义：sin/cos
-/// 是 SwiftShader 的 5 阶多项式近似（ShaderCore.cpp `Sin5`），点积与乘加按
-/// Subzero 后端不融合、逐步舍入。`fract(sin(dot(p, k)) * 43758.5453)` 一类
-/// 散列对最低位超敏感：驱动原生 sin 或融合的点积指令会让整幅噪声图案换一张。
-/// 乘积后加一个从不赋值的 uniform（GL 规定初值 0）：驱动折叠不掉它，乘法
-/// 因此单独舍入。
 const SW_MATH_PRELUDE: &str = "
 uniform highp float oc_sw_z;
 highp float oc_sw_m(highp float a, highp float b) { return a * b + oc_sw_z; }
@@ -2750,8 +2499,6 @@ highp float oc_sw_dot(highp vec4 a, highp vec4 b) {
 }
 ";
 
-/// 把 `sin(` / `cos(` / `dot(` 调用改写到 [`SW_MATH_PRELUDE`] 的等价实现，
-/// 前言插在 `#version` / `#extension` 指令之后。
 fn swiftshader_math(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len() + SW_MATH_PRELUDE.len());
@@ -2789,17 +2536,6 @@ fn swiftshader_math(src: &str) -> String {
     out
 }
 
-/// 把 WebGL2 允许、桌面 GL 3.3 core 已移除的"未定尺基础格式"
-/// （ALPHA / LUMINANCE / LUMINANCE_ALPHA / RGB）摊平成 RGBA8。
-///
-/// WebGL2 里 `texImage2D(TEXTURE_2D, 0, ALPHA, w, h, 0, ALPHA, UNSIGNED_BYTE, px)`
-/// 是合法上传；桌面 GL 3.3 core 只接受定尺 internalformat，同形调用直接
-/// GL_INVALID_ENUM。语义等价改写：ALPHA→RGBA8 且 `a = src`，LUMINANCE→
-/// `(l,l,l,255)`，LUMINANCE_ALPHA→`(l,l,l,a)`，RGB→`(r,g,b,255)`。
-///
-/// 返回 `None` 表示无需改写（格式已定尺或数据缺失）。
-/// `alignment` 是同批 `GL_UNPACK_ALIGNMENT`，用于算源行距（浏览器与
-/// TinySDF 的图集常是宽度不被 4 整除的 ALPHA 图）。
 fn expand_unsized_upload(
     internal: i32,
     format: u32,
@@ -2833,7 +2569,6 @@ fn expand_unsized_upload(
     let align = if alignment == 0 { 4 } else { alignment };
     let row_raw = w * channels;
     let row_padded = (row_raw + align - 1) / align * align;
-    // 数据长度既可能按 alignment 补齐，也可能被调用方按紧排送来。
     let stride = if src.len() >= row_padded * h {
         row_padded
     } else if src.len() >= row_raw * h {

@@ -1,10 +1,3 @@
-// 1:1 port of faac/libfaac/quantize.{h,c}.
-//
-// Notes:
-// - SIMD (quantize_sse2) is skipped; the scalar path is the only one.
-// - `lrint` uses C round-to-even semantics; Rust's `round_ties_even` matches.
-// - `sfstep`/`max_quant_limit` mirror the `QuantizeInit` statics with
-//   `OnceLock` lazy initialization (compiler can't const-eval log10/pow).
 
 #![allow(dead_code)]
 
@@ -32,17 +25,14 @@ const SF_CHAIN_UNSET: i32 = i32::MIN;
 const MAXSHORTBAND: usize = 36;
 const MINSFB: usize = 2;
 
-// --- One-time-initialized constants ------------------------------------------
 
 fn sfstep() -> f64 {
     static SFSTEP: OnceLock<f64> = OnceLock::new();
-    // 1 / log10(2^0.25) - 1.50515 dB step from AAC spec
     *SFSTEP.get_or_init(|| 1.0 / 2.0_f64.sqrt().sqrt().log10())
 }
 
 fn max_quant_limit() -> f64 {
     static MAX_LIMIT: OnceLock<f64> = OnceLock::new();
-    // (8191 + 1 - 0.4054) ^ (4/3)
     *MAX_LIMIT.get_or_init(|| {
         let base = MAX_HUFF_ESC_VAL as f64 + 1.0 - MAGIC_NUMBER;
         base.powf(4.0 / 3.0)
@@ -50,12 +40,10 @@ fn max_quant_limit() -> f64 {
 }
 
 pub fn quantize_init() {
-    // Force lazy statics now so any later call sees them initialized.
     let _ = sfstep();
     let _ = max_quant_limit();
 }
 
-// --- AACQuantCfg --------------------------------------------------------------
 
 pub struct AACQuantCfg {
     pub quality: f64,
@@ -77,7 +65,6 @@ impl Default for AACQuantCfg {
     }
 }
 
-// --- Scalar quantizer ---------------------------------------------------------
 
 fn quantize_scalar(xr: &[f64], xi: &mut [i32], n: usize, sfacfix: f64) {
     let magic = MAGIC_NUMBER;
@@ -91,8 +78,6 @@ fn quantize_scalar(xr: &[f64], xi: &mut [i32], n: usize, sfacfix: f64) {
     }
 }
 
-/// Compute gain from integer sfac, clamping against Huffman overflow.
-/// Updates `sfac` in place if clamping was applied; returns the usable gain.
 fn gain_with_overflow_clamp(sfac: &mut i32, band_peak: f64) -> f64 {
     let mut gain = 10f64.powf(*sfac as f64 / sfstep());
     if band_peak > 0.0 && gain * band_peak > max_quant_limit() {
@@ -103,7 +88,6 @@ fn gain_with_overflow_clamp(sfac: &mut i32, band_peak: f64) -> f64 {
     gain
 }
 
-// --- Per-band masking ---------------------------------------------------------
 
 fn bmask(
     coder: &CoderInfo,
@@ -182,7 +166,6 @@ fn bmask(
     }
 }
 
-// --- Per-band quantization ----------------------------------------------------
 
 fn qlevel(
     coder: &mut CoderInfo,
@@ -289,7 +272,6 @@ fn qlevel(
     }
 }
 
-// --- Public API ---------------------------------------------------------------
 
 impl CoderInfo {
     pub fn quantize(&mut self, xr: &[f64], cfg: &AACQuantCfg) -> i32 {
@@ -454,7 +436,6 @@ impl AACQuantCfg {
 }
 
 fn calce(xr: &mut [f64], bands: &[i32], e: &mut [f64; NSFB_SHORT], maxsfb: usize, maxl: usize) {
-    // Mute lines above cutoff freq.
     for l in maxl..bands[maxsfb] as usize {
         xr[l] = 0.0;
     }

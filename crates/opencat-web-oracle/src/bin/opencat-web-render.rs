@@ -1,9 +1,3 @@
-//! Headless web render driver: wasm facade + CanvasKit via ChromeDriver.
-//!
-//! Renders a composition on the web stack and writes one H.264 MP4 for the
-//! selected frame range — the web half of the k3diff acceptance standard.
-//! Comparison itself belongs to `tools/k3diff.py`; this binary only produces
-//! the video.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,39 +16,24 @@ use serde_json::Value;
     about = "Render a composition to MP4 on the web stack (wasm + CanvasKit, headless Chrome)"
 )]
 struct Cli {
-    /// HTML/JS dist document (repo-relative or absolute). JSX/Remotion sources
-    /// must be compiled to HTML/JS before they reach the renderer.
     input: PathBuf,
 
-    /// Output MP4 path.
     #[arg(long)]
     out: PathBuf,
 
-    /// Directory for composition-relative paths (`assets/...`). Defaults to
-    /// the input file's directory; set it when the input is a build artifact
-    /// in `dist/`.
     #[arg(long)]
     base_dir: Option<PathBuf>,
 
-    /// First frame of the rendered range (inclusive).
     #[arg(long, default_value_t = 0)]
     start: u32,
 
-    /// Last frame of the rendered range (inclusive). Defaults to the last
-    /// frame of the composition.
     #[arg(long)]
     end: Option<u32>,
 
-    /// Composition frame ranges to skip, e.g. `213-549,866-905,907-975` —
-    /// platform-excluded windows (Chrome WebCodecs cannot decode HEVC source
-    /// assets). The kept frames render as contiguous segments and are
-    /// concatenated (`ffmpeg -f concat -c copy`) into one MP4 in composition
-    /// order; compare it against a reference cut down to the same windows.
     #[arg(long, value_name = "RANGES")]
     exclude: Option<String>,
 }
 
-/// Parse `a-b,c-d` into inclusive (start, end) pairs, sorted and merged.
 fn parse_ranges(spec: &str) -> Result<Vec<(u32, u32)>> {
     let mut ranges = Vec::new();
     for part in spec.split(',') {
@@ -82,11 +61,6 @@ fn parse_ranges(spec: &str) -> Result<Vec<(u32, u32)>> {
     Ok(ranges)
 }
 
-/// Complement of `ranges` within `[first, last]`, as contiguous kept segments.
-///
-/// 排除窗超出组合帧数（`end >= total_frames`）时静默截断到范围内——曾有
-/// 调用传入超范围窗产出倒挂段 `(550, 494)`（b - a + 1 在 u32 下溢），warmup
-/// `drawFrame(550)` 直接撞组合上限。段只可能在 `[first, last]` 内。
 fn kept_segments(first: u32, last: u32, ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let mut segments = Vec::new();
     let mut cursor = first;
@@ -105,11 +79,6 @@ fn kept_segments(first: u32, last: u32, ranges: &[(u32, u32)]) -> Vec<(u32, u32)
     segments
 }
 
-/// (width, height, fps, frames) off the extract payload already built for
-/// the envelope — the same `extract.meta` the wasm side's `from_extract`
-/// reads into `ParsedComposition`, so no second HTML/V8 extraction happens.
-/// Missing or non-numeric fields fail loud: the host extractor always writes
-/// all four, so a miss means a broken payload, not a composition to default.
 fn composition_meta(extract: &Value) -> Result<(u32, u32, u32, u32)> {
     let meta = extract
         .get("meta")
@@ -119,9 +88,6 @@ fn composition_meta(extract: &Value) -> Result<(u32, u32, u32, u32)> {
             .and_then(Value::as_f64)
             .ok_or_else(|| anyhow!("html extract meta: `{key}` missing or not a number"))
     };
-    // Same casts as `from_extract` -> `ParsedComposition` (saturating f64 ->
-    // i32), then the CLI's `.max(1)` floors and the core
-    // `duration_secs_to_frames` rule — frame-count semantics unchanged.
     let width = (field("width")? as i32).max(1) as u32;
     let height = (field("height")? as i32).max(1) as u32;
     let fps = (field("fps")? as i32).max(1) as u32;
@@ -186,17 +152,11 @@ fn run(cli: &Cli) -> Result<()> {
     let rendered: Vec<(u32, u32, opencat_web_oracle::FramesMp4)> = runtime.block_on(async {
         let web_server = WebAppServer::new(&repo)?;
         let browser = BrowserHarness::new(&browser_env, width as i32, height as i32).await?;
-        // HW_GL 腿同款开关：真 GPU 下 CK surface 不 preserve（采集走
-        // snapshot 读回），页面侧以查询参数接收。
         let page_url = if std::env::var("OC_ORACLE_HW_GL").as_deref() == Ok("1") {
             web_server.url("/test-oracle.html?nopreserve=1")
         } else {
             web_server.url("/test-oracle.html")
         };
-        // 实验开关透传：OC_ORACLE_PAGE_EXTRA=nobatch → URL 追加查询参数，
-        // 供 test-oracle 页读成 globalThis 开关（性能探针等一次性实验用）。
-        // 分隔符按基础 URL 是否已带 query 选择——HW_GL 腿的 ?nopreserve=1
-        // 已开 query，裸路径得用 ? 起头（否则页面 404，oracle 不可用）。
         let page_url = match std::env::var("OC_ORACLE_PAGE_EXTRA") {
             Ok(extra) if !extra.is_empty() => {
                 let sep = if page_url.contains('?') { '&' } else { '?' };
@@ -253,25 +213,6 @@ fn run(cli: &Cli) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
 
-    // The in-page WebCodecs H.264 encoder emits LIMITED-range samples (black
-    // sits at Y=16; RGB->YUV goes through a limited conversion) but writes no
-    // VUI. Tag them as what they are — bt709 *tv* range — on the way out
-    // (stream copy, no re-encode), and give the muxer the same range so the
-    // `colr` box agrees with the SPS. Tagging them `pc` instead made every
-    // decoder skip the 16..235 -> 0..255 expansion: the web leg then read as
-    // a uniform +16 level shift (k3 web avg_p8 0.9889, hf web 0.9744), not a
-    // rendering difference. Without ffmpeg on PATH, fall back to the raw
-    // untagged bitstream with a loud warning.
-    // MEASURED (k3 f200): the headless soft encoder converts canvas RGB with
-    // FULL range — canvas RGB 6 lands as Y=6-7 in the bitstream (limited
-    // would be Y≈21, as the engine's ffmpeg leg produces). Tag the VUI
-    // accordingly; the earlier `video_full_range_flag=0` assumption crushed
-    // every Y<16 sample to decode-black (k3 ghost columns / grade noise
-    // vanished, 180-239 avg_p8 0.16 → 0.008 after the fix).
-    // Zero-copy capture leg (?vfcopy=1): the HW GL texture grab converts
-    // RGB→YUV with LIMITED range (RADV texture path — same as the engine's
-    // ffmpeg leg), so the bitstream must be tagged tv. Page (vfcopy) and bin
-    // (OC_ORACLE_VUI_TV=1) switches must be set together.
     const COLOR_BSF_PC: &[&str] = &[
         "-bsf:v",
         "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=1",
@@ -319,9 +260,6 @@ fn run(cli: &Cli) -> Result<()> {
         return Ok(());
     }
 
-    // Multiple kept segments: write each to a scratch file and concatenate
-    // with the ffmpeg concat demuxer (stream copy — every segment comes from
-    // the same in-page encoder configuration).
     let concat_dir = cli
         .out
         .parent()
@@ -331,11 +269,6 @@ fn run(cli: &Cli) -> Result<()> {
     let mut total_frames = 0u32;
     for (idx, (seg_start, seg_end, mp4)) in rendered.iter().enumerate() {
         let stem = cli.out.file_stem().unwrap_or_default().to_string_lossy();
-        // The in-page WebCodecs bitstream carries limited-range samples with
-        // NO VUI, so every downstream decoder has to guess. Inject the range
-        // (tv) plus the bt709 triple into each segment on disk (stream copy)
-        // so the concat decode is range-correct, exactly like the
-        // single-segment path above.
         let raw_path = concat_dir.join(format!("{stem}.seg{idx:02}.raw.mp4"));
         let seg_path = concat_dir.join(format!("{stem}.seg{idx:02}.mp4"));
         fs::write(&raw_path, &mp4.mp4)
@@ -357,8 +290,6 @@ fn run(cli: &Cli) -> Result<()> {
             seg_path.display(),
             mp4.mp4.len()
         );
-        // Concat 清单里的相对路径以清单所在目录为基准解析——写目录前缀会
-        // 叠成双路径。段文件与清单同目录，写纯文件名。
         list.push_str(&format!(
             "file '{}'\n",
             seg_path.file_name().unwrap_or_default().to_string_lossy()
@@ -370,14 +301,6 @@ fn run(cli: &Cli) -> Result<()> {
         cli.out.file_stem().unwrap_or_default().to_string_lossy()
     ));
     fs::write(&list_path, &list).with_context(|| format!("write {}", list_path.display()))?;
-    // Each in-page segment stamps its VideoFrames with COMPOSITION-frame
-    // timestamps (segment k starts at frame k's time, not zero), so a stream
-    // copy would merge into a non-monotonic PTS mess. Decode-and-re-encode
-    // with a clean per-frame timeline instead; crf 0 keeps the bitstream
-    // faithful and the explicit color tags replace the single-segment bsf.
-    // Range stays tv: the segments decode limited-range samples, so the
-    // re-encode (libx264 default yuv420p) is limited too — tagging `pc` here
-    // would re-introduce the level shift on multi-segment outputs (hf).
     let status = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
         .arg(&list_path)
@@ -459,7 +382,6 @@ mod tests {
 
     #[test]
     fn floors_match_the_parsed_composition_path() {
-        // `.max(1)` 下限与 `duration_secs_to_frames` 的非正时长规则保持原样。
         let extract = json!({ "meta": { "width": 0, "height": -40, "fps": 0, "duration": 0.0 } });
         assert_eq!(composition_meta(&extract).unwrap(), (1, 1, 1, 1));
     }

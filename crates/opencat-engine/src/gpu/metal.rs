@@ -45,12 +45,6 @@ impl MetalSession {
     }
 }
 
-/// 流输出纹理的 GPU 直传收集器：wgpu 与 GL 两条执行链共用。
-///
-/// 生产方（wgpu 执行器 / GL 执行器）把一张已在共享 MTLDevice 上的纹理交给
-/// [`borrow_metal_texture`]，Skia 借它建 image；合成采样期间由 entry 保活
-/// 底层纹理。`arm`/`release` 由渲染会话按帧调用：`release` 在上一帧像素已
-/// 回读（GPU 已同步）后清空 entry。
 pub struct MetalStreamSink {
     device: *const std::ffi::c_void,
     metal_device: Option<metal::Device>,
@@ -81,7 +75,6 @@ impl MetalStreamSink {
         self.entries.clear();
     }
 
-    /// GL 直传用的输出纹理：共享 device 上可采样可渲染的 BGRA8。
     pub fn create_stream_texture(&self, width: u32, height: u32) -> Option<metal::Texture> {
         let device = self.metal_device.as_ref()?;
         if width == 0 || height == 0 {
@@ -125,9 +118,6 @@ impl crate::render::frame::GpuImageResolver for MetalStreamSink {
 
 }
 
-/// 把一张 MTLTexture 借成 Skia image 压进收集器，返回 token（entry 序，
-/// 从 1 起）。`tex_ptr` 是 MTLTexture 对象指针；`owner` 保活底层纹理直到
-/// [`MetalStreamSink::release`]。skia 未 arm / 指针空 / 借用失败都返回 Err。
 pub fn borrow_metal_texture(
     sink: &mut MetalStreamSink,
     tex_ptr: *const std::ffi::c_void,

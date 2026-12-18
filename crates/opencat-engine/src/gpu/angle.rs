@@ -1,27 +1,9 @@
-//! ANGLE 离屏上下文：engine GL 命令流的执行后端。
-//!
-//! 拍板（plan.md 2026-11-06）：GL 流执行不再直调桌面 GL——PMREM 等真实
-//! 浏览器路径在 WGL/桌面驱动上段错误（`gl.create_vertex_array()` 驱动内
-//! 部崩），ANGLE 严格按 WebGL/GLES 语义校验参数（无效参数返回错误而不崩
-//! 驱动）。
-//!
-//! ANGLE 来源唯一：动态（`OC_ANGLE_DIR` 指向 ANGLE 构建目录；macOS 未设
-//! 时自动发现），Vulkan
-//! backend（硬件 GPU 或 SwiftShader）。静态 mozangle（D3D11）已退出当前
-//! 离线渲染路径；保留两套设备 backend 会让 Windows 渲染语义分叉。
-//!
-//! pbuffer 用 1×1：流执行的落点是纹理/FBO，surface 只承担上下文的可当前
-//! 性，尺寸无意义。
 
 use std::ffi::{CString, c_char, c_void};
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Result, anyhow};
 
-/// 会话创建全局串行锁：并发 `eglInitialize` 同一 display 在静态链接的
-/// ANGLE 里内部 abort（exit 2173、无任何输出）——串行路径从没并发建过
-/// 会话，多线程并行渲染（render_mp4_parallel 池线程各建一套）首次触发。
-/// 只串行化创建段；上下文建好仍线程仿射，每帧使用不经过这把锁。
 static SESSION_INIT_LOCK: Mutex<()> = Mutex::new(());
 
 type Display = *const c_void;
@@ -29,22 +11,14 @@ type Config = *const c_void;
 type Context = *const c_void;
 type Surface = *const c_void;
 
-/// 存活会话数。EGLDisplay 按属性是单例——多线程并行渲染的各会话共享它，
-/// 收场时**只有最后一个** drop 才能 eglTerminate（并发 terminate 同一
-/// display 实测挂死在 DLL 卸载）。
 static SESSION_ALIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-// eglext_angle.h / egl.h 枚举（字面值 + 出处注释；bindings 没收全）。
 const EGL_NONE: i32 = 0x3038;
-// `EGL_ANGLE_device_vulkan` 扩展的 display 属性（ANGLE 交出自己的 Vulkan
-// 句柄）。见 ANGLE 的 include/EGL/eglext_angle.h。
 const EGL_VULKAN_INSTANCE_ANGLE: i32 = 0x34A9;
 const EGL_VULKAN_PHYSICAL_DEVICE_ANGLE: i32 = 0x34AB;
 const EGL_VULKAN_DEVICE_ANGLE: i32 = 0x34AC;
 const EGL_VULKAN_QUEUE_ANGLE: i32 = 0x34AF;
 const EGL_VULKAN_QUEUE_FAMILY_INDEX_ANGLE: i32 = 0x34D0;
-/// ANGLE 自己的 `vkGetInstanceProcAddr`（跨 loader 的正确入口——ANGLE 的
-/// instance 由它自带的 loader 创建，系统 loader 的同名函数不认识它）。
 const EGL_VULKAN_GET_INSTANCE_PROC_ADDR: i32 = 0x34D1;
 const EGL_PLATFORM_ANGLE_ANGLE: u32 = 0x3202;
 const EGL_PLATFORM_ANGLE_TYPE_ANGLE: i32 = 0x3203;
@@ -65,19 +39,13 @@ const EGL_WIDTH: i32 = 0x3057;
 const EGL_HEIGHT: i32 = 0x3056;
 const EGL_DRAW: i32 = 0x3059;
 const EGL_READ: i32 = 0x305A;
-// `EGL_EXT_device_query`：display 的 EGLDevice 句柄。
 const EGL_DEVICE_EXT: i32 = 0x322C;
-// `EGL_ANGLE_device_vulkan` 的 Vulkan 句柄取自 EGLDevice（display 属性
-// 查询会返回 EGL_BAD_ATTRIBUTE——句柄在 device 上，不在 display 上）。
 
-/// EGL 函数面（静态/动态两来源同形）。
 struct Egl {
     get_proc: unsafe extern "system" fn(*const c_char) -> *const c_void,
     get_platform_display: unsafe extern "system" fn(u32, *mut c_void, *const i32) -> Display,
     initialize: unsafe extern "system" fn(Display, *mut i32, *mut i32) -> u32,
-    /// `eglQueryDisplayAttribEXT`：display → EGLDevice（`EGL_DEVICE_EXT`）。
     query_display_attrib: Option<unsafe extern "system" fn(Display, i32, *mut c_void) -> u32>,
-    /// `eglQueryDeviceAttribEXT`：EGLDevice 属性（Vulkan 句柄从这里取）。
     query_device_attrib: Option<unsafe extern "system" fn(*mut c_void, i32, *mut c_void) -> u32>,
     choose_config:
         unsafe extern "system" fn(Display, *const i32, *mut Config, i32, *mut i32) -> u32,
@@ -92,19 +60,13 @@ struct Egl {
     get_current_display: unsafe extern "system" fn() -> Display,
     get_current_surface: unsafe extern "system" fn(i32) -> Surface,
     get_current_context: unsafe extern "system" fn() -> Context,
-    /// `eglDestroyImageKHR`——导出后销毁临时 EGLImage。
     destroy_image: unsafe extern "system" fn(Display, *mut c_void) -> u32,
-    /// 设备类型：决定 `eglGetPlatformDisplayEXT` 的平台属性。
     device: AngleDevice,
 }
 
-/// ANGLE 的设备类型（`EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE` 的取值）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AngleDevice {
-    /// Vulkan 后端 + 硬件设备（GPU 加速）：日常渲染用。
     VulkanHardware,
-    /// Vulkan 后端 + SwiftShader 设备（CPU 软件光栅）：与 swgl 参考
-    /// （Chrome `--use-angle=swiftshader`）同一渲染器，像素级对齐用。
     VulkanSwiftShader,
     #[cfg(target_os = "macos")]
     Metal,
@@ -112,7 +74,6 @@ enum AngleDevice {
 
 static EGL: OnceLock<std::result::Result<Egl, String>> = OnceLock::new();
 
-/// Parse a boolean environment flag without treating `NAME=0` as enabled.
 fn env_flag(name: &str) -> bool {
     std::env::var(name)
         .ok()
@@ -134,13 +95,6 @@ fn egl() -> Result<&'static Egl> {
         .map_err(|e| anyhow!("{e}"))
 }
 
-/// 动态 ANGLE：加载目录里的 libEGL，取出 `eglGetProcAddress` 作为后续
-/// 全部 EGL/GLES 入口的解析根。
-///
-/// Windows 走 `LoadLibraryExW` + `LOAD_WITH_ALTERED_SEARCH_PATH`（libEGL 的
-/// 依赖 libGLESv2 按它自己的目录解析）；Linux 走 `dlopen` + `RTLD_LOCAL`
-/// （同目录的 libGLESv2/libvk_swiftshader 由 ANGLE 自身按相对路径加载）。
-/// 两端的库文件名不同，其余语义一致。
 fn load_dynamic_angle(
     dir: &std::path::Path,
 ) -> std::result::Result<
@@ -158,7 +112,6 @@ fn load_dynamic_angle(
         };
         let path = dir.join("libEGL.dll");
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        // ALTERED_SEARCH_PATH：libEGL 的依赖（libGLESv2）按它自己的目录解析。
         let module = unsafe {
             LoadLibraryExW(
                 wide.as_ptr(),
@@ -189,8 +142,6 @@ fn load_dynamic_angle(
         let path = dir.join(lib);
         let cpath = CString::new(path.as_os_str().as_encoded_bytes())
             .map_err(|_| format!("angle: bad path {}", path.display()))?;
-        // RTLD_LOCAL：ANGLE 自带的 libGLESv2 不污染进程全局符号表，
-        // 系统的 Mesa libEGL/libGL 与它互不干扰。
         let module = unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if module.is_null() {
             let err = unsafe {
@@ -315,8 +266,6 @@ fn discover_angle_dir() -> Option<std::path::PathBuf> {
 }
 
 fn load_egl() -> std::result::Result<Egl, String> {
-    /// 从动态加载的 libEGL 模块导出表取符号（Windows：无 libc dlsym）。
-    /// `module == 0`（无模块句柄）返回 `None`。
     #[cfg(target_os = "windows")]
     unsafe fn resolve_module_sym(module: usize, name: &str) -> Option<*const c_void> {
         if module == 0 {
@@ -376,10 +325,6 @@ fn load_egl() -> std::result::Result<Egl, String> {
             }
             #[cfg(not(target_os = "macos"))]
             {
-                // 动态 ANGLE 走 Vulkan 后端。设备由 OC_ANGLE_SWIFTSHADER 选
-                // （布尔语义，=1/true 才算开，=0/false 等同未设）：开走
-                // SwiftShader（CPU 软件光栅，与 swgl 参考同渲染器），否则
-                // 硬件 GPU（快，日常渲染用）。
                 device = if swiftshader_requested() {
                     AngleDevice::VulkanSwiftShader
                 } else {
@@ -403,8 +348,6 @@ fn load_egl() -> std::result::Result<Egl, String> {
             unsafe { std::mem::transmute::<*const c_void, _>(p) }
         }};
     }
-    // 设备查询入口：Electron 的 ANGLE 把 `eglQueryDisplayAttribEXT` 等
-    // 直接导出在 libEGL.so 里，但 `eglGetProcAddress` 不返回它们——只能
     #[cfg(unix)]
     let query_display_attrib =
         unsafe { resolve_opt_query_display_attrib(get_proc) }.or_else(|| {
@@ -429,8 +372,6 @@ fn load_egl() -> std::result::Result<Egl, String> {
         let khr = get_proc(c"eglQueryDisplayAttribKHR".as_ptr().cast());
         let sym = if core.is_null() { khr } else { core };
         if sym.is_null() {
-            // eglGetProcAddress 不返回设备查询入口（实测 ANGLE 只在模块
-            // 导出表里），从 libEGL 导出表直接取。
             resolve_module_sym(module, "eglQueryDisplayAttribEXT")
         } else {
             Some(sym)
@@ -479,36 +420,21 @@ pub struct AngleContext {
     surface: Surface,
 }
 
-/// ANGLE 交出的 Vulkan 句柄（`EGL_ANGLE_device_vulkan` 扩展）。
-///
-/// 所有权仍属 ANGLE：这些句柄只在 ANGLE 的 display 活着期间有效，
-/// **不可销毁**。Skia 的 Vulkan backend 借用它们建自己的上下文，于是
-/// 两边共享同一个 device 与 queue——WebGL 纹理与 Skia 资源零拷贝。
 pub struct AngleVulkanHandles {
-    /// `VkInstance`。
     pub instance: *mut std::ffi::c_void,
-    /// `VkPhysicalDevice`。
     pub physical_device: *mut std::ffi::c_void,
-    /// `VkDevice`。
     pub device: *mut std::ffi::c_void,
-    /// `VkQueue`。
     pub queue: *mut std::ffi::c_void,
-    /// queue 所在的队列族索引。
     pub queue_family_index: u32,
-    /// ANGLE 的 `vkGetInstanceProcAddr`（进程内函数指针）。
     pub get_instance_proc_addr: *mut std::ffi::c_void,
 }
 
 impl AngleContext {
-    /// 建 ANGLE 离屏上下文并 make current（glow 的入口解析要求 current）。
     pub fn offscreen() -> Result<Self> {
-        // 创建段全程串行（见 SESSION_INIT_LOCK 文档）。
         let _init_guard = SESSION_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let egl = egl()?;
         #[cfg(target_os = "macos")]
         let device = egl.device;
-        // 动态 ANGLE 走 Vulkan。`OC_ANGLE_GPU=1` 是旧开关的兼容别名：
-        // 与 `OC_ANGLE_SWIFTSHADER` 互斥地选硬件设备。
         #[cfg(not(target_os = "macos"))]
         let device = if hardware_requested() {
             AngleDevice::VulkanHardware
@@ -557,7 +483,6 @@ impl AngleContext {
                 ));
             }
 
-            // RGBA8 + pbuffer + GLES3 可渲染。
             let config_attrs = [
                 EGL_SURFACE_TYPE,
                 EGL_PBUFFER_BIT,
@@ -588,7 +513,6 @@ impl AngleContext {
                 ));
             }
 
-            // GLES 3.0 上下文（WebGL2 的后端语义面）。
             let context_attrs = [
                 EGL_CONTEXT_MAJOR_VERSION,
                 3,
@@ -605,7 +529,6 @@ impl AngleContext {
                 ));
             }
 
-            // 1×1 pbuffer（占位 surface，尺寸无语义）。
             let surface_attrs = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
             let surface = (egl.create_pbuffer_surface)(display, config, surface_attrs.as_ptr());
             if surface.is_null() {
@@ -625,7 +548,6 @@ impl AngleContext {
         }
     }
 
-    /// 把本上下文绑到当前线程。幂等；每次 GL 使用前调一次。
     pub fn make_current(&self) -> Result<()> {
         let egl = egl()?;
         unsafe {
@@ -639,21 +561,6 @@ impl AngleContext {
         Ok(())
     }
 
-    /// ANGLE 交出的 Vulkan 句柄（`EGL_ANGLE_device_vulkan` 扩展）。
-    ///
-    /// ANGLE 的 Vulkan 后端**自己**建 instance/device/queue；这个扩展把
-    /// 它们交出来，于是 Skia 的 Vulkan backend 可以直接复用同一个 device
-    /// ——同 API、同 device，WebGL 纹理与 Skia 资源真正零拷贝共享。
-    ///
-    /// **句柄在 EGLDevice 上，不在 display 上**：display 属性查询会返回
-    /// `EGL_BAD_ATTRIBUTE`。路径：`eglQueryDisplayAttribEXT(dpy,
-    /// EGL_DEVICE_EXT)` 拿 display 背后的 EGLDevice → `eglQueryDeviceAttribEXT`
-    /// 逐项取 Vulkan 句柄。
-    ///
-    /// 句柄的**所有权仍属 ANGLE**：这里只是借用，不许销毁。
-    ///
-    /// 返回 `None` 表示当前 display 不支持该扩展（非 Vulkan 后端，或
-    /// ANGLE 构建时未启用）。
     pub fn vulkan_handles(&self) -> Option<AngleVulkanHandles> {
         let egl = egl().ok()?;
         let query_device_attrib = egl.query_device_attrib?;
@@ -673,7 +580,6 @@ impl AngleContext {
             let mut physical_device: u64 = 0;
             let mut vk_device: u64 = 0;
             let mut queue: u64 = 0;
-            // ANGLE 按 EGLAttrib（64 位）写出参，统一用 u64 接。
             let mut queue_family: u64 = 0;
             let mut gipa: u64 = 0;
             let ok = |attr: i32, out: *mut c_void| query_device_attrib(device, attr, out) != 0;
@@ -707,8 +613,6 @@ impl AngleContext {
 impl Drop for AngleContext {
     fn drop(&mut self) {
         let Ok(egl) = egl() else { return };
-        // 拆解全程串行（与会话创建同一把锁）：共享 display 的并发拆解与
-        // 并发创建一样不可靠。terminate 只留给最后一个会话。
         let init_guard = SESSION_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             (egl.make_current)(
@@ -722,15 +626,12 @@ impl Drop for AngleContext {
             if SESSION_ALIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) == 1 {
                 (egl.terminate)(self.display);
             }
-            // 线程态一并释放：SwiftShader 的工作线程须在 ExitProcess 杀线程
-            // 之前收尾，否则进程退出卡死在 DLL 卸载里。
             (egl.release_thread)();
         }
         drop(init_guard);
     }
 }
 
-/// 当前线程的 EGL 绑定现场（GLSL 反射器借用后归还）。
 pub struct CurrentBinding {
     display: Display,
     draw: Surface,
@@ -739,7 +640,6 @@ pub struct CurrentBinding {
 }
 
 impl CurrentBinding {
-    /// 记下当前绑定；没有绑定（或 EGL 不可用）返回 None。
     pub fn save() -> Option<Self> {
         let egl = egl().ok()?;
         unsafe {
@@ -756,7 +656,6 @@ impl CurrentBinding {
         }
     }
 
-    /// 恢复记下的绑定。
     pub fn restore(self) -> Result<()> {
         let egl = egl()?;
         unsafe {
@@ -771,7 +670,6 @@ impl CurrentBinding {
     }
 }
 
-/// ANGLE 的 GL 入口解析（glow 与 Skia loader 共用）。
 pub fn load_proc(name: &str) -> *const c_void {
     let Ok(egl) = egl() else {
         return std::ptr::null();
@@ -782,26 +680,11 @@ pub fn load_proc(name: &str) -> *const c_void {
     unsafe { (egl.get_proc)(name.as_ptr()) }
 }
 
-/// ANGLE 导出的 Vulkan image（`EGL_ANGLE_vulkan_image` 扩展）。
-///
-/// **为什么需要它**：Skia 走 Vulkan backend 后，它不再认 GL 纹理——要拿
-/// 到的是 `VkImage`。ANGLE 的 Vulkan 后端内部就是 Vulkan，所以它能把自己的
-/// 纹理以 `VkImage` 的形式交出来；Skia 再用 `backend_textures::make_vulkan`
-/// 把它包成自己的资源。两边同一个 device（同一个 SwiftShader ICD），
-/// 所以这是**真零拷贝**，没有 GPU→CPU 往返。
 pub struct AngleVulkanImage {
-    /// `VkImage` 句柄。
     pub image: *mut std::ffi::c_void,
-    /// ANGLE 写回的完整 `VkImageCreateInfo`（标准 Vulkan 结构，按 sType
-    /// 解析）。x64 上实际 ~96B：40B 的旧缓冲区会被 ANGLE 写穿，必须给足。
     pub create_info: [u64; 32],
 }
 
-/// 把 ANGLE 的一张纹理导出为 Vulkan image。
-///
-/// `texture` 是 ANGLE 的 GL 纹理名。调用方须已 make current。
-///
-/// 返回 `None` 表示扩展缺失或导出失败。
 pub fn export_vulkan_image(texture: u32) -> Option<AngleVulkanImage> {
     let egl = egl().ok()?;
     unsafe {
@@ -836,10 +719,7 @@ pub fn export_vulkan_image(texture: u32) -> Option<AngleVulkanImage> {
         if display.is_null() || context.is_null() {
             return None;
         }
-        // source target 是 `EGL_GL_TEXTURE_2D_KHR`（不是裸纹理名）。
         const EGL_GL_TEXTURE_2D_KHR: u32 = 0x30B1;
-        // `eglExportVkImageANGLE` 把 ANGLE 内部的 VkImageCreateInfo 写到这里。
-        // ANGLE 按完整结构体写入（x64 ~96B），缓冲区必须装下整个结构。
         let mut create_info = [0u64; 32];
         let image = create_image(
             display,
@@ -869,13 +749,6 @@ pub fn export_vulkan_image(texture: u32) -> Option<AngleVulkanImage> {
     }
 }
 
-/// 把一张 ANGLE Metal backend 的 `id<MTLTexture>` 包成 EGLImage
-/// （`EGL_ANGLE_metal_texture_client_buffer` + `EGL_KHR_image_base`）。
-///
-/// `texture_ptr` 是 MTLTexture 对象指针。调用方须已 make current（display
-/// 经 `eglGetCurrentDisplay` 取）。返回 `None` 表示扩展缺失、设备不匹配
-/// （MTLTexture 非 ANGLE display 同一 MTLDevice）或导入失败——调用方据此
-/// 回退 CPU 回读。EGLImage 由调用方用 [`destroy_metal_image`] 销毁。
 #[cfg(target_os = "macos")]
 pub fn create_metal_image(texture_ptr: *const c_void) -> Option<*mut c_void> {
     let egl = egl().ok()?;
@@ -909,7 +782,6 @@ pub fn create_metal_image(texture_ptr: *const c_void) -> Option<*mut c_void> {
     }
 }
 
-/// 销毁 [`create_metal_image`] 产出的 EGLImage。
 #[cfg(target_os = "macos")]
 pub fn destroy_metal_image(image: *mut c_void) {
     if let Ok(egl) = egl() {
@@ -919,8 +791,6 @@ pub fn destroy_metal_image(image: *mut c_void) {
     }
 }
 
-/// 当前上下文的设备指纹（VENDOR/RENDERER/VERSION）。glow 0.13 没暴露
-/// glGetString，直接经 ANGLE 解析原生入口。并行渲染排障用。
 pub fn gl_info() -> Option<(String, String, String)> {
     let p = load_proc("glGetString");
     if p.is_null() {

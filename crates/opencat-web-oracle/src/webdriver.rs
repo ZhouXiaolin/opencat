@@ -1,6 +1,3 @@
-//! WebDriver 会话原语：chromedriver/msedgedriver 的进程引导、会话建立与
-//! POST 封装。`BrowserHarness`（`harness.rs`）消费这些原语；本模块不持有
-//! 会话语义，只做 HTTP/进程层的薄封装。
 
 use std::{
     net::TcpListener,
@@ -69,43 +66,18 @@ pub(crate) async fn create_session(
             "--disable-dev-shm-usage",
             "--ignore-gpu-blocklist",
             "--enable-unsafe-swiftshader",
-            // soft 路径对齐 hyperframes 原生（chunk-P74PW7KR.js software 模式
-            // 强制同旗标）：合成器参与时 SwiftShader 帧回读/抓取疑似要走完整
-            // 合成器帧循环（inspector 实测 capture 相位 ~3.1s/帧 黑洞）。
-            // 不影响 Dawn adapter 选取（shaders 对拍约束），WebGPU 腿不受损。
             "--disable-gpu-compositing",
-            // WebGPU 原生面（shaders 语料 web 腿）：headless 下 navigator.gpu
-            // 需要显式开启；ref 腿（shoot.mjs）同旗标，两侧同 adapter。
-            // 注意不挂 --use-gl/--use-angle：ANGLE/SwiftShader 组会改变 Dawn
-            // 的 adapter 选取，shaders 对拍两侧必须同 WebGPU 后端。
             "--enable-unsafe-webgpu",
             format!("--window-size={},{}", width.max(1), height.max(1)),
         ]
     });
 
-    // OC_ORACLE_HW_GL=1 → WebGL 走 ANGLE-vulkan 硬件（性能腿）：默认路径
-    // 保持 SwiftShader（shaders 对拍两侧必须同 WebGPU/GL 后端，见上注）。
-    // Vulkan env 由调用方注入。实测有效组合（勿回退）：
-    //   env -u LD_PRELOAD VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json
-    //   - 去掉 LD_PRELOAD：系统 loader（1.4.321）可用；preload 旧 libvulkan
-    //     在 GPU 进程里 SIGTRAP×3 → fallback 软件。
-    //   - ICD 必须指系统 RADV（api 1.4.318）；仓库 tools/angle-linux 下的
-    //     radeon_icd.json 不存在，空指会让 loader 只剩 SwiftShader → ANGLE
-    //     申请的 instance 扩展缺失（-7）→ GPU 进程退出 → 全程 CPU 光栅。
     if std::env::var("OC_ORACLE_HW_GL").as_deref() == Ok("1") {
-        // 硬件 GL：dev/shm 必须放开——禁用时 GL 命令缓冲走 /tmp 回退，
-        // GPU 进程 IPC 慢 4 倍级（实测 draw 560ms→2400ms）。
         let args = chrome_options["args"].as_array_mut().expect("args array");
         args.retain(|a| a.as_str() != Some("--disable-dev-shm-usage"));
         args.push(Value::String("--use-gl=angle".into()));
         args.push(Value::String("--use-angle=vulkan".into()));
-        // GPU 进程沙箱会阻断 LD_PRELOAD/ICD 的 vulkan 初始化（实测 SIGSEGV×3
-        // → fallback 软件）；engine 侧无沙箱可跑，chrome 侧对齐之。
         args.push(Value::String("--no-sandbox".into()));
-        // 注：--in-process-gpu 实测无收益（瓶颈不是跨进程 IPC）且启动即崩
-        // （in-proc vulkan 初始化失败 → Chrome instance exited），不挂。
-        // GL 诊断：GPU 进程 vulkan/ANGLE init 失败原因；chromedriver 不转发
-        // chrome stderr（实测空文件），改让 chrome 自写日志文件。
         args.push(Value::String("--enable-logging".into()));
         args.push(Value::String("--v=1".into()));
         args.push(Value::String("--log-file=/tmp/oc-chrome-gl.log".into()));
@@ -120,11 +92,6 @@ pub(crate) async fn create_session(
         .json(&json!({
             "capabilities": {
                 "alwaysMatch": {
-                    // browserName 不设：chromedriver 隐含 chrome、msedgedriver
-                    // 隐含 msedge；写死任一名都会被另一家拒（msedgedriver 报
-                    // No matching capabilities，chromedriver 报 unrecognized
-                    // Chrome version: Edg/*）。binary capability 已显式指向
-                    // 浏览器可执行文件。
                     "goog:loggingPrefs": { "browser": "ALL" },
                     "goog:chromeOptions": chrome_options
                 }

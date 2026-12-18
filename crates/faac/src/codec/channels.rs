@@ -1,8 +1,3 @@
-// 1:1 port of faac/libfaac/channels.{h,c}.
-//
-// Element/Channel layout assignment: the encoder decides which AAC
-// syntactic element (SCE/CPE/LFE) each input channel maps to. The mapping
-// table at the top of channels.c documents the rules.
 
 use crate::codec::MAX_SCFAC_BANDS;
 
@@ -61,7 +56,6 @@ impl ChannelInfo {
         let mut cpe_tag = 0i32;
         let mut num_left = num_channels;
 
-        // First element is SCE, except for the pure stereo case.
         if num_left != 2 {
             let idx = (num_channels - num_left) as usize;
             channel_info[idx].present = true;
@@ -71,9 +65,7 @@ impl ChannelInfo {
             num_left -= 1;
         }
 
-        // Next elements are CPEs.
         while num_left > 1 {
-            // Left channel
             {
                 let idx = (num_channels - num_left) as usize;
                 channel_info[idx].present = true;
@@ -85,7 +77,6 @@ impl ChannelInfo {
                 channel_info[idx].element_type = ElementType::Cpe;
                 num_left -= 1;
             }
-            // Right channel
             {
                 let idx = (num_channels - num_left) as usize;
                 channel_info[idx].present = true;
@@ -97,7 +88,6 @@ impl ChannelInfo {
             }
         }
 
-        // Trailing single channel: LFE if requested, otherwise SCE.
         if num_left != 0 {
             let idx = (num_channels - num_left) as usize;
             channel_info[idx].present = true;
@@ -111,8 +101,6 @@ impl ChannelInfo {
                 channel_info[idx].element_type = ElementType::Sce;
             }
         }
-        // (sce_tag/lfe_tag/cpe_tag are read-but-discarded after final assignment,
-        // matching the C version which has the same "unused increment".)
         let _ = (sce_tag, lfe_tag, cpe_tag);
     }
 }
@@ -147,7 +135,6 @@ mod tests {
 
     #[test]
     fn five_one_with_lfe() {
-        // 6 channels with LFE = 1 SCE + 2 CPE + 1 LFE (per table comment in channels.c)
         let mut ci = vec![ChannelInfo::default(); 6];
         ChannelInfo::assign_elements(&mut ci, 6, true);
         assert_eq!(

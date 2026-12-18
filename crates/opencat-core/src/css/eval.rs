@@ -1,13 +1,3 @@
-//! TokenList 级求值：var() 替换、calc()/color-mix() 化简、颜色归一。
-//!
-//! 浏览器把「替换 → 计算」做成两个独立阶段；这里同理：
-//! 1. [`substitute_vars`] 递归展开 var() 引用；
-//! 2. [`eval_token_list`] 把 calc()/color-mix() 等可静态求值的函数化简成
-//!    字面 token，再经 `Property::parse_string` 交还 lightningcss 得到强
-//!    类型声明。
-//!
-//! 无法化简的值（px/% 混合 calc、env()、CurrentColor 等）返回 None，
-//! 上层丢弃该声明并告警——与浏览器的错误恢复语义一致。
 
 use std::collections::HashMap;
 
@@ -24,8 +14,6 @@ use lightningcss::vendor_prefix::VendorPrefix;
 
 use super::EvalContext;
 
-/// `var()` 的取值面（键去 `--` 前缀）：层叠期是元素的计算表，resolve 期
-/// 是自定义属性的继承链（脚本按帧写入的值挂在链上，见 [`super::VarLink`]）。
 pub trait VarSource {
     fn var(&self, key: &str) -> Option<&TokenList<'static>>;
 }
@@ -36,28 +24,20 @@ impl VarSource for HashMap<String, TokenList<'static>> {
     }
 }
 
-/// 把可能含 var()/calc() 的声明化简成强类型；typed 声明原样返回。
 pub fn resolve_to_typed<V: VarSource + ?Sized>(
     prop: &Property<'static>,
     vars: &V,
     ctx: &EvalContext,
 ) -> Vec<Property<'static>> {
     match prop {
-        // 含 var() 的简写替换后才知道是简写，同样要展开。
         Property::Unparsed(unparsed) => resolve_unparsed(unparsed, vars, ctx)
             .into_iter()
             .flat_map(expand_shorthand)
             .collect(),
-        // typed 值内部按 lightningcss 语义不可能再含 var（含则必为
-        // Unparsed），直接透传。
         other => expand_shorthand(other.clone()),
     }
 }
 
-/// 简写展开成长写：两条腿（paint 的 NodeStyle 与 taffy）只认长写，整条
-/// 简写会静默丢弃。语料里 99 处 `place-items:center`（丢掉即 grid/flex
-/// 容器里的定尺寸子盒全落左上角）、`border-bottom` 分隔线、`grid-row:1`
-/// 叠放（丢掉即自动排进第二行）、`font:` 简写。
 fn expand_shorthand(prop: Property<'static>) -> Vec<Property<'static>> {
     match prop {
         Property::PlaceItems(v) => vec![
@@ -132,8 +112,6 @@ fn resolve_unparsed<V: VarSource + ?Sized>(
         log::warn!("css: {} 含不可序列化 token，已丢弃", unparse_name(unparsed));
         return Vec::new();
     };
-    // 产出是 Property<'i>，会借用输入文本（token 流内嵌 CowArcStr）；
-    // 泄漏声明值文本换 'static，与样式表同策略，量级为单条声明值。
     let leaked: &'static str = Box::leak(text.clone().into_boxed_str());
     match Property::parse_string(
         unparsed.property_id.clone(),
@@ -162,7 +140,6 @@ fn unparse_name(unparsed: &UnparsedProperty<'static>) -> String {
     }
 }
 
-/// 递归展开 var() 引用；函数与其余 token 原样保留（子层照常替换）。
 fn substitute_vars<V: VarSource + ?Sized>(
     tokens: &TokenList<'static>,
     vars: &V,
@@ -190,7 +167,6 @@ fn substitute_vars<V: VarSource + ?Sized>(
     Some(TokenList(out))
 }
 
-/// 替换 + 化简：颜色归一成 hex 字面，calc/color-mix 折叠成单 token。
 fn eval_token_list<V: VarSource + ?Sized>(
     tokens: &TokenList<'static>,
     vars: &V,
@@ -205,10 +181,6 @@ fn eval_token_list<V: VarSource + ?Sized>(
                 "calc" => out.push(eval_calc(&func.arguments, ctx)?),
                 "color-mix" => out.push(TokenOrValue::Token(eval_color_mix(&func.arguments)?)),
                 _ => {
-                    // 变量展开出来的函数（tailwind 的
-                    // `--tw-drop-shadow-size:drop-shadow(0 20px 60px var(...))`）
-                    // 参数里同样带颜色 token；不递归归一化，序列化阶段会
-                    // 撞上 `TokenOrValue::Color` 而整条声明被丢弃。
                     let arguments = eval_token_list(&func.arguments, vars, ctx, depth + 1)?;
                     out.push(TokenOrValue::Function(Function {
                         name: func.name,
@@ -239,16 +211,10 @@ fn lookup_var<V: VarSource + ?Sized>(
     }
     match &var.fallback {
         Some(fallback) => substitute_vars(fallback, vars, ctx, depth + 1),
-        // 未定义且无 fallback：按 CSS 语义该声明失效（不是报错）。
         None => None,
     }
 }
 
-/// CSS 自定义属性的 `initial` 值是 *guaranteed-invalid*：`var()` 引用它时
-/// 必须走 fallback，而不是把 `initial` 当字面值用。tailwind v4 的
-/// `@layer properties` 正是用它给 `--tw-drop-shadow-color` 等属性设默认，
-/// 若照字面替换，`drop-shadow(0 20px 60px var(--tw-drop-shadow-color,#140c0066))`
-/// 会得到非法值并整条丢弃。
 fn is_guaranteed_invalid(tokens: &TokenList<'static>) -> bool {
     matches!(
         tokens.0.as_slice(),
@@ -256,10 +222,7 @@ fn is_guaranteed_invalid(tokens: &TokenList<'static>) -> bool {
     )
 }
 
-/// color-mix(in <space>, C1 [P1]? , C2 [P2]?) → hex 字面。
-/// 混合交由 lightningcss 的规范实现（premultiplied alpha）。
 fn eval_color_mix(args: &TokenList<'static>) -> Option<Token<'static>> {
-    // 嵌套颜色函数（oklch()/rgb() 等）先解析成 Color 值，再剥离空白。
     let coerced: Vec<TokenOrValue<'static>> = args
         .0
         .iter()
@@ -281,7 +244,6 @@ fn eval_color_mix(args: &TokenList<'static>) -> Option<Token<'static>> {
         ) if i.eq_ignore_ascii_case("in") => s.to_ascii_lowercase(),
         _ => return None,
     };
-    // `in <space>` 后应紧跟逗号；颜色段从逗号之后开始。
     let rest = match items.get(2) {
         Some(TokenOrValue::Token(Token::Comma)) => &items[3..],
         _ => return None,
@@ -322,14 +284,12 @@ fn is_color_function(name: &str) -> bool {
     )
 }
 
-/// 颜色 token 流（可能尾随权重百分比）→ (CssColor, weight)。
 fn parse_color_with_weight(tokens: &[TokenOrValue<'static>]) -> Option<(CssColor, f32)> {
     let mut color: Option<CssColor> = None;
     let mut weight = 1.0;
     for t in tokens {
         match t {
             TokenOrValue::Color(c) => color = Some(c.clone()),
-            // `transparent` 即 rgba(0,0,0,0)。
             TokenOrValue::Token(Token::Ident(i)) if i.eq_ignore_ascii_case("transparent") => {
                 color = Some(CssColor::RGBA(lightningcss::values::color::RGBA {
                     red: 0,
@@ -346,7 +306,6 @@ fn parse_color_with_weight(tokens: &[TokenOrValue<'static>]) -> Option<(CssColor
     Some((color?, weight))
 }
 
-/// calc/数学表达式的操作数类型。
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum CV {
     Num(f32),
@@ -366,9 +325,7 @@ impl CV {
     }
 }
 
-/// 小型 Pratt 解析器：+ - * / 与括号，`*` `/` 右操作数必须为纯数。
 fn eval_calc(tokens: &TokenList<'static>, ctx: &EvalContext) -> Option<TokenOrValue<'static>> {
-    // 自定义属性原样保留空白，运算解析只认操作数与分隔符。
     let items_vec: Vec<TokenOrValue<'static>> = tokens
         .0
         .iter()
@@ -397,9 +354,6 @@ fn eval_calc(tokens: &TokenList<'static>, ctx: &EvalContext) -> Option<TokenOrVa
             }
             TokenOrValue::Length(len) => Some(CV::Px(length_to_px(len.clone(), ctx)?)),
             TokenOrValue::Token(Token::ParenthesisBlock) => {
-                // 括号子表达式：递归到配对的 CloseParenthesis。TokenList 把
-                // 括号块摊平成开/闭 token，嵌套时第一个闭括号属于内层
-                // （`(540 + var(--z) * (var(--ox) - var(--cx))) * 1px`）。
                 let mut depth = 0usize;
                 let inner_end = items[*pos..].iter().position(|t| match t {
                     TokenOrValue::Token(Token::ParenthesisBlock) => {
@@ -417,7 +371,6 @@ fn eval_calc(tokens: &TokenList<'static>, ctx: &EvalContext) -> Option<TokenOrVa
                 *pos += inner_end + 1;
                 calc_result_operand(eval_calc(&inner, ctx)?, ctx)
             }
-            // 变量展开出来的嵌套 `calc()`（`--z: calc(...)` 再被 calc 引用）。
             TokenOrValue::Function(func) if func.name.0.eq_ignore_ascii_case("calc") => {
                 calc_result_operand(eval_calc(&func.arguments, ctx)?, ctx)
             }
@@ -488,7 +441,6 @@ fn eval_calc(tokens: &TokenList<'static>, ctx: &EvalContext) -> Option<TokenOrVa
         let op = *op;
         pos += 1;
         let rhs = parse_operand(items, &mut pos, ctx)?;
-        // 乘除优先：先折叠右侧高优先级段。
         let mut pending_rhs = rhs;
         while pos < items.len() {
             let Some(TokenOrValue::Token(Token::Delim(next_op))) = items.get(pos) else {
@@ -526,8 +478,6 @@ fn eval_calc(tokens: &TokenList<'static>, ctx: &EvalContext) -> Option<TokenOrVa
     })
 }
 
-/// 角度单位归一到 `deg`：`calc(0.5turn + 45deg)` 这类写法在 tailwind 的
-/// 任意值里常见（渐变方向、transform 旋转）。
 fn dimension_to_deg(value: f32, unit: &str) -> Option<f32> {
     Some(match unit.to_ascii_lowercase().as_str() {
         "deg" => value,
@@ -567,7 +517,6 @@ pub(crate) fn length_to_px(len: LengthValue, ctx: &EvalContext) -> Option<f32> {
         LengthValue::Px(v) => v,
         LengthValue::Rem(v) => v * ctx.rem_base,
         LengthValue::Em(v) => v * ctx.em_base,
-        // 1ch ≈ 0.6em（等宽字体 "0" 的 advance，见 to_node_style 注释）。
         LengthValue::Ch(v) => v * 0.6 * ctx.em_base,
         LengthValue::Vw(v) => v * ctx.viewport.0 / 100.0,
         LengthValue::Vh(v) => v * ctx.viewport.1 / 100.0,
@@ -591,7 +540,6 @@ pub(crate) fn length_to_px(len: LengthValue, ctx: &EvalContext) -> Option<f32> {
     })
 }
 
-/// CssColor → sRGB f32。LAB 系/display-p3 的转换全部交给 lightningcss。
 pub(super) fn css_color_to_f32(color: &CssColor) -> Option<[f32; 4]> {
     let rgb = color.to_rgb().ok()?;
     let CssColor::RGBA(rgba) = rgb else {
@@ -605,8 +553,6 @@ pub(super) fn css_color_to_f32(color: &CssColor) -> Option<[f32; 4]> {
     ])
 }
 
-/// 字面颜色输出为 #rrggbbaa：Ident 形态会把括号转义、Function 形态要拼
-/// token 树，hex 最稳。
 fn rgba_token(rgba: [f32; 4]) -> Token<'static> {
     let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Token::IDHash(
@@ -621,16 +567,12 @@ fn rgba_token(rgba: [f32; 4]) -> Token<'static> {
     )
 }
 
-/// TokenList → CSS 文本。TokenList 本身没有 ToCss 实现；这里只覆盖
-/// eval 阶段可能产出的字面 token 面（数字/单位/颜色/函数/分隔符）。
 pub(crate) fn serialize_tokens(tokens: &TokenList<'static>) -> Option<String> {
     let mut out = String::new();
     serialize_into(&tokens.0, &mut out)?;
     Some(out)
 }
 
-/// 自定义属性值的字面文本（颜色归一成 hex、calc 化简）；仍含 var() 等
-/// 不可静态求值的值返回 None。
 pub(crate) fn literal_text(tokens: &TokenList<'static>, ctx: &EvalContext) -> Option<String> {
     let none: HashMap<String, TokenList<'static>> = HashMap::new();
     serialize_tokens(&eval_token_list(tokens, &none, ctx, 0)?)
@@ -643,9 +585,6 @@ fn serialize_into(items: &[TokenOrValue<'static>], out: &mut String) -> Option<(
             TokenOrValue::Length(LengthValue::Px(v)) => {
                 out.push_str(&format!("{v}px"));
             }
-            // 其余单位（vw/em/rem/cqw…）原样带单位回写，交给重解析按属性语义
-            // 换算。曾经整条返回 None：`border:0.3cqw solid var(--green)` 这类
-            // 「长度 + var」声明整条丢弃（stripe 视频窗的绿框缺失）。
             TokenOrValue::Length(len) => {
                 out.push_str(&len.to_css_string(PrinterOptions::default()).ok()?);
             }
@@ -674,8 +613,6 @@ fn serialize_into(items: &[TokenOrValue<'static>], out: &mut String) -> Option<(
 fn serialize_token(token: &Token<'static>, out: &mut String) -> Option<()> {
     match token {
         Token::Ident(s) => out.push_str(s),
-        // 带引号的字体名（`"Apple Color Emoji"`）必须保留引号，
-        // 否则重新解析时会被拆成多个标识符。
         Token::String(s) => {
             if s.contains('"') || s.contains('\\') {
                 return None;
@@ -689,10 +626,6 @@ fn serialize_token(token: &Token<'static>, out: &mut String) -> Option<()> {
             out.push_str(s);
         }
         Token::Number { value, .. } => out.push_str(&format_css_number(*value)),
-        // lightningcss 的 Token::Percentage.unit_value 是分数（48% → 0.48，
-        // 见 values/percentage.rs「stored as their computed value」）；
-        // 回写必须 ×100，否则 "0.48%" 重解析成 0.0048——渐变停靠点、
-        // background-position 等全部被压缩 100 倍（frame-md 卡片渐变案）。
         Token::Percentage { unit_value, .. } => {
             out.push_str(&format_css_number(*unit_value * 100.0));
             out.push('%');

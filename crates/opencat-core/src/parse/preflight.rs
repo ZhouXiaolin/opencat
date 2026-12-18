@@ -34,15 +34,6 @@ pub fn collect_resource_requests(composition: &Composition) -> ResourceRequests 
     req
 }
 
-/// Collect [`ResourceRequests`] directly from a [`ParsedComposition`].
-///
-/// This is the canonical, host-facing entry point: it walks the *static* node
-/// tree once and declares every referenced source. It does **not** iterate
-/// composition frames, does **not** evaluate script-driven root closures, and
-/// does **not** filter by per-frame visibility -- a declared asset is collected
-/// regardless of when (or whether) it is on screen. Collection order is not
-/// part of the protocol: callers may fetch/cache the resulting set in any
-/// order.
 pub fn collect_resource_requests_from_parsed(parsed: &ParsedComposition) -> ResourceRequests {
     let mut req = ResourceRequests::default();
     req.audios
@@ -51,10 +42,6 @@ pub fn collect_resource_requests_from_parsed(parsed: &ParsedComposition) -> Reso
     req
 }
 
-/// Static counterpart of [`collect_sources`]: walks a node tree collecting
-/// declared sources without a [`FrameCtx`]. Timeline segments are fully
-/// expanded (every scene / transition endpoint is visited), so sources that
-/// only appear on a single frame are still declared.
 fn collect_sources_static(node: &Node, vars: Option<&Arc<VarLink>>, req: &mut ResourceRequests) {
     collect_background_images(node, vars, req);
     let child_vars = own_var_link(node, vars);
@@ -192,19 +179,12 @@ pub(crate) fn collect_sources(
     }
 }
 
-/// 文件形态的 `<svg src>`：宿主取回字节交回 core 解析。内联 markup 已在
-/// 树里，不是资源。
 fn collect_svg_source(svg: &crate::parse::primitives::Svg, req: &mut ResourceRequests) {
     if svg.inline().is_none() && !svg.src().as_os_str().is_empty() {
         req.svgs.insert(svg.src().clone());
     }
 }
 
-/// CSS `background-image: url(...)` 层声明的位图（任何节点种类都可能带）。
-/// var() 间接引用（`background-image: var(--tex)`）在层叠期落不成图层，url
-/// 要到 resolve 期替换后才出现；这里用节点自有变量叠继承链重放一次
-/// background-image，把这类运行期才出现的定位串提前报给宿主——资产探测只
-/// 跑一次，声明不全 = 渲染时空层。
 fn collect_background_images(node: &Node, vars: Option<&Arc<VarLink>>, req: &mut ResourceRequests) {
     collect_image_layers(node.style_ref(), req);
     let Some(deps) = node.style_ref().var_deps.as_ref() else {
@@ -223,9 +203,6 @@ fn collect_image_layers(style: &crate::style::NodeStyle, req: &mut ResourceReque
     }
 }
 
-/// 节点自身声明的自定义属性叠上继承链，构成子树查找用链（同 CSS 继承，
-/// 与 resolve 期的 [`crate::css::VarLink`] 结构一致）；自身无声明的节点
-/// 原样传递父链，后代仍查得到祖先定义。
 fn own_var_link(node: &Node, parent: Option<&Arc<VarLink>>) -> Option<Arc<VarLink>> {
     match node.style_ref().var_deps.as_ref() {
         Some(deps) => Some(VarLink::push(parent.cloned(), deps.own.clone(), false)),
@@ -233,7 +210,6 @@ fn own_var_link(node: &Node, parent: Option<&Arc<VarLink>>) -> Option<Arc<VarLin
     }
 }
 
-/// 继承链可能缺席（根节点无父链、root vars 挂在根自身），包一层当 var 源。
 struct ChainVars<'a>(Option<&'a VarLink>);
 
 impl VarSource for ChainVars<'_> {

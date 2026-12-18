@@ -1,4 +1,3 @@
-// 1:1 port of faac/libfaac/frame.{h,c} — encoder open / encode / close.
 
 #![allow(dead_code)]
 
@@ -136,7 +135,6 @@ impl FrameEncoder {
             name: LIBFAAC_NAME.to_string(),
         };
 
-        // TNS profile-dependent params.
         for ci in &mut enc.coder_info {
             ci.tns_info.init(sample_rate_idx as usize);
         }
@@ -151,7 +149,6 @@ impl FrameEncoder {
             StreamFormat::Raw => MAXQUAL,
         };
 
-        // Validate input format.
         match new_config.input_format {
             InputFormat::I16 | InputFormat::I32 | InputFormat::F32 => {}
             _ => return false,
@@ -233,7 +230,6 @@ impl FrameEncoder {
             .calc_bw(&mut bw, self.sample_rate as i32, &self.sr_info);
         self.config.band_width = bw;
 
-        // channel_map copy.
         for i in 0..MAX_CHANNELS {
             self.config.channel_map[i] = new_config.channel_map[i];
         }
@@ -241,10 +237,6 @@ impl FrameEncoder {
         true
     }
 
-    /// Encode one input chunk. `input` is interleaved samples in the format
-    /// chosen by `config.input_format`. The number of samples in `input` is
-    /// `num_channels * samples_per_channel`. Returns number of bytes written
-    /// to `output`, 0 if more input is needed, or negative on error.
     pub fn encode(&mut self, input: &[i32], samples_input: usize, output: &mut [u8]) -> i32 {
         self.frame_num += 1;
         if samples_input == 0 {

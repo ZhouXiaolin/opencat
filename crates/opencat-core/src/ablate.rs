@@ -1,31 +1,18 @@
-//! 缓存消融开关（`OC_ABLATE=layout_merkle,font_system`）。
-//!
-//! 未设置时全部缓存照常，生产行为不变。每个变体只关掉**一个**缓存；任意
-//! 组合下渲染输出都必须与基线逐位相同（否则该缓存不是缓存，是行为）。
 
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ablation {
-    /// `LayoutSession` 的输入 merkle 复用 + 布局结果复用。
     LayoutMerkle,
-    /// `DisplayBuildSession` 的子树 merkle 复用。
     DisplayMerkle,
-    /// `FontSystemCache`（每线程 shape FontSystem）。
     FontSystem,
-    /// `SwashCache`（字形光栅缓存）。
     Swash,
-    /// 视频帧 LRU（`VideoFrameCache`）。
     VideoFrames,
-    /// SKSL `RuntimeEffect` 编译 memo。
     RuntimeEffects,
-    /// 离屏 surface 的 coverage 字形光栅表。
     GlyphRasters,
-    /// 宿主 generated-image LRU（`canvas putImageData` / surface 自动烘焙）。
     GeneratedImages,
 }
 
-/// `(变体, OC_ABLATE token)`。token 即变体名的 snake_case。
 const TOKENS: &[(Ablation, &str)] = &[
     (Ablation::LayoutMerkle, "layout_merkle"),
     (Ablation::DisplayMerkle, "display_merkle"),
@@ -61,12 +48,10 @@ fn mask() -> u32 {
     })
 }
 
-/// 该缓存是否被消融（关闭）。
 pub fn ablated(which: Ablation) -> bool {
     mask() & (1 << which as u32) != 0
 }
 
-/// 当前激活的消融 token，供 profile 头部自描述。
 pub fn active() -> Vec<&'static str> {
     TOKENS
         .iter()

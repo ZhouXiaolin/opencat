@@ -1,12 +1,3 @@
-//! lightningcss [`Property`] → [`taffy::Style`] 直通映射（布局腿）。
-//!
-//! 与 [`super::to_node_style`](paint 腿) 互补：布局属性在这里 1:1 落到
-//! taffy 强类型，不经过 tailwind 时代的中间形状（`width_percent` /
-//! `width_full` / `is_flex` / `gap: f32` …）。标准 CSS 的初始值语义
-//! （block 显示、auto 尺寸、border-box）由 [`initial_style`] 给出。
-//!
-//! 求值层已把 var()/calc() 化简成字面值，这里只面对强类型；无法换算的
-//! 单位（em 等需要排版上下文）按既有惯例退回 auto/初始值。
 
 use lightningcss::properties::Property;
 use lightningcss::properties::align::ContentPosition as ContentPositionKeyword;
@@ -42,13 +33,8 @@ pub(crate) fn initial_style() -> Style {
     }
 }
 
-/// 单条布局属性 → taffy。返回 `false` 表示不是布局属性（调用方继续走
-/// paint 腿）。
 pub(crate) fn apply_property(style: &mut Style, p: &Property, ctx: &EvalContext) -> bool {
     match p {
-        // 行内级盒（inline-block 等）在 flex/grid 容器里按 CSS 块化成普通项，
-        // 对齐跟随父容器 align-items；块容器里的 shrink-to-fit 由 resolve 期
-        // shrink_inline_level_child 处理，这里不改对齐。
         Property::Display(d) => style.display = map_display(d),
         Property::Position(v) => {
             use lightningcss::properties::position::Position as CssPosition;
@@ -64,8 +50,6 @@ pub(crate) fn apply_property(style: &mut Style, p: &Property, ctx: &EvalContext)
             apply_inset(&mut style.inset.bottom, &mut style.margin.bottom, v, ctx)
         }
         Property::Left(v) => apply_inset(&mut style.inset.left, &mut style.margin.left, v, ctx),
-        // border 宽度参与布局（border-box 下挤压内容区）。CSS 路径下
-        // `css_layout` 是布局的第一优先输入，漏接会让边框不占位。
         Property::BorderWidth(v) => {
             style.border = taffy::geometry::Rect {
                 left: side_px(&v.left, ctx),
@@ -88,7 +72,6 @@ pub(crate) fn apply_property(style: &mut Style, p: &Property, ctx: &EvalContext)
             };
         }
         Property::Inset(v) => {
-            // `inset: 0` 简写（tailwind inset-0 / inset-x-* 的产物）。
             apply_inset(&mut style.inset.top, &mut style.margin.top, &v.top, ctx);
             apply_inset(
                 &mut style.inset.right,
@@ -125,7 +108,6 @@ pub(crate) fn apply_property(style: &mut Style, p: &Property, ctx: &EvalContext)
         Property::PaddingRight(v) => style.padding.right = lpa_to_lp(v, ctx),
         Property::PaddingBottom(v) => style.padding.bottom = lpa_to_lp(v, ctx),
         Property::PaddingLeft(v) => style.padding.left = lpa_to_lp(v, ctx),
-        // tailwind v4 产物用逻辑属性承载 px-/py- 类（padding-inline/block）。
         Property::PaddingBlock(v) => {
             style.padding.top = lpa_to_lp(&v.block_start, ctx);
             style.padding.bottom = lpa_to_lp(&v.block_end, ctx);
@@ -163,8 +145,6 @@ pub(crate) fn apply_property(style: &mut Style, p: &Property, ctx: &EvalContext)
         Property::FlexBasis(v, _) => style.flex_basis = dim(v, ctx),
         Property::FlexGrow(v, _) => style.flex_grow = *v,
         Property::FlexShrink(v, _) => style.flex_shrink = *v,
-        // `flex` 简写（tailwind `flex-1` / `flex-none` 的产物）。长写属性
-        // 各自有分支，简写必须展开，否则整条声明被丢弃、flex 子项不伸展。
         Property::Flex(flex, _) => {
             style.flex_grow = flex.grow;
             style.flex_shrink = flex.shrink;
@@ -189,7 +169,6 @@ pub(crate) fn apply_property(style: &mut Style, p: &Property, ctx: &EvalContext)
             style.justify_self = map_justify_self(v);
         }
         Property::Gap(gap) => {
-            // taffy 的 gap.width 是水平（column）gap，gap.height 是垂直（row）gap。
             style.gap.width = gap_value(&gap.column, ctx);
             style.gap.height = gap_value(&gap.row, ctx);
         }
@@ -290,7 +269,6 @@ fn map_justify_content(v: &JustifyContent) -> Option<TaffyJustifyContent> {
             keyword: content_keyword(value),
             safety: AlignmentSafety::Unsafe,
         }),
-        // `left`/`right` 依赖物理方向，taffy 无对应。
         _ => None,
     }
 }
@@ -312,7 +290,6 @@ fn map_align_content(v: &AlignContent) -> Option<TaffyAlignContent> {
     }
 }
 
-/// `align-items: normal` 在 flex 容器表现为 stretch（CSS Box Alignment §5）。
 fn map_align_items(v: &AlignItems) -> Option<TaffyAlignItems> {
     let keyword = match v {
         AlignItems::Normal | AlignItems::Stretch => AlignItemsKeyword::Stretch,
@@ -402,7 +379,6 @@ fn map_tracks(items: &[TrackListItem], ctx: &EvalContext) -> Vec<GridTemplateCom
                     RepeatCount::AutoFill => RepetitionCount::AutoFill,
                     RepeatCount::AutoFit => RepetitionCount::AutoFit,
                 };
-                // 命名线按 taffy 约定留空：空集 = 每条线全部未命名。
                 Some(GridTemplateComponent::Repeat(GridTemplateRepetition {
                     count,
                     tracks,
@@ -469,16 +445,13 @@ fn map_grid_line(line: &GridLine) -> taffy::style::GridPlacement {
     }
 }
 
-// ---- 数值换算 ----
 
 fn length_px(v: &LengthValue, ctx: &EvalContext) -> Option<f32> {
     match v {
         LengthValue::Px(px) => Some(*px),
         LengthValue::Rem(r) => Some(r * ctx.rem_base),
         LengthValue::Em(e) => Some(e * ctx.em_base),
-        // 1ch ≈ 0.6em（等宽字体 "0" 的 advance，见 to_node_style 注释）。
         LengthValue::Ch(c) => Some(c * 0.6 * ctx.em_base),
-        // vw/vh：视频画布即视口。
         LengthValue::Vw(v) => Some(v * ctx.viewport.0 / 100.0),
         LengthValue::Vh(v) => Some(v * ctx.viewport.1 / 100.0),
         LengthValue::Vmin(v) => Some(v * ctx.viewport.0.min(ctx.viewport.1) / 100.0),
@@ -513,8 +486,6 @@ fn lp(v: &LengthPercentage, ctx: &EvalContext) -> Option<TaffyLP> {
     }
 }
 
-/// `calc()` → (px, 百分比) 两段。taffy 的长度只有纯 px / 纯百分比两态，
-/// `top: calc(100% + 7px)` 这类 HTML 常用写法要把像素段另找载体。
 fn calc_px_pct(
     calc: &lightningcss::values::calc::Calc<LengthPercentage>,
     ctx: &EvalContext,
@@ -538,8 +509,6 @@ fn calc_px_pct(
         }
         lightningcss::values::calc::Calc::Function(f) => match &**f {
             MathFunction::Calc(inner) => calc_px_pct(inner, ctx),
-            // min()/max()/clamp() 只吃纯像素参数（百分比比较依赖宿主尺寸，
-            // taffy 两态表示无法表达，保守放弃）。
             MathFunction::Min(args) => args
                 .iter()
                 .map(|c| calc_px_pct(c, ctx))
@@ -566,9 +535,6 @@ fn calc_px_pct(
     }
 }
 
-/// 定位偏移写入口：`calc(百分比 ± 像素)` 的像素段折进同侧 margin——
-/// 绝对定位元素上 `top: calc(100% + 7px)` 与 `top:100%; margin-top:7px`
-/// 等价。
 fn apply_inset(
     inset: &mut TaffyLPA,
     margin: &mut TaffyLPA,
@@ -598,7 +564,6 @@ fn lpa(v: &LengthPercentageOrAuto, ctx: &EvalContext) -> Option<TaffyLPA> {
     }
 }
 
-/// 边框宽度 → taffy 长度；非长度值（thin/medium/thick）按 CSS 计算值取中。
 fn side_px(
     v: &lightningcss::properties::border::BorderSideWidth,
     ctx: &EvalContext,
@@ -630,8 +595,6 @@ fn dim_lp(v: &LengthPercentage, ctx: &EvalContext) -> Dimension {
             .map(Dimension::length)
             .unwrap_or_else(Dimension::auto),
         LengthPercentage::Percentage(p) => Dimension::percent(p.0),
-        // 纯像素/纯百分比的 calc（`calc(1.78em + 82px)`）化简后落地；px 与 %
-        // 混合 taffy 表达不了，退回 auto。
         LengthPercentage::Calc(calc) => match calc_px_pct(calc, ctx) {
             Some((px, pct)) if pct == 0.0 => Dimension::length(px),
             Some((px, pct)) if px == 0.0 => Dimension::percent(pct),
@@ -640,8 +603,6 @@ fn dim_lp(v: &LengthPercentage, ctx: &EvalContext) -> Dimension {
     }
 }
 
-/// min-width/min-height：taffy 的类型是 LengthPercentageAuto，min/max-content
-/// 等关键字表达不了，退回 auto（taffy 对 auto min 本身就有 content 语义）。
 fn size_lpa(v: &Size, ctx: &EvalContext) -> TaffyLPA {
     match v {
         Size::LengthPercentage(inner) => lp(inner, ctx)
@@ -651,7 +612,6 @@ fn size_lpa(v: &Size, ctx: &EvalContext) -> TaffyLPA {
     }
 }
 
-/// max-width/max-height：`none` → auto。
 fn max_size_lpa(v: &MaxSize, ctx: &EvalContext) -> TaffyLPA {
     match v {
         MaxSize::LengthPercentage(inner) => lp(inner, ctx)
@@ -668,7 +628,6 @@ fn gap_value(v: &GapValue, ctx: &EvalContext) -> TaffyLP {
     }
 }
 
-/// padding 落到 taffy 时 auto 无意义，按浏览器行为记 0。
 fn lpa_to_lp(v: &LengthPercentageOrAuto, ctx: &EvalContext) -> TaffyLP {
     match v {
         LengthPercentageOrAuto::LengthPercentage(inner) => lp(inner, ctx).unwrap_or(TaffyLP::ZERO),

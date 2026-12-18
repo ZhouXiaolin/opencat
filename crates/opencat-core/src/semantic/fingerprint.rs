@@ -10,8 +10,6 @@ pub struct ElementInputFingerprints {
     pub structure_local: u64,
     pub layout_input_local: u64,
     pub paint_input_local: u64,
-    /// composite/apply 维度的 local 哈希：opacity / transforms / backdrop_blur_sigma。
-    /// 不进任何 paint cache key，仅供 L3 (DisplayBuildSession) 的子树复用判断使用。
     pub apply_input_local: u64,
     pub structure_subtree: u64,
     pub layout_input_subtree: u64,
@@ -100,17 +98,10 @@ struct LayoutInputLocal<'a>(&'a ElementNode);
 
 impl Hash for LayoutInputLocal<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // ComputedLayoutStyle 的 Layout 维度字段清单由 fp_struct! 声明序派生。
         self.0.style.layout.fp_hash_dim(FpDim::Layout, state);
-        // CSS 直通腿是布局消费端的第一优先输入；taffy Style 无 Hash，
-        // Debug 文本足够稳定（同一份代码产出的字段集合固定）。串可能长达
-        // 数 KB 且跨帧不变：值键备忘录（CssLayoutFp）免重算，喂 hasher 的
-        // 字节与 `String::hash` 逐字节一致。
         if let Some(css) = &self.0.style.css_layout {
             css.hash_debug_into(state);
         }
-        // 边框宽在布局与绘制两个维度都参与（历史行为）；visual 侧的
-        // Paint 标注管绘制维度，这里的布局维度消费跨结构体手写。
         let visual = &self.0.style.visual;
         visual.border_width.map(FpF32).hash(state);
         visual.border_top_width.map(FpF32).hash(state);
@@ -152,7 +143,6 @@ struct PaintInputLocal<'a>(&'a ElementNode);
 
 impl Hash for PaintInputLocal<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // ComputedVisualStyle 的 Paint 维度字段清单由 fp_struct! 声明序派生。
         self.0.style.visual.fp_hash_dim(FpDim::Paint, state);
 
         match &self.0.kind {
@@ -213,21 +203,10 @@ impl Hash for PaintInputLocal<'_> {
     }
 }
 
-/// composite/apply 维度：opacity / transforms / origin / perspective /
-/// preserve-3d / backface / filter / backdrop / mask（字段清单派生自
-/// ComputedVisualStyle 的 `[Apply]` 标注）。
-///
-/// 不参与 paint 维度的任何缓存键，仅供 L3 (DisplayBuildSession) 判定
-/// "DisplayNode 子树可整段复用" 时使用 —— DisplayNode 把这些字段烘到自身上,
-/// 改了就必须刷新对应 DisplayNode。
 struct ApplyInputLocal<'a>(&'a ElementNode);
 
 impl Hash for ApplyInputLocal<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // Apply 维度（opacity / transforms / origin / perspective / filter /
-        // backdrop / mask）的 13 项字段清单由 fp_struct! 声明序派生。
-        // 注意：字段序与旧手写序不同 → 哈希值变化，但键只做同输入等值
-        // 比较（纯内存、不序列化），行为不变。
         self.0.style.visual.fp_hash_dim(FpDim::Apply, state);
     }
 }

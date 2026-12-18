@@ -1,10 +1,3 @@
-//! Throwaway debug driver: run an explicit list of page steps one command at
-//! a time, printing each result and the browser console between steps — the
-//! per-step visibility `web-eval`'s single-blob sweep lacks.
-//!
-//! Usage: `web-step --input a.html --step open --step draw 0 --step logs ...`
-//! Steps: `open` · `ir <f>` · `draw <f>` · `warmup <f>` · `png <f>` ·
-//! `mp4 <from> <to>` · `logs`
 
 use std::path::PathBuf;
 
@@ -19,8 +12,6 @@ struct Cli {
     input: PathBuf,
     #[arg(long)]
     base_dir: Option<PathBuf>,
-    /// Steps run in order, one quoted arg each: `open` · `ir <f>` ·
-    /// `draw <f>` · `warmup <f>` · `png <f>` · `mp4 <from> <to>` · `logs`.
     #[arg(long = "step")]
     steps: Vec<String>,
 }
@@ -29,8 +20,6 @@ fn env_json(envelope: &str) -> String {
     serde_json::to_string(envelope).expect("envelope json")
 }
 
-/// Standard base64 decode (with padding), avoiding a dependency in a
-/// throwaway driver. `A`–`Z`·`a`–`z`·`0`–`9`·`+`·`/`, `=` tail.
 fn decode_b64(text: &str) -> Result<Vec<u8>> {
     fn val(b: u8) -> Result<u32> {
         match b {
@@ -104,7 +93,6 @@ async fn run(cli: Cli, envelope: &str) -> Result<()> {
     let env = BrowserTestEnv::detect()?.expect("browser env checked in main");
     let server = WebAppServer::new(&repo)?;
     let browser = BrowserHarness::new(&env, 1920, 1080).await?;
-    // Page query passthrough (?traceStream=...) for in-page debug probes.
     let page = match std::env::var("OC_PAGE_QUERY") {
         Ok(q) if !q.is_empty() => format!("/test-oracle.html?{q}"),
         _ => "/test-oracle.html".to_string(),
@@ -112,8 +100,6 @@ async fn run(cli: Cli, envelope: &str) -> Result<()> {
     browser.navigate(&server.url(&page)).await?;
     drain(&browser).await;
 
-    // Same preamble as web-eval's capture_canvas: grab the harness canvas
-    // and create the probe/png canvases BEFORE open_design patches factories.
     browser
         .eval_js(
             "(() => { globalThis.__canvas = document.getElementById('frame'); \
@@ -189,8 +175,6 @@ async fn run(cli: Cli, envelope: &str) -> Result<()> {
                 )
             }
             s if s.starts_with("png ") => {
-                // `png <f> [out.png]` — with a path, the b64 payload is
-                // decoded and written to disk instead of printed.
                 let rest = s[4..].trim();
                 let (f, out) = match rest.split_once(char::is_whitespace) {
                     Some((f, out)) => (f.trim(), out.trim()),
@@ -210,9 +194,6 @@ async fn run(cli: Cli, envelope: &str) -> Result<()> {
                 }
             }
             s if s.starts_with("save ") => {
-                // `save <out.png>` — fetch the staged b64 (from `png <f> staged`)
-                // and write it to disk. Needs special-casing here because the
-                // multi-MB payload must not cross the truncated println path.
                 let out = s[5..].trim().to_string();
                 let b64 = match browser
                     .eval_js("window.__ocPngDump || ''")
@@ -254,9 +235,6 @@ async fn run(cli: Cli, envelope: &str) -> Result<()> {
         }
         drain(&browser).await;
     }
-    // 显式收尾：delete session 让 chromedriver 关浏览器树。只靠 Drop 会留
-    // 下孤儿 chrome（Drop 只杀 chromedriver 子进程，浏览器无人管）——残
-    // 留浏览器慢性吃 GPU/共享内存映射，正是本轮 OOM 的来源。
     let _ = browser.shutdown().await;
     let _ = server;
     Ok(())

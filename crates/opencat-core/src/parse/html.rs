@@ -1,15 +1,3 @@
-//! HTML 前端（docs/html-align/DESIGN.md）：html5ever 解析 hyperframes
-//! .html 工程，降级成 DomElement 种子 + 侧通道（css/scripts/links/meta）。
-//!
-//! core 把标准 HTML 文本解析成 `DomElement` 种子；HyperFrames 私有属性的
-//! 词汇与解释集中在 `parse::hyperframes`。种子 JSON 交给 JS realm 物化成
-//! 带 DOM API 的元素面，页面 `<script>` 在其上动态建 DOM，最终树由
-//! `parse::extract` 装配。core 是确定性视频渲染器，不是浏览器内核。
-//!
-//! 降级规则（批次 A 语料近似，详见 DESIGN.md §文本降级）：
-//! - 仅文本子节点 → 该元素直接承载 text（P/Span 按 UA 标签映射）；
-//! - 混合内容 → 文本 run 包成合成 P（连续 run 合并）；
-//! - 空白按 CSS 折叠语义压成单空格（`<pre>` 与 pre 类内联样式例外）。
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -26,63 +14,41 @@ use serde_json::{Value, json};
 use crate::parse::dom::{CssNodeInfo, DomElement};
 use crate::parse::hyperframes;
 
-/// 页面 `<script>`：外链（src 相对工程根或远程 URL）或内联文本。
 #[derive(Debug, Clone)]
 pub struct HtmlScript {
     pub src: Option<String>,
     pub inline: Option<String>,
-    /// 该脚本所属 composition 在全局时间轴上的起点（秒）。顶层文档为 0；
-    /// 嵌套 composition 的脚本用它把主时间换成局部时间再驱动自己的
-    /// timeline（engine 按段 seek，见 build_html_driver）。
     pub start: f64,
-    /// `<script type="module">`：engine 端走模块图 BFS + oxc 降级装载
-    /// （见 build_html_driver），不进 classic driver body。
     pub module: bool,
 }
 
-/// `<link>` 侧通道：stylesheet 的 href 交网络层，其余忽略。
 #[derive(Debug, Clone)]
 pub struct HtmlLink {
     pub rel: String,
     pub href: String,
 }
 
-/// HyperFrames 组合宿主：host 元素 id → 子工程文件路径。
 #[derive(Debug, Clone)]
 pub struct CompositionHost {
     pub id: String,
     pub src: String,
 }
 
-/// 一份 .html 的解析产物。
 #[derive(Debug, Clone, Default)]
 pub struct HtmlDocument {
-    /// `{width,height,fps,duration}`（HyperFrames 合成尺寸/时长，含默认）。
     pub meta: Value,
     pub root: Option<DomElement>,
-    /// `<style>` 文本按文档序拼接（head 与 body 内联均收）。
     pub css_text: String,
     pub scripts: Vec<HtmlScript>,
     pub links: Vec<HtmlLink>,
-    /// `<script type="importmap">` 的 JSON 原文（取最后一个，浏览器语义：
-    /// 多个 importmap 后者覆盖前者——这里语料只有一个，原文级合并不做）。
     pub import_map: Option<String>,
-    /// `<head>` 内 `<meta>` 的属性对（文档序）。head 不产树节点，但
-    /// document.head 的查询面要能看到 meta（`meta[name="theme-color"]`）。
     pub head_meta: Vec<Vec<(String, String)>>,
     pub composition_hosts: Vec<CompositionHost>,
-    /// 元素 id → 协议属性（含根与嵌套宿主）。属性的唯一表示在扩展层
-    /// （`parse::hyperframes::ElementProtocol`）。
     pub protos: HashMap<String, hyperframes::ElementProtocol>,
-    /// `::before`/`::after` 伪元素规则（从 css_text 抽出，见
-    /// [`extract_pseudo_rules`]）。dom 构建期对命中的宿主元素合成伪节点。
     pub pseudo_rules: Vec<PseudoRuleRaw>,
-    /// 撞车改写的作者 id → 树内 id（只在嵌套子文档非空）。engine 拿它同步
-    /// 子文档脚本文本里的 `#id` 选择器。
     pub id_renames: HashMap<String, String>,
 }
 
-// ── sink 层：html5ever TreeSink 的最小 Rc 树 ─────────────────────────
 
 #[derive(Debug)]
 enum SinkData {
@@ -92,7 +58,6 @@ enum SinkData {
     Element {
         name: QualName,
         attrs: Vec<Attribute>,
-        /// `<template>`：内容根单独持有（get_template_contents 语义）。
         template_contents: Option<Handle>,
     },
 }
@@ -106,8 +71,6 @@ struct SinkNode {
 
 type Handle = Rc<RefCell<SinkNode>>;
 
-/// [`TreeSink::ElemName`] 的 owned 载体：RefCell 借用跨不出调用帧，这里
-/// 按值克隆 (ns, local)（Atom 克隆是引用计数）。
 #[derive(Debug)]
 struct OwnedElemName {
     ns: Namespace,
@@ -210,7 +173,6 @@ impl TreeSink for OpenCtHtmlSink {
         prev_element: &Handle,
         child: NodeOrText<Handle>,
     ) {
-        // foster parenting 通路：element 有父则插它前面，否则落 prev_element。
         let has_parent = element
             .borrow()
             .parent
@@ -256,7 +218,6 @@ impl TreeSink for OpenCtHtmlSink {
             .as_ref()
             .and_then(std::rc::Weak::upgrade);
         let Some(parent) = parent else {
-            // 兄弟无父（document 顶层的稀少路径）：按 append 到 document。
             self.append(&self.document.clone(), new_node);
             return;
         };
@@ -275,7 +236,6 @@ impl TreeSink for OpenCtHtmlSink {
                 parent.borrow_mut().children.insert(index, node);
             }
             NodeOrText::AppendText(text) => {
-                // 与 append 同一合并语义：前一个兄弟是文本则续写。
                 let merged = index > 0 && merge_text_into(parent.borrow().children.get(index - 1), &text);
                 if !merged {
                     let node = Rc::new(RefCell::new(SinkNode {
@@ -355,9 +315,7 @@ fn append_text(parent: &Handle, text: &str) {
     }
 }
 
-// ── 降级层：sink 树 → DomElement 种子 ────────────────────────────────
 
-/// 属性便捷视图（重复属性取首个，与浏览器一致）。
 struct Attrs<'a> {
     items: &'a [Attribute],
 }
@@ -372,7 +330,6 @@ impl Attrs<'_> {
     fn f64(&self, name: &str) -> Option<f64> {
         self.get(name).and_then(|v| v.trim().parse().ok())
     }
-    /// 全量属性（文档序）：属性选择器的匹配输入。
     fn pairs(&self) -> Vec<(String, String)> {
         self.items
             .iter()
@@ -381,7 +338,6 @@ impl Attrs<'_> {
     }
 }
 
-/// 标准层只提供原始属性；协议语义（哪些属性、怎么解释）归扩展层。
 impl hyperframes::AttrSource for Attrs<'_> {
     fn attr(&self, name: &str) -> Option<&str> {
         self.get(name)
@@ -404,8 +360,6 @@ fn has_pre_inline_style(style: Option<&str>) -> bool {
     })
 }
 
-/// CSS 折叠语义近似：连续空白序列 → 单空格；纯空白输入产出空串。
-/// `keep`（pre 语境）原样保留。
 fn collapse_ws(text: &str, keep: bool) -> String {
     if keep {
         return text.to_string();
@@ -413,8 +367,6 @@ fn collapse_ws(text: &str, keep: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pending_ws = false;
     for ch in text.chars() {
-        // U+00A0（&nbsp;）是不可折叠空格：浏览器把它渲染成一个空格字形，
-        // k3 的逐字 span 正用它占位，不能当空白折叠掉。
         if ch.is_whitespace() && ch != '\u{a0}' {
             pending_ws = !out.is_empty();
             continue;
@@ -428,12 +380,9 @@ fn collapse_ws(text: &str, keep: bool) -> String {
     out
 }
 
-/// 降级过程中的子项。
 enum Lowered {
     Element(DomElement),
-    /// 文本 run（原始空白保留，折叠/裁剪在组装时按语境做）。
     TextRun(String),
-    /// `<br>` 硬断点。
     Break,
 }
 
@@ -468,7 +417,6 @@ const CONTAINER_TAGS: &[&str] = &[
     "html",
 ];
 
-/// 文本承载标签 → CSS 层叠的 ua_tag。
 fn text_bearing_tag(tag: &str) -> Option<&'static str> {
     const TAGS: &[&str] = &[
         "p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "b", "strong", "i", "em", "u", "small",
@@ -490,13 +438,8 @@ fn is_http_url(src: &str) -> bool {
 
 struct LoweringState {
     synthetic: usize,
-    /// 合成 id 前缀：嵌套 composition 的子文档用它避开宿主的 id 命名空间。
     id_prefix: String,
-    /// 预扫描定死的改写集：与宿主已占 id 撞车的作者 id（子文档才有内容）。
-    /// 命中者整文档一致改写成 `{id_prefix}{id}`——树内、CSS 选择器同步。
     rewrite_ids: HashSet<String>,
-    /// 实际发生的改名（作者 id → 树内 id，首个分配为准）。子文档脚本文本
-    /// 的 `#id` 选择器按它同步（engine `splice_nested_hosts` 消费）。
     renames: HashMap<String, String>,
     used_ids: HashSet<String>,
     hosts: Vec<CompositionHost>,
@@ -504,11 +447,9 @@ struct LoweringState {
     css_chunks: Vec<String>,
     scripts: Vec<HtmlScript>,
     links: Vec<HtmlLink>,
-    /// `<script type="importmap">` 的 JSON 原文。
     import_map: Option<String>,
 }
 
-/// 文档里 `id="…"` 形态的作者 id 收集（预扫描输入：子文档全文）。
 fn scan_authored_ids(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
@@ -537,9 +478,6 @@ fn scan_authored_ids(text: &str) -> Vec<String> {
 impl LoweringState {
     fn assign_id(&mut self, authored: Option<&str>) -> String {
         if let Some(id) = authored.map(str::trim).filter(|s| !s.is_empty()) {
-            // 嵌套 composition：预扫描撞车的作者 id 整文档一致改写成
-            // `{prefix}{id}`（`id_prefix` 只在子文档非空，宿主文档零行为
-            // 变化）。见 `parse_html_prefixed_excluded` 的文档注释。
             let final_id = if self.rewrite_ids.contains(id) {
                 let mut candidate = format!("{}{}", self.id_prefix, id);
                 let mut n = 1;
@@ -568,7 +506,6 @@ impl LoweringState {
     }
 
     fn record_proto(&mut self, id: &str, view: &Attrs<'_>) {
-        // 协议属性的读法只有一处（扩展层）：标准层不认识 hyperframes 词汇。
         let proto = hyperframes::ElementProtocol::read(view);
         if let Some(src) = proto.composition_src.clone() {
             self.hosts.push(CompositionHost {
@@ -580,35 +517,20 @@ impl LoweringState {
     }
 }
 
-/// 解析整份文档。`fps_default` 是 data-fps 缺席时的合成帧率。
 pub fn parse_html(input: &str, fps_default: i32) -> Result<HtmlDocument> {
     parse_html_prefixed(input, fps_default, "")
 }
 
-/// 同 [`parse_html`]，但合成 id（`hf-N`/`hf-root`）带 `id_prefix`。
-///
-/// 嵌套 composition 会把子文档的树挂进宿主文档，两棵树共用一个 id 命名空间；
-/// 每个文档的合成计数都从 1 开始，直接拼接会撞 id。作者 id 不受影响
-/// （子文档脚本仍按原 id 查询自己的子树）。
 pub fn parse_html_prefixed(input: &str, fps_default: i32, id_prefix: &str) -> Result<HtmlDocument> {
     parse_html_prefixed_excluded(input, fps_default, id_prefix, &Default::default())
 }
 
-/// 同 [`parse_html_prefixed`]，外加宿主侧已占 id 集：子文档里与已占集撞车
-/// 的作者 id **整文档一致**改写成 `{id_prefix}{id}`——树内 id、CSS 文本里的
-/// id 选择器（`#foo`）同步改写，子文档脚本的查询面按 composition 根收窄、
-/// 查的是树内 face，语义不变。改写集在解析前预扫描定死（作者 id ∩ taken），
-/// 分配顺序与单文档解析逐位一致；正常工程（无撞车）零改写、零行为变化。
-///
-/// 文档内重复的作者 id（原逻辑直接合成兜底）保持原语义。
 pub fn parse_html_prefixed_excluded(
     input: &str,
     fps_default: i32,
     id_prefix: &str,
     taken: &std::collections::HashSet<String>,
 ) -> Result<HtmlDocument> {
-    // 预扫描：标记里 `id="x"` 形态的作者 id ∩ taken → 改写集（CSS 的
-    // `#x` 选择器在 css_text 出口统一改写，扫描不依赖顺序）。
     let rewrite: HashSet<String> = if id_prefix.is_empty() || taken.is_empty() {
         HashSet::new()
     } else {
@@ -641,8 +563,6 @@ pub fn parse_html_prefixed_excluded(
         import_map: None,
     };
 
-    // document → html → (head, body)。head 走同一 lower_element 通路摘取
-    // 侧通道（style/script/link），meta/title 经 SKIP_TAGS 丢弃。
     let doc_children = document.borrow().children.clone();
     let html = doc_children
         .iter()
@@ -659,10 +579,6 @@ pub fn parse_html_prefixed_excluded(
                 let kids = kid.borrow().children.clone();
                 for k in kids {
                     if tag_of(&k).as_deref() == Some("template") {
-                        // 无 body 文档里首个 `<template>` 落 "in head" 插入
-                        // 模式（hyperframes 子 composition 就是这种形态）：
-                        // 内容按 body 语义展开成顶层树，脚本/样式侧通道
-                        // 照常入袋。
                         let items = lower_children(&k, &mut state, false)?;
                         top.extend(assemble_children(items, &mut state, false, false));
                     } else if tag_of(&k).as_deref() == Some("meta") {
@@ -690,7 +606,6 @@ pub fn parse_html_prefixed_excluded(
         }
     }
 
-    // 根选择：顶层首个带 data-composition-id 的元素；否则合成根包裹全部。
     let root_id = top.iter().find_map(|el| {
         state
             .protos
@@ -707,10 +622,6 @@ pub fn parse_html_prefixed_excluded(
                 .cloned()
                 .expect("root id 来自同一列表");
             let proto = state.protos.get(&id).cloned().unwrap_or_default();
-            // 画布尺寸兜底：data-width/height 烙进根内联样式（浏览器语义里
-            // data-* 无样式效果，hyperframes 靠工程 CSS 定根尺寸；这里让根
-            // 盒几何独立于工程 CSS 是否完备）。position:relative 让绝对定位
-            // 子树锚定根盒（浏览器里锚定视口，几何等价：根在 0,0）。
             if let DomElement::Div {
                 style: inline_style,
                 ..
@@ -730,9 +641,6 @@ pub fn parse_html_prefixed_excluded(
                 "fps": proto.fps.unwrap_or(fps_default as f64) as i64,
                 "duration": proto.duration.unwrap_or(3.0),
             });
-            // 顶层文档渲染整个 body：根 composition 之外的 body 级兄弟（字幕/
-            // 媒体 clip）同样上屏，有兄弟时合成 body 根承载全部。子文档只挂
-            // 内层根（hyperframes inlineSubCompositions 同语义）。
             let root = if state.id_prefix.is_empty() && top.len() > 1 {
                 let children = top
                     .into_iter()
@@ -776,22 +684,12 @@ pub fn parse_html_prefixed_excluded(
         }
     };
 
-    // CSS 的 id 选择器（`#foo`）与改写后的树内 id 同步：只在改写集非空的
-    // 子文档里发生，宿主文档零开销。匹配词边界——`#foot` 不吃 `#footer`
-    // （改写集里的 id 都是完整 token）。
     let css_text = state.css_chunks.join("\n");
     let css_text = rewrite_css_ids(css_text, &state.rewrite_ids, &state.id_prefix);
-    // 子文档（带前缀）的文档级裸选择器改指子文档根：hyperframes 挂载子
-    // composition 时 `html`/`body`/`:root` 落到 composition 自己的盒，不改
-    // 宿主 body（compositionScoping.ts 的 scopeRootSelectors）。宿主文档不动。
     let css_text = match (&root, state.id_prefix.is_empty()) {
         (Some(root), false) => rewrite_document_selectors(css_text, root.id()),
         _ => css_text,
     };
-    // 伪元素规则在 css_text 定稿（含子文档 id 改写）后抽取：宿主选择器
-    // 与树内 id 一致。命中宿主的伪节点在此**直接合成进树**（::before 首
-    // 插 / ::after 尾插，声明走 inline style 通道）——下游 JSON/JSONL/
-    // dom/布局/渲染全链按普通 Div 对待，零改动。
     let pseudo_rules = extract_pseudo_rules(&css_text);
     let root = root.map(|r| apply_pseudo_rules(r, &pseudo_rules));
 
@@ -810,14 +708,6 @@ pub fn parse_html_prefixed_excluded(
     })
 }
 
-/// 递归合成伪元素节点。同宿主同伪类型的多条规则按文档序合并声明
-/// （`decls1;decls2`，inline 通道后者胜 = 级联源序语义）。
-///
-/// host 支持后代（空白）与子代（`>`）组合器：右起 compound 命中元素
-/// 自身，其余沿祖先链回溯（`#f4-root .resp ul li::before` 的弹点）。
-/// `content` 判定任一命中规则生成盒即合成（`content:none`/缺省的 reset
-/// 规则天然不触发）；`content:"文本"` 只按生成空盒处理，文本本身在
-/// dom 构建期由 [`crate::parse::dom`] 的伪子盒富化通道补 P 文本子节点。
 fn apply_pseudo_rules(el: DomElement, rules: &[PseudoRuleRaw]) -> DomElement {
     fn walk(el: DomElement, rules: &[PseudoRuleRaw], path: &mut Vec<CssNodeInfo>) -> DomElement {
         let DomElement::Div {
@@ -897,8 +787,6 @@ fn apply_pseudo_rules(el: DomElement, rules: &[PseudoRuleRaw]) -> DomElement {
     walk(el, rules, &mut path)
 }
 
-/// 宿主选择器匹配：尾部 compound 命中元素自身，前面的 compound 按组合器
-/// 沿 `ancestors`（由外到内）右起回溯。空选择器、悬空组合器不命中。
 pub(crate) fn pseudo_host_matches(
     host: &str,
     id: &str,
@@ -910,7 +798,6 @@ pub(crate) fn pseudo_host_matches(
     if host.is_empty() {
         return false;
     }
-    // `>` 归一成独立 token，其余按空白切（`a>b` 与 `a > b` 等价）。
     let norm = host.replace('>', " > ");
     let tokens: Vec<&str> = norm.split_whitespace().collect();
     let Some(last) = tokens.last() else {
@@ -951,7 +838,6 @@ pub(crate) fn pseudo_host_matches(
     true
 }
 
-/// 空类串按无类处理（`compound_matches` 的 `None` 语义）。
 fn non_empty(classes: &str) -> Option<&str> {
     if classes.is_empty() {
         None
@@ -960,7 +846,6 @@ fn non_empty(classes: &str) -> Option<&str> {
     }
 }
 
-/// 单个 compound（`#id`/`.a.b`/`tag`/`*` 混合）匹配：所有部分必须命中。
 fn compound_matches(host: &str, id: &str, class: Option<&str>, tag: &str) -> bool {
     let classes: ahash::HashSet<&str> = class.unwrap_or("").split_whitespace().collect();
     let mut has_part = false;
@@ -1010,9 +895,6 @@ fn compound_matches(host: &str, id: &str, class: Option<&str>, tag: &str) -> boo
     has_part
 }
 
-/// `content` 声明是否生成盒：引号值（`""`/`"x"`）生成；`none`/`normal`/
-/// 缺省/函数值（`attr(..)` 等）不生成。取**首个** content 声明（语料的
-/// 伪规则单值）。
 fn content_generates_box(decls: &str) -> bool {
     let lower = decls.to_ascii_lowercase();
     let Some(pos) = lower.find("content:") else {
@@ -1030,37 +912,17 @@ fn content_generates_box(decls: &str) -> bool {
     !matches!(value, "" | "none" | "normal")
 }
 
-/// 一条 `::before`/`::after` 伪元素规则（文本级，声明原样留存）。
 #[derive(Debug, Clone)]
 pub struct PseudoRuleRaw {
-    /// 宿主选择器（去尾 `::before`/`::after` 后的文本，如 `#ou-root`、
-    /// `.resp ul li`）。dom 端匹配：简单复合（id/class/tag 单 compound）
-    /// 精确匹配；带组合器/通配的形态不命中（语料里此类是无 `content`
-    /// 的 box-sizing reset，天然不生成盒）。
     pub host: String,
     pub pseudo: &'static str,
-    /// 声明块原文（`{`…`}` 内部，含尾 `}` 前）。走 inline style 通道。
     pub decls: String,
 }
 
-/// 从 css 文本抽出 `::before`/`::after` 规则（lightningcss 侧这些分支
-/// 照旧被 supported_selectors 丢弃，此处是补充载体）。文本级扫描与
-/// [`rewrite_document_selectors`] 同一骨架：`{` 前看 prelude，prelude 按
-/// `,` 拆选择器列表，伪元素项单独抽出（宿主 + 声明块原文）。声明走
-/// inline style 通道进伪节点，级联/绘制零改动。
-///
-/// 限制（语料核对后留档）：`content:none`/缺省在 dom 端拦下（不生成盒，
-/// `#x *::before` 的 reset 规则因此天然跳过）；带组合器宿主（
-/// `.resp ul li::before` 的弹点）不合成，挂账。
 fn extract_pseudo_rules(css: &str) -> Vec<PseudoRuleRaw> {
     extract_pseudo_rules_with(css, false)
 }
 
-/// dom 构建期的宽松抽取：在 parse 期规则之外再认老式单冒号
-/// `:before`/`:after`（CSS 2.1 语法，组件库样式表的常见写法，lil-gui
-/// 即 `.title:before`）与 `::-webkit-slider-thumb`（range 拇指的作者
-/// 自定义通道）。parse 期不用它——静态树上的单冒号规则历史行为是
-/// 不合成，保持不动。
 pub(crate) fn extract_pseudo_rules_lenient(css: &str) -> Vec<PseudoRuleRaw> {
     extract_pseudo_rules_with(css, true)
 }
@@ -1070,13 +932,11 @@ fn extract_pseudo_rules_with(css: &str, lenient: bool) -> Vec<PseudoRuleRaw> {
     let mut from = 0usize;
     while let Some(brace) = css[from..].find('{') {
         let open = from + brace;
-        // prelude：上一个 `}`/`;` 之后到 `{`。
         let prelude_start = css[..open]
             .rfind(|c| c == '}' || c == ';')
             .map(|i| i + 1)
             .unwrap_or(0);
         let prelude = &css[prelude_start..open];
-        // 配对 `}`（字符串/注释里的花括号在语料声明里不出现，单层扫描够用）。
         let Some(close_rel) = css[open..].find('}') else {
             break;
         };
@@ -1099,10 +959,6 @@ fn extract_pseudo_rules_with(css: &str, lenient: bool) -> Vec<PseudoRuleRaw> {
     out
 }
 
-/// `sel` 以 `::before`/`::after` 结尾时返回 (宿主选择器, 伪元素名)。
-/// 大小写不敏感（CSS 伪元素名不区分）。`lenient` 额外认老式单冒号
-/// `:before`/`:after`（语料全是双冒号，单冒号形态与伪类选择器在文本级
-/// 有歧义，仅 dom 构建期放宽）。
 fn split_pseudo_selector(sel: &str, lenient: bool) -> Option<(&str, &'static str)> {
     let lower = sel.to_ascii_lowercase();
     if lower.ends_with("::after") {
@@ -1120,8 +976,6 @@ fn split_pseudo_selector(sel: &str, lenient: bool) -> Option<(&str, &'static str
     }
 }
 
-/// CSS 文本里的 id 选择器改写：`#old` → `#prefixold`。只在改写集非空时有
-/// 差异。词边界 = 后随字符不是 ident 字符（字母/数字/`-`/`_`）。
 fn rewrite_css_ids(css: String, rewrite: &HashSet<String>, prefix: &str) -> String {
     if rewrite.is_empty() || prefix.is_empty() {
         return css;
@@ -1150,9 +1004,6 @@ fn rewrite_css_ids(css: String, rewrite: &HashSet<String>, prefix: &str) -> Stri
     out
 }
 
-/// 选择器列表里的裸 `html`/`body`/`:root` → `#root_id`。prelude = 上一个
-/// `{`/`}`/`;` 之后到下一个 `{` 的文本；只有命中时才重组，其余字节不动。
-/// 复合形态（`body .x`）不在覆盖面内（与 hyperframes 一致只认裸形态）。
 fn rewrite_document_selectors(css: String, root_id: &str) -> String {
     let is_document = |s: &str| {
         let t = s.trim();
@@ -1196,7 +1047,6 @@ fn rewrite_document_selectors(css: String, root_id: &str) -> String {
     out
 }
 
-/// 按顶层逗号切选择器列表（括号/方括号内的逗号不切）。
 fn split_selector_list(s: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0i32;
@@ -1216,12 +1066,6 @@ fn split_selector_list(s: &str) -> Vec<&str> {
     parts
 }
 
-/// 子 composition 样式作用域（hyperframes compiler `scopeCssToComposition`
-/// 同语义）：每条样式规则的每个选择器前缀 `{scope} `（后代组合子），子文档
-/// 样式只在宿主子树内生效——各场景同名类（variables 的 `.glass-card` 在
-/// scene-02/04/06 各有定义）不再按源序互相覆盖。裸 `*` 保持全局；
-/// `@keyframes`/`@font-face` 等体内与嵌套规则不动，`@media`/`@supports` 等
-/// 分组体内照常收窄。改写过的 prelude 丢弃注释，其余字节不动。
 pub fn scope_composition_css(css: &str, scope: &str) -> String {
     #[derive(Clone, Copy, PartialEq)]
     enum Block {
@@ -1247,10 +1091,6 @@ pub fn scope_composition_css(css: &str, scope: &str) -> String {
             }
             b'{' => {
                 let prelude = &css[from..i];
-                // 分类用去注释视图：注释被扫描器跳过但不推进 from，紧贴
-                // @规则 的注释会混进 prelude——`/* … */ @font-face` 被误判
-                // 成样式规则加了作用域前缀，整条 @font-face 变非法 CSS
-                // （Copernicus 断链的根因）。
                 let mut plain = String::with_capacity(prelude.len());
                 let mut rest = prelude;
                 while let Some(p) = rest.find("/*") {
@@ -1334,7 +1174,6 @@ fn tag_of(handle: &Handle) -> Option<String> {
     }
 }
 
-/// 元素的降级入口：侧通道标签在任意层级被拦截；返回 None = 不产树节点。
 fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<DomElement>> {
     let (tag, attrs) = {
         let node = handle.borrow();
@@ -1346,7 +1185,6 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
         }
     };
 
-    // 侧通道（任意层级：嵌套 composition 的 style/script 都在 template 里）。
     match tag.as_str() {
         "style" => {
             let text = collect_text(handle);
@@ -1359,8 +1197,6 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
                 .get("type")
                 .map(|t| t.trim().to_ascii_lowercase())
                 .unwrap_or_default();
-            // importmap 是数据块：JSON 原文收进 import_map（engine 消费），
-            // 不进执行序列（classic eval 对 JSON 报 SyntaxError）。
             if ty == "importmap" {
                 let text = collect_text(handle);
                 if !text.trim().is_empty() {
@@ -1368,8 +1204,6 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
                 }
                 return Ok(None);
             }
-            // HTML 规范:type 缺省 / text|application javascript 才是可执行
-            // 脚本;其余数据块跳过（JSON-LD 等）。
             let is_js = ty.is_empty() || ty.ends_with("/javascript") || ty == "text/ecmascript";
             let is_module = ty == "module";
             if !is_js && !is_module {
@@ -1413,7 +1247,6 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
     let view = Attrs { items: &attrs };
     let pre = is_pre_tag(&tag) || has_pre_inline_style(view.get("style"));
 
-    // 协议属性记录 + id 分配（先于子树：合成 id 的计数顺序 = 文档序）。
     let id = state.assign_id(view.get("id"));
     state.record_proto(&id, &view);
 
@@ -1428,16 +1261,10 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
 
     let inline_style = view.get("style").map(str::to_string);
     let class = view.get("class").map(str::to_string);
-    // 协议属性一次性读出（扩展层）：时间窗 / 媒体相位 / 着色矩阵。
     let proto = hyperframes::ElementProtocol::read(&view);
     let duration = proto.duration;
 
     let element = match tag.as_str() {
-        // opencat 特色节点：timeline / transition。JSX 通道原生产出
-        // DomElement::Timeline / Transition；标准 HTML 通道此前把它们降为
-        // Div，使 dist 工程无法表达时间轴语义。在此补齐。<timeline> 的直接子
-        // 是场景，其间可穿 <transition>；解析期 build_node 会展开为
-        // Timeline 节点。`tl` 作为旧产物兼容别名保留。
         "timeline" | "tl" => DomElement::Timeline {
             id,
             class,
@@ -1475,9 +1302,6 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
             query: None,
             query_count: None,
             aspect_ratio: None,
-            // `width`/`height` 属性是 HTML 呈现提示：不影响 CSS 尺寸的优先级，
-            // 只补素材没有的内在尺寸（`<img width="140">` 的 SVG 素材自带
-            // 32px，缺这条就按 32px 排版，光标只剩一个点）。
             width: view.f64("width").map(|v| v as f32),
             height: view.f64("height").map(|v| v as f32),
             duration,
@@ -1537,8 +1361,6 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
             attrs: view.pairs(),
         },
         _ => {
-            // 文本承载标签：无元素子节点时直接承载 text；混合内容近似为
-            // Div 承载（子项含合成 P），身份属性（id/class/style）保留。
             if let Some(tag_name) = text_bearing_tag(&tag)
                 && let Some(text) = own_text
                 && !text.is_empty()
@@ -1573,13 +1395,9 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
                     class,
                     style: inline_style,
                     duration,
-                    // 可见窗协议（section/div 通用 fallback 路径）：k3 的
-                    // 场景容器全走这里，clip window 语义靠它。
                     data_start: proto.start,
                     data_duration: proto.duration,
-                    // 真标签名进级联（section/button/li… 的 tag 选择器）。
                     ua_tag: Some(tag),
-                    // 原文属性进级联（`[data-composition-id="…"]` 等）。
                     attrs: view.pairs(),
                     children,
                 }
@@ -1589,8 +1407,6 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
     Ok(Some(element))
 }
 
-/// 子节点降级：文本累积成 run，元素经 lower_element，`<br>` 成 Break，
-/// template 内容透明展开。`pre` 语境（父元素 white-space:pre）保留原始空白。
 fn lower_children(handle: &Handle, state: &mut LoweringState, pre: bool) -> Result<Vec<Lowered>> {
     let node = handle.borrow();
     let contents = match &node.data {
@@ -1616,8 +1432,6 @@ fn lower_children(handle: &Handle, state: &mut LoweringState, pre: bool) -> Resu
             SinkData::Comment => {}
             SinkData::Element { .. } => {
                 if tag_of(&kid).as_deref() == Some("br") {
-                    // 断点切开累积器：先 flush 已积累的 run，否则后续文本
-                    // 续接到同一累积器，`needs<br>different` 粘成一词。
                     if acc_dirty {
                         items.push(Lowered::TextRun(std::mem::take(&mut text_acc)));
                         acc_dirty = false;
@@ -1625,11 +1439,6 @@ fn lower_children(handle: &Handle, state: &mut LoweringState, pre: bool) -> Resu
                     items.push(Lowered::Break);
                     continue;
                 }
-                // `<template>` 内容透明展开：hyperframes 把整个子 composition
-                // 包在 template 里（浏览器里内容惰性，runtime importNode 克隆
-                // 进宿主后才活）。html5ever 把内容放独立 fragment，本函数被
-                // 传 template 句柄时走 template_contents——递归展开即可让
-                // 树/样式/脚本三条侧通道都收到内容。
                 if tag_of(&kid).as_deref() == Some("template") {
                     for item in lower_children(&kid, state, pre)? {
                         if acc_dirty {
@@ -1659,8 +1468,6 @@ fn lower_children(handle: &Handle, state: &mut LoweringState, pre: bool) -> Resu
     Ok(items)
 }
 
-/// Lowered 列表 → DomElement 子项列表：文本 run 包合成 P（首位裁头、
-/// 末位裁尾、纯空白丢弃；pre 语境原样），Break 成合成 P("\n")。
 fn assemble_children(
     items: Vec<Lowered>,
     state: &mut LoweringState,
@@ -1674,12 +1481,6 @@ fn assemble_children(
             Lowered::Element(el) => out.push(el),
             Lowered::TextRun(raw) => {
                 let mut text = collapse_ws(&raw, pre);
-                // 行内元素的首尾空白不能裁：`<span> token</span>` 的空格在浏览器
-                // 里参与行内排版（k3 的「Every token」空格就在第二个 span 里）。
-                // 块容器只裁首个 run 的头、末个 run 的尾（行首行尾）；与行内兄弟
-                // 相邻的边界空白折成一个空格保留（`figma <span>motion</span>
-                // works`），纯空白 run 同理成单空格——非行内流容器在 dom.rs
-                // 丢弃它（flex/块子项之间的空白不产盒）。
                 if !pre {
                     let keep_lead = inline || index != 0;
                     let keep_trail = inline || index != last;
@@ -1713,8 +1514,6 @@ fn assemble_children(
             }
             Lowered::Break => {
                 let id = state.assign_id(None);
-                // ua_tag="br" 是行内流分行的标记（dom.rs `line_break`）：文本
-                // "\n" 经 JS DOM 往返会被首尾空白裁剪吞掉，uaTag 原样回传。
                 out.push(DomElement::P {
                     id,
                     class: None,
@@ -1730,10 +1529,6 @@ fn assemble_children(
     out
 }
 
-/// 文本承载元素的自有文本：run 序列合并（首末裁剪，内部保单空格）。
-/// `<br>` 段落分隔：每段独立折叠再以 '\n' 相接——`needs<br>different`
-/// 的 br 前后无空白，兼作断行与词分隔，整段折叠会把它吃成粘连词；
-/// '\n' 由 cosmic 排版当硬换行。
 fn collect_inline_text(items: &[Lowered], keep_raw: bool, trim: bool) -> String {
     let mut segs: Vec<String> = vec![String::new()];
     for item in items {
@@ -1757,10 +1552,6 @@ fn collect_inline_text(items: &[Lowered], keep_raw: bool, trim: bool) -> String 
     if trim {
         return joined.trim().to_string();
     }
-    // 行内元素保留首尾空白（`<span> token</span>` / `<span>token </span>`
-    // 的空格参与行内排版）：collapse_ws 把首尾空白折叠丢弃，这里按原串
-    // 各补回一个空格。只认可折叠空白——`&nbsp;`（U+00A0）collapse_ws
-    // 原样保留，不算，否则会多补一个普通空格。
     let foldable = |c: char| c.is_whitespace() && c != '\u{a0}';
     let mut text = joined;
     if items
@@ -1778,7 +1569,6 @@ fn collect_inline_text(items: &[Lowered], keep_raw: bool, trim: bool) -> String 
     text
 }
 
-/// `<video>`/`<audio>` 的源：src 属性优先，其次首个 `<source>` 子元素。
 fn video_source(handle: &Handle, view: &Attrs<'_>) -> Option<String> {
     if let Some(src) = view.get("src").filter(|s| !s.is_empty()) {
         return Some(src.to_string());
@@ -1809,8 +1599,6 @@ fn first_source_child(handle: &Handle) -> Option<String> {
     None
 }
 
-/// SVG/math 子树回序列化（Foreign 内容属性名大小写已由 html5ever 修正），
-/// 产出 usvg 可解析的近似 XML。
 fn serialize_subtree(handle: &Handle) -> String {
     let node = handle.borrow();
     match &node.data {
@@ -1857,16 +1645,10 @@ fn xml_escape(text: &str, attr: bool) -> String {
     out
 }
 
-// ---- SVG 内部元素的页面 CSS 绘制属性注入 -------------------------------
 
-/// svg 绘制属性清单（与 `css/to_node_style.rs` 的 `svg_paint_css` 留底
-/// 同一套）：只有这些值得往内部元素的 style 属性里注入。
 fn is_svg_paint_property(prop: &lightningcss::properties::Property<'static>) -> bool {
     use lightningcss::properties::PropertyId;
     use lightningcss::traits::ToCss;
-    // lightningcss 不认识的 SVG 表现属性落在 Custom(Unknown(…))：
-    // text-anchor 决定文本布局的锚点（usvg 的 presentation 属性），
-    // 不注入则逐字定位的标题按 start 排、字距错位。
     if let PropertyId::Custom(name) = prop.property_id()
         && let Ok(name) = name.to_css_string(lightningcss::printer::PrinterOptions::default())
         && name == "text-anchor"
@@ -1886,21 +1668,12 @@ fn is_svg_paint_property(prop: &lightningcss::properties::Property<'static>) -> 
             | PropertyId::StrokeMiterlimit
             | PropertyId::StrokeDasharray
             | PropertyId::StrokeDashoffset
-            // 不透明度也注入：语料用 CSS opacity:0 停驻「未画」基准态，
-            // 脚本补间再按帧改写（内联/脚本写过的属性注入时跳过，见下）。
             | PropertyId::Opacity
-            // 文本系：usvg 解析期做文本布局（font/字号/字重决定字形与
-            // 排版），页面 CSS 的 `.wm text{font-family;font-weight;
-            // font-size}` 不注入，`<text>` 落默认小字号——codex 字标
-            // 「字母成一排小点」的根因。text-anchor 同为文本布局输入。
             | PropertyId::FontFamily
             | PropertyId::FontSize
             | PropertyId::FontWeight
             | PropertyId::FontStyle
             | PropertyId::LetterSpacing
-            // CSS filter：usvg 把 presentation 属性的 filter 函数列表
-            // （drop-shadow()/blur() 等）编译成 filter 链；不注入则白字
-            // 落在白底上不可见（codex headline `#hl text{filter:drop-shadow…}`）。
             | PropertyId::Filter(..)
     )
 }
@@ -1913,18 +1686,11 @@ fn markup_unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// svg 内部元素绘制注入的现场：样式表 + 宿主 DomElement 祖先链（近→远）。
-/// build 期挂在 [`crate::parse::primitives::Svg`] 节点上，resolve 期在脚本
-/// markup 覆盖落地之后再注入——覆盖 markup 由 JS 侧重序列化，不带页面层叠。
 pub struct SvgInnerPaintCtx {
     pub sheet: std::sync::Arc<crate::css::CssStylesheet>,
     pub host_ancestors: std::sync::Arc<Vec<(String, String, String, Vec<(String, String)>)>>,
 }
 
-/// markup 单遍扫描：起始标签处解析 tag/id/class/属性表，跑级联匹配，把
-/// 命中的绘制声明并进 style 属性后原样发出；其余文本逐字复制。祖先链
-/// 供后代选择器回溯（`.pchart .pfill`）；兄弟链不追踪（语料近似，与
-/// cascade 的 HTML 通道同口径）。
 pub(crate) fn inject_markup_paint(
     markup: &str,
     sheet: &crate::css::CssStylesheet,
@@ -1937,14 +1703,11 @@ pub(crate) fn inject_markup_paint(
     let mut out = String::with_capacity(markup.len() + 128);
     let mut ancestors: Vec<(String, String, String, Vec<(String, String)>)> =
         host_ancestors.to_vec();
-    // markup 的第一个绘制元素是 svg 根：根上页面 CSS 的 opacity 由渲染树
-    // DisplayNode 层应用（见下方过滤），注入只服务子元素。
     let mut at_root = true;
     let bytes = markup.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] != b'<' {
-            // 文本或 '<' 后的非标签残段：找到下一个 '<' 整段复制。
             let next = markup[i..].find('<').map_or(markup.len(), |at| i + at);
             out.push_str(&markup[i..next]);
             i = next;
@@ -1962,14 +1725,12 @@ pub(crate) fn inject_markup_paint(
             }
             continue;
         }
-        // `<!`/`<?`：原样复制整段。
         if bytes[i + 1] == b'!' || bytes[i + 1] == b'?' {
             let next = markup[i..].find('>').map_or(markup.len(), |at| i + at + 1);
             out.push_str(&markup[i..next]);
             i = next;
             continue;
         }
-        // 起始标签：tag 名 + 属性表，直至 '>' 或 '/>'。
         let tag_start = i + 1;
         let mut j = tag_start;
         while j < bytes.len()
@@ -1980,8 +1741,6 @@ pub(crate) fn inject_markup_paint(
         {
             j += 1;
         }
-        // 匹配用小写（HTML 通道约定）；序列化保留原文——SVG 是大小写敏感
-        // 的 XML，linearGradient 小写后 usvg 拒绝解析。
         let tag = markup[tag_start..j].to_string();
         let tag_lower = tag.to_ascii_lowercase();
         let mut attrs: Vec<(String, String)> = Vec::new();
@@ -2068,8 +1827,6 @@ pub(crate) fn inject_markup_paint(
                 query_container: None,
                 ..SelectorContext::default()
             };
-            // 现有 style 里的属性名（小写）：内联/脚本写过的属性优先于
-            // 注入的样式表声明（与浏览器层叠一致），注入只补缺。
             let have: ahash::HashSet<String> = attrs
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("style"))
@@ -2085,13 +1842,6 @@ pub(crate) fn inject_markup_paint(
                 if !is_svg_paint_property(&applied.property) {
                     continue;
                 }
-                // 根元素的 opacity 不能注入：它由渲染树 DisplayNode 层承担
-                // （CSS 声明与脚本 mutation 同层叠加，补间按帧生效）。注入
-                // 进 markup 会被 usvg 读成 group opacity（内层 SaveLayer），
-                // 与外层双重应用；且脚本对 svg 根的补间写在 store（根 face
-                // 无 __svgNode，不走 markup 重写），永远推翻不了烤死的值
-                // ——figma act9 光标的 opacity 恒 0 全黑即此。子元素没有
-                // 渲染树节点，markup 注入是唯一通道，opacity 照旧。
                 if at_root && matches!(applied.property.property_id(), PropertyId::Opacity) {
                     continue;
                 }
@@ -2122,7 +1872,6 @@ pub(crate) fn inject_markup_paint(
             at_root = false;
         }
 
-        // 重新序列化起始标签（属性值已按标记转义回去）。
         out.push('<');
         out.push_str(&tag);
         for (k, v) in &attrs {
@@ -2137,9 +1886,6 @@ pub(crate) fn inject_markup_paint(
         } else {
             out.push('>');
             if !self_closing {
-                // 祖先链近→远（[0] = 父）：markup 扫描是外层先入栈，插入到
-                // 链首才是「更近的祖先」。追加到尾部会让子选择器回溯方向
-                // 反掉——两级以上选择器（作用域前缀 + 类）永不命中。
                 ancestors.insert(0, (tag_lower, id, class, attrs));
             }
         }
@@ -2148,7 +1894,6 @@ pub(crate) fn inject_markup_paint(
     out
 }
 
-/// 深度优先拼接元素子树的文本（含模板内容）。
 fn collect_text(handle: &Handle) -> String {
     let mut out = String::new();
     let node = handle.borrow();

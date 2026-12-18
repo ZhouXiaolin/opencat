@@ -23,11 +23,8 @@ fn render_transition_overlay(
 
     match &transition.kind {
         TransitionKind::Fade => {
-            // Alpha blends into the SaveLayer created in render_timeline
         }
         TransitionKind::Cut => {
-            // No effect: the incoming scene is already drawn over the outgoing
-            // one by the compositor.
         }
         TransitionKind::Slide(dir) => {
             let (dx, dy) = slide_offset(dir, bounds, 1.0 - p);
@@ -191,7 +188,6 @@ pub fn render_timeline(ctx: &mut RenderCtx, item: &TimelineDisplayItem) -> Resul
         let bounds = item.bounds;
         let rect4 = rect_to_rect4(kurbo_rect(bounds));
 
-        // Solid white backdrop for transition compositing
         let paint = PaintSpec::fill_aa(FillSpec::Solid([1.0; 4]));
         let paint_id = ctx.builder.intern_paint(paint);
 
@@ -232,7 +228,6 @@ pub fn render_timeline(ctx: &mut RenderCtx, item: &TimelineDisplayItem) -> Resul
     Ok(())
 }
 
-// ── Transition ───────────────────────────────────────────────────────
 
 const LIGHT_LEAK_MASK_SKSL: &str = r#"
 uniform float evolveProgress;
@@ -430,7 +425,6 @@ pub(crate) fn render_light_leak_transition(
     }
 }
 
-// ── GL Transition ──────────────────────────────────────────────────────────
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -508,7 +502,6 @@ pub(crate) fn render_gl_transition(
     });
 }
 
-// ── Bitmap ───────────────────────────────────────────────────────────
 
 #[cfg(feature = "profile")]
 use tracing::{Level, event, span};

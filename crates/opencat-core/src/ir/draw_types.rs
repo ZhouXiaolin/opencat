@@ -1,59 +1,36 @@
-/// Index into the frame paint table (DrawOpFrame.paints).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PaintId(pub u32);
 
-/// Index into the frame path table (DrawOpFrame.paths).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PathId(pub u32);
 
-/// Index into DrawOpFrame.byte_ranges for variable-length byte data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BytesRangeId(pub u32);
 
-/// Index into FrameMediaPlan.runtime_effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EffectId(pub u32);
 
-/// A range into the child table (DrawOpFrame.children).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ChildRange {
     pub start: u32,
     pub len: u32,
 }
 
-/// Reference to a cached DrawOp range within the current frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DrawOpRange {
     pub start_op: u32,
     pub op_len: u32,
 }
 
-/// Index into DrawOpFrame.subtrees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SubtreeId(pub u32);
 
-/// Generic range into a side table: (start, len).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TableRange {
     pub start: u32,
     pub len: u32,
 }
 
-/// Reference to an image source.
-///
-/// - [`ImageRef::Static`] — an external (host-fetched) image asset, by canonical id.
-/// - [`ImageRef::VideoFrame`] — a host-decoded video frame, by canonical id + the
-///   authoritative `time_micros`.
-/// - [`ImageRef::Generated`] — a core-rasterized image (e.g. color-emoji bitmap
-///   glyph). RGBA for the current frame is in
-///   [`FrameMediaPlan::generated_images`](super::FrameMediaPlan); `id` is the
-///   stable cache key hosts use for platform image reuse.
-///
-/// A video frame reference carries only the canonical `AssetId` and the
-/// authoritative target `time_micros`. It intentionally does NOT carry a
-/// source `frame_index`: composition frame index is not source video frame
-/// index, and host decoders resolve frames from `time_micros` using their
-/// own seek/keyframe/cache strategy.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ImageRef {
     Static {
@@ -63,33 +40,20 @@ pub enum ImageRef {
         asset_id: String,
         time_micros: u64,
     },
-    /// A core-generated image (color emoji). Full RGBA for this frame is in
-    /// [`FrameMediaPlan::generated_images`](super::FrameMediaPlan); `id` is
-    /// the deterministic glyph cache key. Hosts never re-parse fonts for this.
     Generated {
         id: super::generated_image::GeneratedImageId,
     },
-    /// Encoded (PNG/JPEG/...) bytes interned in the frame's byte table. Core
-    /// is a pure protocol layer: it forwards the bytes untouched and the
-    /// engine owns decoding (and any resampling), same split as `Static`.
     Encoded {
         data: BytesRangeId,
     },
 }
 
-/// Persistent runtime effect metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EffectRef {
     pub hash: u64,
     pub sksl: String,
 }
 
-/// Frame-local resource reference used by side tables.
-///
-/// Video frames are not represented here: they are identified by
-/// `ImageRef::VideoFrame { asset_id, time_micros }` in the draw op stream and
-/// collected into `FrameMediaPlan.video_frames`. A source `frame_index` is
-/// intentionally not part of any resource identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ResourceRef {
     StaticImage(String),
@@ -247,9 +211,6 @@ impl std::hash::Hash for PathOp {
     }
 }
 
-/// Path fill type for EncodedPath.
-/// Intentionally separate from crate::canvas::FillType to keep the draw IR
-/// module independent of platform-specific canvas types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FillType {
     #[default]
@@ -257,14 +218,12 @@ pub enum FillType {
     EvenOdd,
 }
 
-/// An encoded path stored in the frame path table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EncodedPath {
     pub fill_type: FillType,
     pub ops: Vec<PathOp>,
 }
 
-/// Child reference for RuntimeEffect inputs.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RuntimeEffectChildRef {
     Image(ImageRef),
@@ -273,10 +232,6 @@ pub enum RuntimeEffectChildRef {
     Shader(ShaderSpec),
 }
 
-/// Deferred child reference recorded by `DrawOp::ScriptRuntimeEffect`.
-/// `PictureSubtree` carries a canvas owner id rather than a `DrawOpRange`,
-/// because the range cannot be materialised until the subtree ops are emitted
-/// into the main builder during `render_draw_script` expansion.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptRuntimeEffectChild {
     Image(ImageRef),
@@ -298,10 +253,6 @@ impl std::hash::Hash for ScriptRuntimeEffectChild {
     }
 }
 
-/// IR-native shader specification for draw encoding.
-/// Note: This is separate from crate::canvas::paint::ShaderSpec to avoid coupling
-/// the draw IR to the canvas paint types. It uses a simpler encoding-oriented shape
-/// (tuple colors instead of separate stops/colors vectors, no tile_mode).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShaderSpec {
     pub shader_type: ShaderType,

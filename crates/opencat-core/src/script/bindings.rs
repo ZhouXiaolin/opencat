@@ -1,80 +1,12 @@
-//! ── All JS bindings in one place ─────────────────────────────────────
-//!
-//! Every JS → Rust binding used by the script engine is defined here.
-//! To add a new binding, write ONE entry below in the right section.
-//! The core dispatcher (`script::dispatch::dispatch_binding`) handles the
-//! rest automatically; engine / web only register a single native entry
-//! point and route by name through this table.
-//!
-//! ── Four categories ──────────────────────────────────────────────────
-//!
-//! | category | body injection         | typical use                          |
-//! |----------|------------------------|--------------------------------------|
-//! | `node`   | `$rec`, `$id`          | set a style property on a node       |
-//! | `cmd`    | `$store: &mut ...`     | mutate store state (animate/morph)   |
-//! | `qry`    | `$store: &...`         | read store state, return a value     |
-//! | `pure`   | —                      | no store, pure computation           |
-//!
-//! ── Body rules ───────────────────────────────────────────────────────
-//!
-//! **node**  — body evaluates to `()` (use `.into_anyhow()` internally).
-//!             Use `return Err(anyhow::anyhow!(...))` for early errors.
-//!
-//! **cmd/qry/pure** — body must evaluate to `anyhow::Result<T>`.
-//!             Infallible: `Ok(value)`
-//!             Fallible:  `expr.ok_or_else(|| anyhow::anyhow!(...))`
-//!
-//! **All** — `$crate::` resolves to `opencat_core`.
-//!           Inside the body, `?` works for `anyhow::Error` conversions.
-//!
-//! ── How to add a new binding ─────────────────────────────────────────
-//!
-//! 1. Find the right section below (node / cmd / qry / pure)
-//! 2. Copy an existing line and fill in the name, params, and body
-//! 3. New types referenced unqualified in a body must be imported in
-//!    `script/dispatch.rs` — the expansion site where names resolve
-//!
-//! Examples:
-//! ```ignore
-//! // node — simplest form (no braces, single expression)
-//! $binding! { node $rec $id record_foo ($id: &str, v: f32) $rec . record_foo($id, v) }
-//!
-//! // node — with logic (braces, multi-statement)
-//! $binding! { node $rec $id record_foo ($id: &str, v: String) {
-//!     let parsed = parse_foo(&v);
-//!     $rec . record_foo($id, parsed);
-//! }}
-//!
-//! // cmd — returns a value
-//! $binding! { cmd $store do_something (x: f32) -> i32 {
-//!     Ok($store.do_something(x))
-//! }}
-//!
-//! // qry — read-only, returns a value
-//! $binding! { qry $store get_something (handle: i32) -> f32 {
-//!     Ok($store.get_something(handle))
-//! }}
-//!
-//! // pure — no store at all
-//! $binding! { pure compute_value (input: f32) -> f32 {
-//!     Ok(input * 2.0)
-//! }}
-//! ```
-//!
-//! Consumed in `script/dispatch.rs` with two auxiliary macros: `handle`
-//! (name dispatch inside `dispatch_binding`) and `emit` (JS shim text in
-//! `binding_shim_js`). Entry order is irrelevant — dispatch matches by name.
 
 #[macro_export]
 macro_rules! for_each_binding {
     ($rec:ident $id:ident $store:ident $binding:ident) => {
-        // ── Node: unified style write（样式写唯一入口，html/jsx 垫片共用）────
 
         $binding! { node $rec $id write_style_value ($id: &str, property: String, value: serde_json::Value) {
             $rec . write_style_value($id, &property, value);
         }}
 
-        // ── Node: canvas commands（context2d / canvas_api 垫片的 `__canvas_*` 面）
 
         $binding! { node $rec $id canvas_save ($id: &str) {
             $rec . record_draw_op($id, DrawOp::Save);
@@ -150,9 +82,6 @@ macro_rules! for_each_binding {
         $binding! { node $rec $id canvas_close_path ($id: &str) {
             $rec . record_draw_op($id, DrawOp::Path(PathOp::Close));
         }}
-        // 整段路径一次录入：fillText 烘焙的字形轮廓逐点过绑定是每行数百次
-        // 跨界调用。flat 编码同 `oc_path_from_svg`（0 move / 1 line / 2 quad /
-        // 3 cubic / 4 close），坐标相对 (dx, dy)。
         $binding! { node $rec $id canvas_path_flat ($id: &str, flat: Vec<f64>, dx: f64, dy: f64) {
             $crate::script::bindings::record_path_flat($rec, $id, &flat, dx, dy)
         }}
@@ -191,9 +120,6 @@ macro_rules! for_each_binding {
             }));
             $rec . record_draw_op($id, DrawOp::FillPath);
         }}
-        // context2d 的 beginPath + 满圈 arc + fill 合成一次跨界（halftone 语料
-        // 每帧 ~30 万点）。外接矩形与 `canvas_path_add_oval` 同参——JS 侧算好
-        // 再传，f32 值与逐条下发逐位一致。
         $binding! { node $rec $id canvas_fill_oval_rect ($id: &str, x: f32, y: f32, width: f32, height: f32) {
             $rec . record_draw_op($id, DrawOp::BeginPath);
             $rec . record_draw_op($id, DrawOp::Path(PathOp::AddOval { x, y, width, height }));
@@ -207,9 +133,6 @@ macro_rules! for_each_binding {
             }));
             $rec . record_draw_op($id, DrawOp::StrokePath);
         }}
-        // html 通道：脚本改了 inline svg 内部元素属性后整棵重序列化的 markup
-        // （html_std_api.js svgWriteAttr）。与 g-svg 图表同一个 svg markup 槽，
-        // resolve_svg 按节点 id 取它覆盖提取期快照。
         $binding! { node $rec $id svg_set_markup ($id: &str, markup: String) {
             $rec . record_canvas_svg($id, markup)
         }}
@@ -235,10 +158,6 @@ macro_rules! for_each_binding {
         }}
         $binding! { pure canvas_measure_paragraph (text: String, size: f32, family: String, weight: u32) -> serde_json::Value {
             let metrics = $crate::text::surface::surface_measure_text(&text, &family, weight as u32, size as f64, 0.0)?;
-            // g-canvaskit shifts text by `paragraph.getHeight()` to honour
-            // textBaseline, so the callers need the real line box, not just the
-            // advance. Height = ascent + descent of the font box, which is what
-            // CanvasKit's own paragraph layout returns.
             Ok(serde_json::json!({
                 "width": metrics.width as f32,
                 "height": (metrics.font_ascent + metrics.font_descent) as f32,
@@ -247,20 +166,7 @@ macro_rules! for_each_binding {
             }))
         }}
 
-        //    文本转路径：fillText 把文本 shape 成 glyph outline 载荷后整段
-        //    烘成一个 Path 一次 drawPath——度量与绘制同源（同一 swash
-        //    shape）。positions 的 y 以首行基线为原点；outline 命令按请求
-        //    字号生成（cache_key 含 font_size），已是 px 域，只翻 y（字体
-        //    y-up → 屏幕 y-down）。ColorImage（emoji）不走 path：置 color
-        //    标记，垫片回退位图通道（core 不解释 payload）。
         $binding! { pure canvas_glyph_paths (text: String, size: f32, family: String, weight: u32) -> serde_json::Value {
-            // `family` 是 CSS 族栈（逗号分隔，浏览器 fillText 语义）：
-            // text_attrs 先按栈序找第一个装在 fontdb 里的族（k3 的
-            // `"Inter","Helvetica Neue",Arial,sans-serif` 落 Arial），整栈
-            // 全缺时落到栈尾 generic（serif/sans-serif/monospace）的注册
-            // 映射——generic 名不能当字面族查，否则 cosmic-text 的
-            // bottom-fallback 会喂进 Noto Color Emoji（'0' 都有 color
-            // keycap 位图）。
             let stack: Vec<String> = family
                 .split(',')
                 .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
@@ -326,8 +232,6 @@ macro_rules! for_each_binding {
             let (ascent, descent) = raster
                 .metrics
                 .map_or((size * 0.8, size * 0.2), |m| (m.ascent, m.descent));
-            // Baseline anchors follow the browser's OS/2 typo metrics, not the
-            // hhea pair the em box uses — see `FontTextMetrics::typo_ascent`.
             let (baseline_ascent, baseline_descent) = raster
                 .metrics
                 .map_or((ascent, descent), |m| (m.typo_ascent, m.typo_descent));
@@ -343,9 +247,6 @@ macro_rules! for_each_binding {
             }))
         }}
 
-        //    CanvasKit 垫片 `Image.MakeFromEncoded` → drawImage 的位图通道：
-        //    字节在绑定侧经宿主 decoder 解码为 RGBA，走帧生成图通道贴回
-        //    （与段落位图同构，z 序经 DrawOp::Image 保持）。
         $binding! { cmd $store canvas_draw_image_encoded (node_id: String, data: Vec<u8>, x: f32, y: f32, alpha: f32, anti_alias: bool) -> bool {
             let _ = (alpha, anti_alias);
             if data.is_empty() {
@@ -361,12 +262,6 @@ macro_rules! for_each_binding {
             Ok(true)
         }}
 
-        //    CanvasKit 垫片的 `makePathFromSVGString` / `Path2D(string)`：
-        //    SVG path 片段 → usvg 解析 → 绝对段命令 flat 数组（0=moveTo
-        //    1=lineTo 2=quadTo 3=cubicTo 4=close，后随坐标），取树根首个
-        //    path 节点。裸 path data（非 <svg> 文档）走 kurbo
-        //    BezPath::from_svg（与 path_measure 同源，相对命令/HVST/A 全
-        //    部折算为绝对 M/L/Q/C/Z）。
         $binding! { pure oc_path_from_svg (svg: String) -> Option<Vec<f64>> {
             use tiny_skia_path::PathSegment;
             let trimmed = svg.trim_start();
@@ -491,10 +386,6 @@ macro_rules! for_each_binding {
             Ok::<_, anyhow::Error>(())
         }}
         $binding! { node $rec $id canvas_set_line_dash ($id: &str, intervals: Vec<f32>, phase: f32) {
-            // The recorder has no f32_pool access, so the dash intervals go
-            // out as the pre-intern `CanvasOp::SetLineDash` form;
-            // the translation layer interns them and pushes the standard
-            // `SetLineDash`. An empty list is the browser's "solid line".
             if intervals.is_empty() {
                 $rec . record_draw_op($id, DrawOp::ClearLineDash);
             } else {
@@ -511,10 +402,6 @@ macro_rules! for_each_binding {
             $id: &str, stroke: bool, x0: f32, y0: f32, x1: f32, y1: f32,
             offsets: Vec<f32>, colors: Vec<String>
         ) {
-            // Pre-intern form like `canvas_set_line_dash`: stop colors go
-            // through `parse_color` here, then `execute_draw_op` interns the
-            // flat (offset, r, g, b, a) quintuples into the canonical
-            // `SetStyleLinearGradient`.
             let stops = $crate::script::bindings::encode_gradient_stops(&offsets, &colors)?;
             $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::SetStyleLinearGradient {
                 stroke,
@@ -527,8 +414,6 @@ macro_rules! for_each_binding {
             $id: &str, stroke: bool, x0: f32, y0: f32, r0: f32, x1: f32, y1: f32, r1: f32,
             offsets: Vec<f32>, colors: Vec<String>
         ) {
-            // Radial counterpart of `canvas_set_style_gradient`; same stop
-            // encoding, geometry is the two circles (x0,y0,r0)/(x1,y1,r1).
             let stops = $crate::script::bindings::encode_gradient_stops(&offsets, &colors)?;
             $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::SetStyleRadialGradient {
                 stroke,
@@ -544,8 +429,6 @@ macro_rules! for_each_binding {
             let c = $crate::script::helpers::parse_color(&color, "shadowColor")?;
             $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::SetShadow { color: c, blur, dx, dy });
         }}
-        // 组级阴影（canvas pattern 填充）：把接下来的一组 op 包进
-        // SaveLayer(DropShadow)。调用方负责配平 Save/Restore。
         $binding! { node $rec $id canvas_begin_shadow_layer ($id: &str) {
             $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::BeginShadowLayer);
         }}
@@ -626,9 +509,6 @@ macro_rules! for_each_binding {
             });
             Ok::<_, anyhow::Error>(())
         }}
-        // 脚本侧 `ctx.drawImage`（image mark / 内联位图）。字节来自 JS 持有的
-        // 编码图像，走 `CanvasOp::Image` 中间态，由翻译层内联进
-        // 帧字节表（与 `RuntimeEffect` 同一分层：记录器没有 bytes 表）。
         $binding! { node $rec $id canvas_draw_image_bytes ($id: &str, bytes: Vec<u8>, values: Vec<f32>, alpha: f32, anti_alias: bool) {
             let _ = anti_alias;
             if values.len() < 4 {
@@ -671,8 +551,6 @@ macro_rules! for_each_binding {
             Ok::<_, anyhow::Error>(())
         }}
         $binding! { node $rec $id canvas_draw_points ($id: &str, mode: String, points: Vec<f32>) {
-            // 占位（CanvasKit 垫片 drawPoints 的兼容入口）：DrawOp 无点列
-            // 形态（点列需 f32 池内联），当前不落 op。
             let _ = (points, mode);
             Ok::<_, anyhow::Error>(())
         }}
@@ -751,46 +629,34 @@ macro_rules! for_each_binding {
             Ok::<_, anyhow::Error>(())
         }}
 
-        // ── Cmd: GPU 命令流录制（webgl_api.js 的 WebGL2 录制面）──────────
 
         $binding! { cmd $store gl_stream_begin (target_id: String, width: u32, height: u32, backend: u8, attrs_bits: u8, x: f32, y: f32) -> () {
             $store . gl_stream_begin(&target_id, width, height, backend, attrs_bits, x, y);
             Ok(())
         }}
 
-        // JS 侧编码好的整条命令（[opcode][payload]）原样追加——core 不解释。
         $binding! { cmd $store gl_stream_emit (target_id: String, cmd: Vec<u8>) -> () {
             $store . gl_stream_emit(&target_id, cmd)
         }}
 
-        // intern 大块数据（buffer/纹理/shader 源码），返回 range id。
         $binding! { cmd $store gl_stream_intern (target_id: String, data: Vec<u8>) -> u32 {
             $store . gl_stream_intern(&target_id, data)
         }}
 
-        // 分配 GL 资源句柄（realm 级单调）。
         $binding! { cmd $store gl_alloc_handle () -> u32 {
             Ok($store.gl_alloc_handle())
         }}
 
-        // 句柄序归零（html 通道帧首：页脚本每帧重放、按同序重建资源——
-        // 句柄逐帧稳定，执行器按句柄复用 GL 对象而不是逐帧新建泄漏）。
         $binding! { cmd $store gl_reset_handles () -> () {
             $store.gl_reset_handles();
             Ok(())
         }}
 
-        // html 持久文档（init-once）声明：DOM 状态跨帧留在 store（见
-        // `MutationStore::persist_frame_state`）。html_std_api.js 初始化时调一次。
         $binding! { cmd $store persist_frame_state () -> () {
             $store.persist_frame_state();
             Ok(())
         }}
 
-        // 运行期 `appendChild` 的宿主子树上报（html 通道）：JS 侧把宿主
-        // 当前的 element 子树整体序列化（DomElement JSON，与 extract 的
-        // tree 同形）连同宿主祖先链一起交给 store，resolve 期按它重建
-        // 宿主的 children（走完整 build_node 链路，CSS/继承不缺位）。
         $binding! { cmd $store html_set_children (host_id: String, chain: Vec<crate::script::mutations::ChainNode>, children: Vec<serde_json::Value>) -> () {
             $store.record_child_override(
                 &host_id,
@@ -799,35 +665,20 @@ macro_rules! for_each_binding {
             Ok(())
         }}
 
-        // 真 GL 反射：link 后 three 立刻同步枚举 active uniform/attribute。
-        // 反射器由宿主注入（engine 拿 GL 上下文向驱动问询），core 只转发。
         $binding! { qry $store glsl_reflect (vs: String, fs: String) -> serde_json::Value {
             $store.glsl_reflect(&vs, &fs)
         }}
 
-        // ── Cmd: scene clock override ───────────────────────────────────────
-        // The HTML driver may bind a scene-local frame around a composition
-        // window. `-1` clears it and returns to the composition frame.
-        // Tween progress (`animate_create` / `animate_value`) reads this frame.
         $binding! { cmd $store set_script_frame (frame: i32) -> bool {
             $store.set_frame_override(if frame < 0 { None } else { Some(frame as u32) });
             Ok(true)
         }}
 
-        // Scene-local time in SECONDS for the tween evaluator. A scene window can
-        // start between frames, and tween progress advances by elapsed time, so
-        // the fractional part must survive. Negative clears it.
         $binding! { cmd $store set_script_time_secs (secs: f64) -> bool {
             $store.set_time_override_secs(if secs < 0.0 { None } else { Some(secs) });
             Ok(true)
         }}
 
-        // ── Cmd: script-side DOM tree (overlay) ────────────────────────────
-        // 官方插件建节点、搬子级（SplitText 的 char/word/line wrapper）。
-        // 组合的树是声明式的，脚本改动记进覆盖层；渲染面按覆盖层读这一帧
-        // 的子级视图。节点身份是 realm 级（插件会复用模块级草稿元素），
-        // 结构是帧级（脚本每帧重跑）。返回的 id 走常规 style 写通道，所以
-        // gsap 对 wrapper 的 tween 与对声明节点的 tween 是同一条路。
         $binding! { cmd $store dom_create_element (tag: String) -> String {
             let overlay = $store.tree_overlay_mut()
                 .ok_or_else(|| anyhow::anyhow!("createElement: this recorder has no script tree"))?;
@@ -879,16 +730,11 @@ macro_rules! for_each_binding {
             Ok(overlay.set_text(&id, &text))
         }}
         $binding! { cmd $store dom_normalize (id: String) -> bool {
-            // 相邻文本节点合并。渲染面按 byte range 分组，不读节点切分，
-            // 所以合并只影响 JS 侧的 childNodes 视图。
             let overlay = $store.tree_overlay_mut()
                 .ok_or_else(|| anyhow::anyhow!("normalize: this recorder has no script tree"))?;
             Ok(overlay.normalize(&id))
         }}
 
-        // ── Cmd: script-side DOM tree reads ────────────────────────────────
-        // 读视图要惰性物化文本节点（`<p>` 的文本是合成子节点），所以
-        // 读也走可变路径 —— cmd 而不是 qry。
         $binding! { cmd $store dom_children (id: String) -> Vec<(String, u8)> {
             let overlay = $store.tree_overlay_mut()
                 .ok_or_else(|| anyhow::anyhow!("childNodes: this recorder has no script tree"))?;
@@ -927,17 +773,12 @@ macro_rules! for_each_binding {
                 .unwrap_or_default())
         }}
         $binding! { cmd $store dom_set_class_name (id: String, class_name: String) -> bool {
-            // `className` 是节点事实而不是可动画样式：SplitText 给 mask 元素
-            // 派生 `-mask` 类名并读回，写进样式表通道会被静默丢弃。
             let overlay = $store.tree_overlay_mut()
                 .ok_or_else(|| anyhow::anyhow!("className: this recorder has no script tree"))?;
             Ok(overlay.set_class_name(&id, &class_name))
         }}
 
         $binding! { qry $store dom_get_attribute (id: String, name: String) -> Option<String> {
-            // 脚本写入的节点属性。MorphSVG 用 `data-original` 记住原始 `d`
-            // （变形后要能 revert），SplitText/DrawSVG 也读写 `class`/`d`。
-            // 未写过的属性返回 None，调用方退回声明值。
             Ok($store.tree_overlay().and_then(|overlay| overlay.attribute_of(&id, &name)))
         }}
         $binding! { cmd $store dom_set_attribute (id: String, name: String, value: String) -> bool {
@@ -947,8 +788,6 @@ macro_rules! for_each_binding {
         }}
 
         $binding! { cmd $store dom_text_range (id: String) -> Option<(u32, u32, String)> {
-            // SplitText 的 wrapper 是空壳：它的盒子来自它承载的那段原文。
-            // 沿父链上溯到声明文本节点，累加前置兄弟的文本长度得到区间。
             let overlay = $store.tree_overlay_mut()
                 .ok_or_else(|| anyhow::anyhow!("text range: this recorder has no script tree"))?;
             Ok(overlay
@@ -956,10 +795,6 @@ macro_rules! for_each_binding {
                 .map(|(start, end, owner)| (start as u32, end as u32, owner)))
         }}
 
-        // ── Qry: element boxes (SplitText line detection / transform-origin) ──
-        // 一个元素的盒子 = 该元素文本按字节 range 聚合出的字形盒。ranges 为
-        // 空时按字素切（调用方要整元素盒）。盒子是墨迹边界，与浏览器对
-        // 文本元素报的紧致 inline 盒同义。
         $binding! { qry $store text_element_boxes (id: String, ranges: Vec<(u32, u32)>) -> Vec<serde_json::Value> {
             let mut text = $store
                 .read_style_value(&id, "text")
@@ -1046,10 +881,6 @@ macro_rules! for_each_binding {
             Ok($store.read_style_value(&id, &property))
         }}
 
-        // DOM geometry read: explicit box values for `getBoundingClientRect` /
-        // `offsetWidth`. Composed from the same read path as `read_style_value`
-        // (frame mutations first, parse-time initial styles as the base), so a
-        // script that wrote width/left this frame sees its own write.
         $binding! { qry $store read_box (id: String) -> serde_json::Value {
             fn read_f32(store: &MutationStore, id: &str, key: &str) -> f32 {
                 store.read_style_value(id, key).and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(0.0)
@@ -1062,9 +893,6 @@ macro_rules! for_each_binding {
             }))
         }}
 
-        // Viewport-relative rect from a synchronous layout of the scope with the
-        // mutations written so far. Consulted for elements with no declared box
-        // (inline text), where `read_box` cannot answer; `None` outside a scope.
         $binding! { qry $store read_layout_box (id: String) -> serde_json::Value {
             Ok(match $crate::script::layout_probe::box_for(&id, $store) {
                 Some(b) => serde_json::json!({
@@ -1079,19 +907,12 @@ macro_rules! for_each_binding {
             Ok(true)
         }}
 
-        // ── Cmd: 资产与媒体像素（img/video face 的 `__ocPixels` 供给）──────
-        // 编码图像的自然尺寸（`Image` 元素的 naturalWidth/naturalHeight）。
-        // 解码器由宿主注入；失败返回空表（JS 侧当作加载失败）。
         $binding! { cmd $store image_probe (data: Vec<u8>) -> Vec<f32> {
             match $store.image_decode(&data) {
                 Ok((width, height, _)) => Ok(vec![width as f32, height as f32]),
                 Err(_) => Ok(Vec::new()),
             }
         }}
-        // 编码图像整帧解码：`<img>` face 的 `__ocPixels` 供给（three 的
-        // texImage2D/texSubImage2D 对 img face 的像素源；浏览器由渲染引擎
-        // 栅格化，我们经宿主注入的 image_decoder——SVG 分支走 resvg）。
-        // JS 侧收到 number[] 后转 Uint8Array 缓存到 face，一次解码跨帧复用。
         $binding! { cmd $store image_decode_pixels (data: Vec<u8>) -> serde_json::Value {
             match $store.image_decode(&data) {
                 Ok((width, height, rgba)) => Ok(serde_json::json!({
@@ -1102,10 +923,6 @@ macro_rules! for_each_binding {
                 Err(_) => Ok(serde_json::Value::Null),
             }
         }}
-        // 视频帧解码：`<video>` face 的 `__ocPixels` 供给（three VideoTexture
-        // 的 texImage2D 像素源；浏览器由视频管线供帧）。path 是文档相对
-        // 资产路径，time_secs 是媒体时刻。解码失败返回 null（face 维持
-        // 全零透明——对齐 `<video>` 无数据的浏览器语义）。
         $binding! { cmd $store video_frame_pixels (path: String, time_secs: f64) -> serde_json::Value {
             match $store.video_frame_decode(&path, time_secs) {
                 Ok((rgba, width, height)) => Ok(serde_json::json!({
@@ -1117,22 +934,15 @@ macro_rules! for_each_binding {
             }
         }}
 
-        // ── Pure: no store（文本度量 / 随机 / surface / 几何）───────────────
         $binding! { pure canvas_measure_text (text: String, font_size: f32, font_scale_x: f32, _font_skew_x: f32, _font_subpixel: bool, _font_edging: String) -> f32 {
             Ok(measure_script_text_width(&text, font_size, font_scale_x))
         }}
-        // ── Pure: offscreen pixel surface — session 级 render target
-        //    （canvas 2D 子集 + run/sweep/bake，见 text::surface）
         $binding! { pure surface_create (id: String, width: f64, height: f64) -> bool {
             Ok($crate::text::surface::surface_create(&id, width as u32, height as u32).is_ok())
         }}
         $binding! { pure util_random_seeded (seed: f32) -> f32 {
             Ok(random_from_seed(seed))
         }}
-        // Pure geometry: minimum-area enclosing rectangle of a 2-D point set.
-        // `points` is a flat [x0,y0, x1,y1, ...]; returns [angle_rad, w, h].
-        // Used to recover a 3-D mesh's projected in-plane orientation from a
-        // handful of projected hull points (see examples/liquid-brand-refraction/liquid-brand-refraction.jsx).
         $binding! { pure util_min_area_rect (points: Vec<f64>) -> Vec<f64> {
             if points.len() < 2 {
                 return Err(anyhow::anyhow!("util_min_area_rect: need >=1 point"));
@@ -1145,12 +955,6 @@ macro_rules! for_each_binding {
                 .ok_or_else(|| anyhow::anyhow!("util_min_area_rect: empty"))?;
             Ok(vec![angle, w, h])
         }}
-        // Pure geometry: pinhole camera view basis (forward, right, up) for
-        // `eye` looking at `target`, matching Three.js
-        // `PerspectiveCamera.lookAt` semantics. Returns a flat
-        // [fx,fy,fz, rx,ry,rz, ux,uy,uz]. Used so the chromatic-plane effect
-        // derives its ray basis from the source camera constants rather than
-        // picking a cross-product sign by measurement.
         $binding! { pure util_camera_basis (eye: Vec<f64>, target: Vec<f64>) -> Vec<f64> {
             if eye.len() != 3 || target.len() != 3 {
                 return Err(anyhow::anyhow!("util_camera_basis: eye/target must be 3"));
@@ -1159,10 +963,6 @@ macro_rules! for_each_binding {
                 [eye[0], eye[1], eye[2]], [target[0], target[1], target[2]]);
             Ok(vec![f[0], f[1], f[2], r[0], r[1], r[2], u[0], u[1], u[2]])
         }}
-        // SVG geometry for the DOM host (`getBBox` / `getTotalLength`). Both
-        // measure the path data the composition declared; the same kurbo
-        // parsers the render path uses, so a plugin's numbers and the drawn
-        // shape can never disagree.
         $binding! { pure path_bbox (data: String) -> Vec<f32> {
             let [x, y, w, h] = $crate::resolve::path_bounds::compute_view_box(&[data])?;
             Ok(vec![x, y, w, h])
@@ -1175,8 +975,6 @@ macro_rules! for_each_binding {
     };
 }
 
-/// `canvas_path_flat` 的录入体：JSON 绑定与引擎 typed-array 快路径
-/// （`__opencatCanvasPathFlat`）共用。
 pub fn record_path_flat(
     rec: &mut dyn crate::script::recorder::MutationRecorder,
     id: &str,

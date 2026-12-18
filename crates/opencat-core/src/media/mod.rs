@@ -1,4 +1,3 @@
-//! Pure timeline-to-media-time semantics.
 
 pub mod audio_plan;
 pub mod types;

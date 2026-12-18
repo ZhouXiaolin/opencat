@@ -1,16 +1,3 @@
-//! SVG `<text>` 布局（Linear 流）。
-//!
-//! usvg 只做解析：x 列表展开成 chunk、span 样式继承求值、字符级
-//! dx/dy/rotate 列表全在解析产物里（`tree.text.rs`）。shaping 与字形轮廓
-//! 换 core 文本栈（cosmic-text + fontdb，共用 swash 字形缓存），
-//! SVG 定位语义（text-anchor、dx/dy、rotate、textLength）在此实现。
-//!
-//! 竖排（writing-mode: tb）与 textPath（`TextFlow::Path`）尚未接管：出现
-//! 时整元素回退 usvg 自带布局（`flattened()` glyph path 组），行为与退役
-//! 前逐位一致；能力补齐后移除该分支。
-//!
-//! 坐标基准：text 元素的 transform 属性由 usvg 转成父 Group 承载，本模块
-//! 只在当前 CTM（父 group 局部系）下排 glyph，不碰矩阵。
 
 use std::sync::OnceLock;
 
@@ -26,9 +13,6 @@ use crate::text::{GlyphData, rasterize_glyphs};
 use super::{fill_paint_of, render_group, stroke_paint_of};
 use crate::text::FontTextMetrics;
 
-/// baseline-shift + dominant/alignment-baseline 的合成 y 偏移
-/// （usvg resolve_baseline 的等价实现，Chrome 硬编码公式同款）。
-/// sub/super 取 os2 真值（FontTextMetrics 供货，缺表回退同 usvg）。
 fn baseline_shift(m: &FontTextMetrics, span: &usvg::TextSpan) -> f32 {
     let mut shift = 0.0f32;
     for b in span.baseline_shift().iter().rev() {
@@ -66,9 +50,6 @@ fn baseline_shift(m: &FontTextMetrics, span: &usvg::TextSpan) -> f32 {
     shift
 }
 
-/// 进程级 SVG 字形字体库：系统字体扫描一次。与 usvg 解析侧（parse_tree
-/// 的 fontdb）同一来源，family 匹配结果一致。仅作文档字体作用域缺席时
-/// 的兜底（探测/示例直调 emit_svg）。
 fn svg_font_db() -> &'static fontdb::Database {
     static DB: OnceLock<fontdb::Database> = OnceLock::new();
     DB.get_or_init(|| {
@@ -83,7 +64,6 @@ pub(super) fn render_text(
     state: &mut super::EmitState,
     text: &usvg::Text,
 ) {
-    // 竖排 / textPath：回退 usvg 布局（glyph path 组，含全部定位）。
     if text.writing_mode() != usvg::WritingMode::LeftToRight
         || text
             .chunks()
@@ -94,10 +74,6 @@ pub(super) fn render_text(
         return;
     }
 
-    // 渲染路径的文档字体库来自外层 `scope_font_db`（pipeline/frame 包整棵
-    // 树的 render）——svg `<text>` 的 shaping 必须看见 @font-face web 字体
-    // （frame-md 手写标注 'Just Another Hand' 消失的根因）。缺席或空库
-    // （探测直调 emit_svg）回系统扫描。
     let scoped = crate::text::script_font_db();
     let db: &fontdb::Database = if scoped.is_empty() {
         svg_font_db()
@@ -129,10 +105,6 @@ pub(super) fn render_text(
             }
         }
     }
-    // shape 全部 chunk（纯函数，一次），顺带探测 color 字形（COLR/emoji
-    // 位图）。color 字形回退 usvg 布局：flatten 时由 usvg 的 skrifa
-    // painter 嵌成 SVG 子树，与 resvg 逐位同源；swash 的 ColorImage
-    // 位图化在大字形上有可测的着色差（color-font 案 p8 2-7%）。
     let mut shapes = Vec::with_capacity(text.chunks().len());
     let has_color = {
         let mut found = false;
@@ -150,7 +122,6 @@ pub(super) fn render_text(
         return;
     }
 
-    // 流式延续点：chunk 无 x/y 时从上一 chunk 可见终点续排（chunk 链语义）。
     let mut cursor: Option<(f32, f32)> = None;
     let mut char_base = 0usize;
     for (chunk, shape) in text.chunks().iter().zip(&shapes) {
@@ -159,14 +130,10 @@ pub(super) fn render_text(
     }
 }
 
-/// 一个 span 切段 shape 后的字形。
 struct SegGlyph {
     rel_x: f32,
-    /// 视觉 advance（按 x 排序取相邻差；RTL 的 emission 序非单调）。
     adv: f32,
-    /// 逻辑字符序号（chunk 内，供 text 级 dx/dy/rotate 列表查 index）。
     char_index: usize,
-    /// swash 轮廓，px 域、y 向上、相对 baseline。
     outline: Vec<Command>,
 }
 
@@ -178,7 +145,6 @@ struct Seg {
     metrics: Option<FontTextMetrics>,
 }
 
-/// 一个 chunk 的 shape 产物：切段字形 + 字符级 dx/dy 累积偏移表。
 struct ChunkShape {
     segs: Vec<Seg>,
     dxs: Vec<f32>,
@@ -186,16 +152,12 @@ struct ChunkShape {
     has_color: bool,
 }
 
-/// span 切段 shaping + 字符级偏移表（纯函数，不碰 builder）。
 fn shape_chunk(
     text: &usvg::Text,
     chunk: &usvg::TextChunk,
     char_base: usize,
     db: &fontdb::Database,
 ) -> ChunkShape {
-    // dx/dy 列表是累积语义（usvg resolve_relative_shifts：字符 i 的偏移 =
-    // 自 chunk 首字符起 dx/dy 逐项累加；x/y 列表已在解析期展开成 chunk，
-    // 所以累加不跨 chunk）。rotate 不累积，逐字符独立。
     let n_chars = chunk.text().chars().count();
     let mut dxs = Vec::with_capacity(n_chars);
     let mut dys = Vec::with_capacity(n_chars);
@@ -208,7 +170,6 @@ fn shape_chunk(
     }
 
     let chunk_text = chunk.text();
-    // chunk 文本的字节 → 字符序号表（cluster 首字节向下取整；1:1 字形即字符序号）。
     let byte_starts: Vec<(usize, usize)> = chunk_text
         .char_indices()
         .enumerate()
@@ -233,7 +194,6 @@ fn shape_chunk(
             .iter()
             .filter_map(|pos| {
                 let GlyphData::Outline(commands, _) = r.glyphs.get(&pos.cache_key)? else {
-                    // COLR/emoji 位图：整元素回退 usvg 布局（见 render_text）。
                     has_color = true;
                     return None;
                 };
@@ -250,8 +210,6 @@ fn shape_chunk(
                 })
             })
             .collect::<Vec<_>>();
-        // 字形 advance 按视觉 x 排序取相邻差（RTL 的 emission 序非单调，
-        // 直接相邻差会把 advance 算成负值）；最右字形由段宽收尾。
         {
             let mut by_x: Vec<usize> = (0..glyphs.len()).collect();
             by_x.sort_by(|&i, &j| glyphs[i].rel_x.total_cmp(&glyphs[j].rel_x));
@@ -282,8 +240,6 @@ fn shape_chunk(
     }
 }
 
-/// 排一个 chunk（shape 已就绪）：流内布点（dx/dy/rotate/textLength）
-/// → anchor 平移 → 装饰线与 glyph 轮廓落 DrawOp。返回续排点（可见终点）。
 fn layout_chunk(
     builder: &mut DrawOpBuilder,
     text: &usvg::Text,
@@ -296,9 +252,6 @@ fn layout_chunk(
     let start_y = chunk.y().unwrap_or(cursor.map_or(0.0, |c| c.1));
     let (segs, dxs, dys) = (&shape.segs, &shape.dxs, &shape.dys);
 
-    // 流内布点。f 是流内 x（自然流 + rel 排版 + dx 位移，不含 chunk 起点与
-    // anchor）；adv 是流内 advance（dx 是位移不计入）。lengthAdjust=spacing
-    // 的 textLength 在此拉伸段内位置与段宽。
     struct Placed {
         f: f32,
         adv: f32,
@@ -308,7 +261,6 @@ fn layout_chunk(
         span: usize,
     }
     let mut placed: Vec<Placed> = Vec::new();
-    // 各段的流内起点与拉伸系数（装饰线按段取宽）。
     let mut seg_geo: Vec<(f32, f32)> = Vec::with_capacity(segs.len());
     let mut pen = 0.0f32;
     let mut sga_k = 1.0f32; // SpacingAndGlyphs 的字形 x 向缩放
@@ -330,8 +282,6 @@ fn layout_chunk(
         }
         pen += seg.width * stretch;
     }
-    // SpacingAndGlyphs（单 span chunk）：位置与字形一并缩放到 textLength。
-    // spacing 模式已在上面 stretch 处理；多 span 的 textLength 各段独立生效。
     if segs.len() == 1
         && chunk.spans()[segs[0].span].length_adjust() == usvg::LengthAdjust::SpacingAndGlyphs
         && let Some(tl) = chunk.spans()[segs[0].span].text_length()
@@ -344,9 +294,6 @@ fn layout_chunk(
         }
     }
 
-    // anchor：完全照抄 usvg layout 的种子式——绝对 x = start + base + f，
-    // base = shift(首逻辑字符) - left + anchor，left/right 是含 shift 的
-    // 可视极值（usvg resolve_clusters_positions_horizontal:607）。
     let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
     for p in &placed {
         left = left.min(p.f);
@@ -363,11 +310,6 @@ fn layout_chunk(
     };
     let base = dxs.first().copied().unwrap_or(0.0) - left + anchor_off;
 
-    // 装饰线（underline/overline/line-through）：矩形挂字符基线（usvg
-    // offset 公式：underline=-post、overline=-ascent、line-through=-os2
-    // strikeout，厚度同 post）。字符级 dx/dy/rotate 全零的平段画一整条；
-    // 含位移/旋转的段逐字符画（usvg 把线画在 cluster 变换系内，线随字符
-    // 走）。先线后字。
     let mut pi = 0usize;
     for (si, seg) in segs.iter().enumerate() {
         let Some(m) = &seg.metrics else { continue };
@@ -424,10 +366,6 @@ fn layout_chunk(
         }
     }
 
-    // glyph 轮廓 → path。swash 轮廓已是 px 域（size 缩放后）、y 相对
-    // baseline（core HTML 侧同款用法：乘 upem/px 还原设计单位再重缩，
-    // 这里跳过两步直接用 px 域）。同一 span 共享 paint（intern 去重），
-    // fill/stroke 按 paint_order 各画一遍。
     let aa = true;
     for p in &placed {
         let ops = glyph_ops(&p.outline, p.rotate, sga_k, start_x + p.f + base, p.y);
@@ -474,8 +412,6 @@ fn layout_chunk(
     )
 }
 
-/// 一段装饰线矩形：基线原点 (cx, cy)，随 rot 旋转（同 glyph_ops 的旋转
-/// 约定），矩形纵向 [dy-thick/2, dy+thick/2]（y 向下系）。
 fn emit_deco_line(
     builder: &mut DrawOpBuilder,
     cx: f32,
@@ -529,15 +465,6 @@ fn emit_deco_line(
     }
 }
 
-/// usvg span 样式 → core 文本样式（shaping 输入）。family 解析按 usvg
-/// 语义：name 栈逐个 fontdb query，把**命中的 face family 名**交给
-/// shaping——cosmic-text 的 script fallback 会选别的 face，字形与度量
-/// 都会漂。fill/stroke 颜色不走这里（paint 直接从 usvg::Fill/Stroke 转）。
-///
-/// query miss 不是终点：generic 族在裸 fontdb 里映射空串（`set_*_family`
-/// 无人调用），name 栈全 miss 时 query 恒 None——把命名栈与首个 generic
-/// 交给 text_attrs 的 installed() 过滤 + 注册 generic 名解析兜底，否则
-/// 整条文本消失（frame-md 手写标注 'Just Another Hand' 的根因）。
 fn span_style(span: &usvg::TextSpan, db: &fontdb::Database) -> ComputedTextStyle {
     let font = span.font();
     let mut families: Vec<fontdb::Family> = font
@@ -577,8 +504,6 @@ fn span_style(span: &usvg::TextSpan, db: &fontdb::Database) -> ComputedTextStyle
         .query(&query)
         .and_then(|id| db.face(id))
         .and_then(|face| face.families.first().map(|(name, _)| name.clone()));
-    // query miss 兜底：命名栈原序 + 首个可映射 generic（cursive/fantasy
-    // 不建模，跳过——text_attrs 的默认 SansSerif 接管）。
     let mut font_stack = Vec::new();
     let mut font_generic = None;
     for f in font.families() {
@@ -607,14 +532,11 @@ fn span_style(span: &usvg::TextSpan, db: &fontdb::Database) -> ComputedTextStyle
             usvg::FontStyle::Italic | usvg::FontStyle::Oblique => FontStyle::Italic,
         },
         letter_spacing: span.letter_spacing(),
-        // 单行 shaping，行高不参与定位。
         line_height: Some(1.2),
         ..ComputedTextStyle::default()
     }
 }
 
-/// 轮廓（px 域，y 向上，相对 baseline）→ 旋转/平移后的 PathOp（y 向下系）。
-/// 旋转绕 baseline 原点，正角顺时针；`xscale` 供 SpacingAndGlyphs 拉伸。
 fn glyph_ops(outline: &[Command], rotate_deg: f32, xscale: f32, tx: f32, ty: f32) -> Vec<PathOp> {
     let (sin, cos) = if rotate_deg == 0.0 {
         (0.0, 1.0)

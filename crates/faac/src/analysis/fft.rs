@@ -1,8 +1,3 @@
-// 1:1 port of faac/libfaac/fft.c
-//
-// Twiddle (cos / -sin) and bit-reversal tables, indexed by logm in
-// [0, MAXLOGM]. The original lazily initializes per-slot; we eagerly
-// compute all tables in new() since MAXLOGM = 9 makes the cost negligible.
 
 const MAXLOGM: usize = 9;
 
@@ -87,12 +82,7 @@ impl Default for FftTables {
     }
 }
 
-// fft_proc(): in-place radix-2 butterfly.
-//   - stage 1 (step=1): twiddle = (1, 0), so multiplications are elided.
-//   - stage 2 (step=2): twiddles are (1,0) and (0,-1); also unrolled.
-//   - stages >= 3: standard loop using table-lookup twiddles.
 fn fft_proc(xr: &mut [f64], xi: &mut [f64], refac: &[f64], imfac: &[f64], size: usize) {
-    // First stage: step = 1
     {
         let mut pos = 0;
         while pos < size {
@@ -108,11 +98,9 @@ fn fft_proc(xr: &mut [f64], xi: &mut [f64], refac: &[f64], imfac: &[f64], size: 
         }
     }
 
-    // Second stage: step = 2 (only if size >= 4)
     if size >= 4 {
         let mut pos = 0;
         while pos < size {
-            // shift = 0: twiddle (1, 0)
             {
                 let x1 = pos;
                 let x2 = pos + 2;
@@ -123,7 +111,6 @@ fn fft_proc(xr: &mut [f64], xi: &mut [f64], refac: &[f64], imfac: &[f64], size: 
                 xi[x2] = xi[x1] - v2i;
                 xi[x1] += v2i;
             }
-            // shift = 1: twiddle (0, -1)
             {
                 let x1 = pos + 1;
                 let x2 = pos + 3;
@@ -138,10 +125,6 @@ fn fft_proc(xr: &mut [f64], xi: &mut [f64], refac: &[f64], imfac: &[f64], size: 
         }
     }
 
-    // Remaining stages from step = 4. The C version uses running x1/x2
-    // pointers that advance by `step` inside the shift loop and roll over to
-    // the next butterfly group on the next pos; this is equivalent to taking
-    // `x1_start = pos`.
     let mut estep = size >> 2;
     let mut step = 4usize;
     while step < size {
@@ -190,7 +173,6 @@ mod tests {
 
     #[test]
     fn fft_matches_naive_dft() {
-        // Compare against the textbook DFT for a few small sizes.
         for &logm in &[1i32, 2, 3, 4, 5, 6] {
             let n = 1usize << (logm as usize);
             let mut xr: Vec<f64> = (0..n).map(|i| (i as f64).sin()).collect();

@@ -3,8 +3,6 @@ use crate::{
     style::{ColorToken, NodeStyle, impl_node_style_api},
 };
 
-/// A container node with flex layout support.
-/// By default, acts as a flex container and positioning context (like `relative` in CSS).
 #[derive(Clone)]
 pub struct Div {
     pub(crate) style: NodeStyle,

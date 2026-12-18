@@ -1,4 +1,3 @@
-//! Path length measurement without skia (`getTotalLength` / `path_total_length`).
 use kurbo::{BezPath, ParamCurve, ParamCurveArclen, PathSeg, Point};
 
 const ARCLEN_ACCURACY: f64 = 0.25;

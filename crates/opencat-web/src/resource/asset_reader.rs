@@ -1,9 +1,3 @@
-//! Optional host-provided VFS reader for web builds.
-//!
-//! The standalone web target has no filesystem. A host app can register a JS
-//! function that maps logical paths (for example `/workspace/assets/a.png`) to
-//! bytes, allowing web `path` resources to participate in the normal preload
-//! pipeline.
 
 use std::cell::RefCell;
 

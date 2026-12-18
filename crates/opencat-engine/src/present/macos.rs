@@ -1,6 +1,3 @@
-//! macOS 桌面预览呈现器：CAMetalLayer + Skia Metal。
-//!
-//! 这是预览适配器。macOS 离线 Engine 的 Vulkan 路径尚未接入。
 
 use std::ffi::c_void;
 
@@ -8,7 +5,6 @@ use anyhow::{Result, anyhow};
 use cocoa::appkit::NSView;
 use cocoa::base::{YES, id};
 use core_graphics_types::geometry::CGSize;
-// `ForeignType::as_ptr` / `as_ref` —— `Device::as_ptr`、`layer.as_ref` 要用。
 use foreign_types::{ForeignType, ForeignTypeRef};
 use metal::{CommandQueue, Device, MTLPixelFormat, MetalDrawable, MetalLayer};
 use skia_safe::{
@@ -16,10 +12,8 @@ use skia_safe::{
     gpu::{self, SurfaceOrigin, backend_render_targets, mtl},
 };
 
-/// 宿主窗口句柄。`ns_view` 来自 `raw-window-handle` 的 `AppKitWindowHandle`。
 pub struct WindowHandle {
     pub ns_view: *mut c_void,
-    /// 窗口的 DPI 缩放（`winit::Window::scale_factor`）。
     pub scale_factor: f64,
 }
 
@@ -74,8 +68,6 @@ impl Presenter {
             return Err(anyhow!("invalid render target size {width}x{height}"));
         }
 
-        // drawable 尺寸按合成分辨率的物理像素走；`contents_scale` 已在构造时
-        // 按窗口 DPI 设过。
         self.layer
             .set_drawable_size(CGSize::new(width as f64, height as f64));
 
@@ -139,8 +131,6 @@ impl Presenter {
         Ok(())
     }
 
-    /// Metal 没有 GL 式的共享 context，Skia 与本节点之间不需要重同步状态，
-    /// 所以为空操作。
     pub fn reset_backend_state(&mut self) {}
 
     pub fn with_canvas_and_resolver(
@@ -155,7 +145,6 @@ impl Presenter {
             .current_surface
             .as_mut()
             .ok_or_else(|| anyhow!("skia canvas requested before drawable surface was ready"))?;
-        // SAFETY: skia_safe::Canvas has interior mutability; surface owns the canvas.
         #[allow(invalid_reference_casting)]
         let canvas: &mut skia_safe::Canvas = unsafe {
             &mut *(surface.canvas() as *const skia_safe::Canvas as *mut skia_safe::Canvas)

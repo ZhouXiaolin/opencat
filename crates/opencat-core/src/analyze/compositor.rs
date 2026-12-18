@@ -6,8 +6,6 @@ pub struct OrderedSceneProgram<'a> {
     pub root: OrderedSceneOp<'a>,
 }
 
-/// 场景渲染决策树：帧内临时结构，直接借用 [`DisplayNode`]（M4-⑥ 投影
-/// 砍层后不再复制节点，也不再携带展平索引）。
 #[derive(Clone, Debug)]
 pub enum OrderedSceneOp<'a> {
     LiveSubtree {
@@ -72,13 +70,9 @@ pub fn build_scene_op(node: &DisplayNode) -> OrderedSceneOp<'_> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StableNodeReuse {
-    /// 足够便宜的叶子，直接重画比 record picture 更划算。
     DirectLeaf,
-    /// 稳定的 Bitmap / SVG path 叶子，由 `ItemPictureCache` 跨帧复用。
     ItemPictureLeaf,
-    /// 稳定的 Text 叶子，由 `TextSnapshotCache` 跨帧复用。
     TextSnapshotLeaf,
-    /// 稳定的非叶子子树，由 `SubtreeSnapshotCache` 跨帧复用。
     SubtreeSnapshot,
 }
 

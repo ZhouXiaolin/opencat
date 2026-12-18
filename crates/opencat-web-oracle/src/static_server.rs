@@ -1,10 +1,3 @@
-//! Oracle harness 的静态服务器：一处 TCP 监听供页面与资产两条通道。
-//!
-//! 路由三族：
-//! - harness 页与依赖（`/`、`/wasm/`、`/mp4box.js`、`/canvaskit/`、`/fonts/`）
-//! - 资产（`/assets/`，按 envelope `baseDir` 映射回 repo）
-//! - 页面回传的带外大块（`POST /oracle-video`、`POST /oracle-blob`）——
-//!   多 MB 位流不过 WebDriver JSON 边界，走 loopback 落临时文件。
 
 use std::{
     fs,
@@ -21,8 +14,6 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 
-/// The oracle harness page ships with this crate, so the static server serves
-/// it independently of where the wasm facade or the node_modules deps live.
 fn harness_page() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("web")
@@ -48,10 +39,6 @@ impl WebAppServer {
         let shutdown = Arc::new(AtomicBool::new(false));
         let server_shutdown = Arc::clone(&shutdown);
         let join = thread::spawn(move || {
-            // 每连接一线程：页面侧 fetch 是并发的（fire-and-forget 相位日志
-            // + 场景切换的资产加载同时进行），而 Chrome 会维持 keep-alive
-            // 空闲连接——单线程 accept 循环会停在一条连接的下一请求读上，
-            // 其余连接永远得不到 accept，整页死锁（r10 实证）。
             for stream in listener.incoming() {
                 if server_shutdown.load(Ordering::Relaxed) {
                     break;
@@ -104,16 +91,10 @@ impl StaticRoutes {
     }
 
     fn resolve(&self, request_path: &str) -> Option<PathBuf> {
-        // The oracle harness page.
         if request_path == "/" || request_path == "/test-oracle.html" {
             return Some(harness_page());
         }
 
-        // web-demuxer.wasm is resolved by the video-decode worker as
-        // `new URL('../web-demuxer.wasm', self.location.href)` → `/wasm/web-demuxer.wasm`.
-        // Must be checked BEFORE the generic `/wasm/` dist map — otherwise the
-        // request falls through to `dist/web-demuxer.wasm` (missing) and every
-        // video prepare silently fails (profile-showcase scene 2/3 blank).
         if request_path == "/wasm/web-demuxer.wasm" {
             return Some(
                 self.repo
@@ -121,10 +102,6 @@ impl StaticRoutes {
             );
         }
 
-        // Anything under /wasm/ is served from the built opencat.js facade
-        // (crates/opencat-web/web/dist). This covers the facade bundle, its
-        // hashed chunks, the wasm-pack glue, the bg wasm, and the worker —
-        // without enumerating each file (hashed names change per build).
         if let Some(rest) = request_path.strip_prefix("/wasm/") {
             if rest.is_empty() || rest.contains("..") {
                 return None;
@@ -132,9 +109,6 @@ impl StaticRoutes {
             return Some(self.repo.join("crates/opencat-web/web/dist").join(rest));
         }
 
-        // MP4Box.js muxer for the video transport: `web/test-oracle.html` loads
-        // it as a classic script (`<script src="/mp4box.js">` → global
-        // `MP4Box`). Served straight from web/node_modules, same as CanvasKit.
         if request_path == "/mp4box.js" {
             return Some(
                 self.repo
@@ -142,8 +116,6 @@ impl StaticRoutes {
             );
         }
 
-        // CanvasKit (the wasm + its JS loader) comes from the dev app's
-        // node_modules (installed via `bun install` in web/).
         if let Some(rest) = request_path.strip_prefix("/canvaskit/") {
             if rest.is_empty() || rest.contains("..") {
                 return None;
@@ -155,8 +127,6 @@ impl StaticRoutes {
             );
         }
 
-        // Default fonts (NotoSansSC, NotoColorEmoji) live in the repo `assets/`
-        // dir — the dev app serves it at `/fonts`. The oracle mirrors that.
         if let Some(rest) = request_path.strip_prefix("/fonts/") {
             if rest.is_empty() || rest.contains("..") {
                 return None;
@@ -164,11 +134,6 @@ impl StaticRoutes {
             return Some(self.repo.join("assets").join(rest));
         }
 
-        // Lottie bundle deps and other relative asset URLs resolve against the
-        // repo `assets/` dir (the dev app serves these under `/assets`). The
-        // oracle page prefixes composition-relative paths with the envelope
-        // `baseDir`, so `rest` may also be repo-relative
-        // (`examples/<example>/assets/...`).
         if let Some(rest) = request_path.strip_prefix("/assets/") {
             let rest = percent_decode(rest);
             if rest.is_empty() || rest.contains("..") {
@@ -179,8 +144,6 @@ impl StaticRoutes {
                 self.repo.join("examples").join(&rest),
                 self.repo.join(&rest),
             ];
-            // 语料不在 repo 内时 baseDir 相对 repo 父目录解析（
-            // hyperframes-launches 与本仓库平级，见 envelope 的 baseDir 映射）。
             if let Some(parent) = self.repo.parent() {
                 candidates.push(parent.join(&rest));
             }
@@ -189,8 +152,6 @@ impl StaticRoutes {
                     return Some(candidate.clone());
                 }
             }
-            // Nothing matched; hand back the repo assets pool so the caller
-            // serves a clean 404 instead of dropping the connection.
             return Some(self.repo.join("assets").join(rest));
         }
 
@@ -205,8 +166,6 @@ fn handle_static_request(mut stream: TcpStream, routes: &StaticRoutes) -> Result
         return Ok(());
     }
 
-    // Split headers from any body bytes already read. Header text is decoded
-    // as UTF-8; body bytes (the oracle MP4 POST) must stay raw.
     let header_end = buffer[..len]
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -221,12 +180,7 @@ fn handle_static_request(mut stream: TcpStream, routes: &StaticRoutes) -> Result
     if method == "POST" && raw_path.split('?').next() == Some("/oracle-video") {
         return handle_oracle_video_post(&mut stream, &request, &buffer[header_end..len]);
     }
-    // Debug sink for the eval_js channel (`drawFramePng`): a single binary
-    // blob (e.g. a PNG of one frame) too big for the WebDriver JSON boundary.
-    // The response is the temp file path so the driver knows what to read.
     if method == "POST" && raw_path.split('?').next() == Some("/oracle-blob") {
-        // Optional ?f=N suffix names the sink per frame, so a sweep can POST
-        // every frame's PNG without each overwriting the last.
         let file = raw_path
             .split_once('?')
             .and_then(|(_, q)| {
@@ -237,10 +191,6 @@ fn handle_static_request(mut stream: TcpStream, routes: &StaticRoutes) -> Result
         let path = std::env::temp_dir().join(file);
         return handle_oracle_video_post_at(&mut stream, &request, &buffer[header_end..len], &path);
     }
-    // Live phase log from the page (`tlog()`): the harness only drains
-    // console lines after the whole render resolves, so in-flight wall-clock
-    // probes (where did the minutes go?) need an out-of-band channel.
-    // Append to a temp file AND eprint — the binary's stderr streams live.
     if method == "POST" && raw_path.split('?').next() == Some("/oracle-log") {
         return handle_oracle_log_post(&mut stream, &request, &buffer[header_end..len]);
     }
@@ -264,9 +214,6 @@ fn handle_static_request(mut stream: TcpStream, routes: &StaticRoutes) -> Result
         return Ok(());
     };
 
-    // A resolved-but-unreadable path must answer 404: closing the socket
-    // without a response makes the browser fetch reject with a bare
-    // "Failed to fetch", which hides which asset was missing.
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -284,10 +231,6 @@ fn handle_static_request(mut stream: TcpStream, routes: &StaticRoutes) -> Result
     Ok(())
 }
 
-/// Sink for the oracle page's `POST /oracle-video`: the in-page-encoded MP4
-/// bitstream. Written to a fixed temp path that `harness::parse_frames_mp4`
-/// reads back, so the multi-MB payload never crosses the WebDriver JSON
-/// boundary.
 pub(crate) fn oracle_video_path() -> PathBuf {
     std::env::temp_dir().join("opencat-oracle-video.mp4")
 }
@@ -316,8 +259,6 @@ fn handle_oracle_log_post(stream: &mut TcpStream, head: &str, body_prefix: &[u8]
         body.extend_from_slice(&chunk[..n]);
     }
     let line = String::from_utf8_lossy(&body);
-    // 页内时戳全被 realm 虚拟时钟接管（Date/performance 均 33.33ms/帧推进），
-    // 真实节拍只能由服务端纪元提供——每行前缀真实毫秒。
     let wall = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -338,8 +279,6 @@ fn handle_oracle_video_post_at(
     body_prefix: &[u8],
     path: &std::path::Path,
 ) -> Result<()> {
-    // fetch keeps the connection alive after the body, so read exactly
-    // Content-Length bytes and then answer — reading to EOF would block.
     let content_length = head
         .lines()
         .find_map(|line| {
@@ -367,11 +306,6 @@ fn handle_oracle_video_post_at(
     Ok(())
 }
 
-/// Legacy debug shim for sources that hard-code `http://127.0.0.1:8080/...`
-/// asset URLs (profile-showcase era): the wasm fetch layer rewrites them to
-/// `/assets-proxy/...` (`opencat-web/src/resource/fetch.rs` PROXY_MAP) and the
-/// dev app proxies the same prefix in `web/vite.config.ts`. Retire all three
-/// legs together once no example source references the bare 8080 origin.
 fn proxy_asset_request(stream: &mut TcpStream, method: &str, upstream_path: &str) -> Result<()> {
     if upstream_path.is_empty() || upstream_path.contains("..") {
         write_response(
@@ -393,9 +327,6 @@ fn proxy_asset_request(stream: &mut TcpStream, method: &str, upstream_path: &str
     Ok(())
 }
 
-/// Percent-decode a request path (`Frame%201.mp4` → `Frame 1.mp4`). The
-/// browser percent-encodes spaces and other non-ASCII bytes before sending;
-/// asset filenames do contain spaces.
 fn percent_decode(path: &str) -> String {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

@@ -1,12 +1,3 @@
-//! Paint、subtree snapshot 与 composite 三个独立维度的指纹。
-//!
-//! - [`annotated_subtree_paint_fingerprint`]：纯 paint 指纹。仅由"画什么"决定，不含任何 composite。
-//! - [`annotated_subtree_snapshot_fingerprint`]：subtree picture 缓存键。
-//!   不含当前节点自己的 composite，但递归包含所有后代 composite，因为后代会被烘焙进当前节点 picture。
-//! - [`composite_signature`]：每帧比对用的合成参数摘要（transform/opacity/blur），
-//!   **不进入缓存键**。
-//!
-//! 这个模块是纯函数、无副作用、无状态、不依赖 profile。
 
 mod display_item;
 
@@ -27,7 +18,6 @@ use crate::{
 use crate::fp::FpF32;
 use display_item::DisplayItemFp;
 
-/// subtree picture cache 的 fingerprint。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SubtreeSnapshotFingerprint(pub u64);
 
@@ -101,8 +91,6 @@ pub fn display_recorded_subtree_fingerprint(
     DisplayRecordedSubtreeFingerprint(hasher.finish())
 }
 
-/// 自底向上填充整棵显示树的子树 paint / snapshot 指纹（写回
-/// `DisplayNode.paint_fingerprint` / `snapshot_fingerprint`）。
 pub fn compute_display_tree_fingerprints(tree: &mut DisplayTree) {
     compute_node_fingerprints(&mut tree.root);
 }
@@ -126,7 +114,6 @@ fn compute_node_fingerprints(node: &mut DisplayNode) {
     node.snapshot_fingerprint = subtree_snapshot_fingerprint(node, &child_snapshots, recorded);
 }
 
-/// 子树 paint 指纹：自身 recorded paint + 各子节点 paint 指纹（声明序）。
 fn subtree_paint_fingerprint(
     node: &DisplayNode,
     child_paints: &[Option<u64>],
@@ -142,9 +129,6 @@ fn subtree_paint_fingerprint(
     Some(hasher.finish())
 }
 
-/// 子树 picture 缓存键指纹：仅 hash paint 内容（节点自身 paint + 子节点
-/// snapshot_fingerprint 递归），不含任何 composite（transform/opacity/blur）
-/// ——composite 在 replay 时由 render dispatch 动态 apply。
 fn subtree_snapshot_fingerprint(
     node: &DisplayNode,
     child_snapshots: &[Option<SubtreeSnapshotFingerprint>],

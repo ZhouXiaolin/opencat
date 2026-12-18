@@ -7,13 +7,9 @@ pub struct OpenverseQuery {
     pub aspect_ratio: Option<String>,
 }
 
-/// Image source locator. Paths are **logical** (document-relative strings), not
-/// host filesystem paths — core never joins a base directory or stores `PathBuf`.
-/// Hosts interpret `Path` against their own document base (FS, VFS, URL).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ImageSource {
     Unset,
-    /// Logical locator (e.g. `"photos/a.png"`). Not a resolved filesystem path.
     Path(String),
     Url(String),
     Query(OpenverseQuery),
@@ -23,14 +19,10 @@ pub enum ImageSource {
 pub struct Image {
     source: ImageSource,
     pub(crate) style: NodeStyle,
-    /// `<img width height>` 属性给的内在尺寸（HTML 的呈现提示）：CSS 尺寸
-    /// 优先，属性次之，都没有才用素材自身像素尺寸。
     pub(crate) attr_size: Option<(f32, f32)>,
 }
 
 impl Image {
-    /// Set a logical path locator. Accepts any string-like value; does not
-    /// resolve against a filesystem base.
     pub fn path(mut self, path: impl Into<String>) -> Self {
         self.source = ImageSource::Path(path.into());
         self

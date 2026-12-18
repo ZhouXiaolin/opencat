@@ -1,23 +1,6 @@
-//! CSS 属性文本 → style 语义的单点换算（H2）。
-//!
-//! 两条写入通道（GSAP CSSPlugin 的字符串写、声明式 CSS 的 lightningcss
-//! 解析）落在同一批 style 字段上；这里收纳与"属性文本怎么读"有关的纯
-//! 函数，`script/recorder/store.rs` 的写路径只做 dispatch，不再携带
-//! 解析逻辑。声明式路径的单位换算需要求值上下文，仍在
-//! `css/to_node_style.rs`；本模块只收无上下文的纯换算。
 
 use crate::style::Transform;
 
-/// Parse a CSS `transform` function list into engine transforms.
-///
-/// GSAP's CSSPlugin is the only writer: it emits exactly `perspective()`,
-/// `translate()/translate3d()`, `rotate()/rotateX()/rotateY()`, `skew()` and
-/// `scale()` in a fixed order. Anything else (matrix(), rotateZ()…) is not
-/// produced by the plugin suite and is ignored.
-/// One parsed `transform()` argument. GSAP's CSSPlugin emits `translate(x%,
-/// y%)` for xPercent/yPercent (percent of the element's own box) and px/deg
-/// everywhere else; the percent components land in the percent variants and
-/// resolve against the element bounds at display build.
 #[derive(Clone, Copy)]
 enum ArgVal {
     Px(f32),
@@ -40,8 +23,6 @@ fn parse_arg(part: &str) -> Option<ArgVal> {
     val
 }
 
-/// A percent arg as a `translate` component (px keeps its value; percent
-/// keeps the percent).
 fn translate_component(v: Option<ArgVal>) -> (Option<f32>, Option<f32>) {
     match v {
         Some(ArgVal::Px(px)) => (Some(px), None),
@@ -52,15 +33,7 @@ fn translate_component(v: Option<ArgVal>) -> (Option<f32>, Option<f32>) {
 
 pub fn parse_css_transform(text: &str) -> Vec<Transform> {
     let mut out = Vec::new();
-    // CSSPlugin emits `perspective()` first, then `rotateY()`, then `rotateX()`
-    // — the three fold into one projective transform whose matrix is
-    // P·Ry·Rx, exactly what `Transform::Rotate3` stores. The placeholder is
-    // pushed where the first of the three appears so the list keeps the CSS
-    // order (later entries are applied to points first).
     let mut rotate3: Option<usize> = None;
-    // 没有 `perspective()` 时是普通 CSS 3D 变换串（脚本拼的 `rotateY(a)
-    // translateZ(r) rotateY(90deg)` 环形排布）：各函数按序独立入列，折叠会让
-    // 后一个 rotateY 覆盖前一个。
     let fold = text.contains("perspective(");
     let mut rest = text.trim();
     while let Some(open) = rest.find('(') {
@@ -87,7 +60,6 @@ pub fn parse_css_transform(text: &str) -> Vec<Transform> {
             }
         };
         match name.as_str() {
-            // px 分量与百分比分量混排：各自落到对应变体，display build 统一折算。
             "translate" => {
                 let (x_px, x_pct) = translate_component(first);
                 let (y_px, y_pct) = translate_component(args.get(1).copied());
@@ -157,14 +129,8 @@ pub fn parse_css_transform(text: &str) -> Vec<Transform> {
             "skewy" => out.push(Transform::SkewYDeg {
                 value: deg_or(first),
             }),
-            // CSSPlugin's renderTransform emits `scale(sx)` for a uniform
-            // scale and `scale(sx, sy)` for a non-uniform one — `scaleY: 0`
-            // arrives as `scale(1, 0)`. Keeping only the first argument loses
-            // the second axis, so the node never collapses.
             "scale" => {
                 let sx = px_or(first);
-                // gsap 对 `scale(sx, sy)` 才发双参；单参 `scale(sx)` 无第二
-                // 个 arg。0 是合法 scaleY（压扁），不能用 0 区分缺省。
                 match args.get(1) {
                     Some(_) => {
                         out.push(Transform::ScaleX { value: sx });
@@ -181,8 +147,6 @@ pub fn parse_css_transform(text: &str) -> Vec<Transform> {
             "scaley" => out.push(Transform::ScaleY {
                 value: px_or(first),
             }),
-            // perspective()/rotateX()/rotateY() fold into one Rotate3; the
-            // writes land through the same path as the named properties.
             "perspective" => set_rotate3(&mut out, &mut rotate3, 2, px_or(first)),
             "rotatex" if fold => set_rotate3(&mut out, &mut rotate3, 0, deg_or(first)),
             "rotatey" if fold => set_rotate3(&mut out, &mut rotate3, 1, deg_or(first)),
@@ -205,8 +169,6 @@ pub fn parse_css_transform(text: &str) -> Vec<Transform> {
     out
 }
 
-/// Write one field of the folded `Rotate3`, pushing the transform the first
-/// time any of `perspective()`/`rotateX()`/`rotateY()` shows up.
 fn set_rotate3(out: &mut Vec<Transform>, slot: &mut Option<usize>, field: usize, value: f32) {
     let index = *slot.get_or_insert_with(|| {
         out.push(Transform::Rotate3 {
@@ -230,21 +192,10 @@ fn set_rotate3(out: &mut Vec<Transform>, slot: &mut Option<usize>, field: usize,
     }
 }
 
-/// Resolve the pixel components of a gsap `transformOrigin` string into box
-/// fractions (`'174px 0'` on an 820×1716 image → `'21.219513% 0%'`).
-///
-/// A browser resolves px origins against the used box; the write channel
-/// has no layout, so it uses the declared box (`w-[820px] h-[1716px]`),
-/// which is the used box for every fixed-size node. An axis without a
-/// declared size keeps its token verbatim — `TransformOrigin::parse` then
-/// either accepts it (percent/keyword/zero) or leaves the previous origin,
-/// as before. `None` on both axes returns the input verbatim.
 pub fn origin_px_to_fractions(value: &str, width: Option<f64>, height: Option<f64>) -> String {
     if width.is_none() && height.is_none() {
         return value.to_string();
     }
-    // CSS accepts either `[x] [y]` or the y-first keyword order; a lone
-    // token positions x (see `TransformOrigin::parse`).
     let tokens: Vec<&str> = value.split_whitespace().collect();
     let y_first = matches!(tokens.first().copied(), Some("top" | "bottom"));
     tokens

@@ -9,13 +9,6 @@ pub mod inspect;
 pub use default::DefaultPipeline;
 pub use inspect::FrameElementRect;
 
-/// Core rendering pipeline contract.
-///
-/// The pipeline is a pure derivation kernel: it consumes host-prepared
-/// resource metadata and emits a deterministic [`RenderFrame`] per frame. It
-/// owns no loader, fetcher, or decoder — hosts acquire resources themselves
-/// and open the pipeline via the explicit lifecycle
-/// (`CompositionDraft` → `prepare` → `PreparedComposition::open_pipeline`).
 pub trait Pipeline {
     type Scripts: JsContext;
 

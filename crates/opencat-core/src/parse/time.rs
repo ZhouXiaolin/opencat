@@ -34,15 +34,6 @@ impl TimelineNode {
         self.duration_secs
     }
 
-    /// Absolute frame index each segment starts on, plus one final entry for
-    /// the frame the timeline ends on. Entry `i` is the start of segment `i`;
-    /// entry `len` is the end of the last segment.
-    ///
-    /// A boundary is `ceil(running_secs * fps)` of the seconds cursor — NOT the
-    /// sum of per-segment `ceil(duration * fps)`. Those differ whenever a
-    /// duration lands between frames, and the difference compounds: each such
-    /// boundary drifts one frame later, so a long timeline ends up seconds
-    /// behind where the author placed it.
     pub fn segment_frame_bounds(&self, ctx: &FrameCtx) -> Vec<u32> {
         let mut bounds = Vec::with_capacity(self.segments.len() + 1);
         let mut cursor_secs = 0.0;
@@ -62,11 +53,6 @@ impl TimelineNode {
         &self.style
     }
 
-    /// Walk every scene / transition endpoint and replace it via `f`.
-    ///
-    /// Used by host-driven script injection, which must recurse into the
-    /// scene nodes a timeline owns. Timing/metadata are preserved; only the
-    /// owned [`Node`]s are rewritten. `f` may return `Err` to abort the walk.
     pub(crate) fn map_scene_nodes(
         &mut self,
         mut f: impl FnMut(Node) -> anyhow::Result<Node>,
@@ -86,8 +72,6 @@ impl TimelineNode {
     }
 }
 
-/// Cheap throwaway node used only to swap a real node out of a segment field so
-/// it can be moved into `f` without contending the borrow of `self.segments`.
 fn clone_placeholder() -> Node {
     div().into()
 }
@@ -147,13 +131,6 @@ pub fn frame_state_for_root(root: &Node, ctx: &FrameCtx) -> FrameState {
     frame_state_for_root_at(root, ctx, TimelineOrigin::default())
 }
 
-/// Where a timeline starts on the composition clock.
-///
-/// A top-level timeline starts at zero. A timeline nested inside a scene starts
-/// where that scene does: its own segments are then selected by local time, and
-/// each of its scenes runs a clock from its own segment start. That is what
-/// makes `ctx.current.time` a component's own lifetime however deeply it is
-/// nested, instead of the composition's elapsed time.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TimelineOrigin {
     pub frame: u32,
@@ -161,7 +138,6 @@ pub struct TimelineOrigin {
 }
 
 impl TimelineOrigin {
-    /// The origin of a timeline that fills the scene `script_frame_ctx` describes.
     pub fn of_scene(script_frame_ctx: &ScriptFrameCtx) -> Self {
         Self {
             frame: script_frame_ctx.scene_start_frame,
@@ -197,8 +173,6 @@ fn frame_state_for_timeline(
         };
     }
 
-    // Frame index inside this timeline. A nested timeline is offset by the
-    // enclosing scene's start, so its segments are picked by local time.
     let local_frame = ctx.frame.saturating_sub(origin.frame);
     let duration_in_frames = timeline.duration_in_frames(ctx);
     let frame = if duration_in_frames == 0 {
@@ -207,23 +181,12 @@ fn frame_state_for_timeline(
         local_frame.min(duration_in_frames - 1)
     };
 
-    // Scenes and transitions tile the timeline end to end, in the order the
-    // author wrote them. A transition is the OVERLAP between its two scenes, so
-    // each scene is on screen for its own segment plus the transition segments
-    // on either side. Both neighbours of a transition stay live for its whole
-    // span, and each runs its own clock from its own window start — nothing is
-    // frozen at a boundary frame.
-    //
-    // Boundaries come from `segment_frame_bounds`: each is the ceiling of the
-    // running seconds cursor, so segment `i` occupies `[bounds[i], bounds[i+1])`
-    // and no boundary can drift from where the author placed it.
     let bounds = timeline.segment_frame_bounds(ctx);
     let seg_frames: Vec<u32> = (0..segments.len())
         .map(|index| bounds[index + 1].saturating_sub(bounds[index]))
         .collect();
     let seg_start = &bounds[..segments.len()];
 
-    // Exact (unquantized) start of each segment on the composition clock.
     let mut seg_start_secs = Vec::with_capacity(segments.len());
     let mut cursor_secs = 0.0;
     for segment in segments {
@@ -231,12 +194,6 @@ fn frame_state_for_timeline(
         cursor_secs += segment.duration_secs();
     }
 
-    // Visible window of the scene at `index`: its segment widened by the
-    // transition segments that touch it. Returns `(start_frame, start_secs,
-    // frames)` on the COMPOSITION clock — a nested timeline shifts its windows
-    // by its origin, so the scene clock it hands a script is still a real
-    // composition timestamp. The seconds start is kept exact so the scene clock
-    // does not inherit the frame quantization of the boundary.
     let scene_window = |index: usize| -> (u32, f64, u32) {
         let before =
             if index > 0 && matches!(segments[index - 1], TimelineSegment::Transition { .. }) {
@@ -310,7 +267,6 @@ fn frame_state_for_timeline(
         }
     }
 
-    // Past the last segment: hold its scene at the end of its own window.
     match segments.last() {
         Some(TimelineSegment::Scene { scene, .. }) => {
             let (window_start, window_start_secs, window_frames) = scene_window(segments.len() - 1);

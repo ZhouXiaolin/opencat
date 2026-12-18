@@ -1,8 +1,3 @@
-//! 浏览器 oracle：环境探测（`BrowserTestEnv`）、页面驱动（`BrowserHarness`）
-//! 与响应解析（`WebFrame` / `FramesMp4`）。渲染本体在 harness 页
-//! （`web/test-oracle.html`）里，本模块只经 WebDriver 调用页面暴露的
-//! `window.__opencatOracle` 合同（TS 侧单一 owner：
-//! `opencat-web/web/src/oracle-contract.ts`）。
 
 use std::collections::BTreeSet;
 use std::{fs, path::PathBuf, process::Child};
@@ -77,7 +72,6 @@ pub struct BrowserHarness {
     webdriver_url: String,
     session_id: String,
     child: Option<Child>,
-    /// 本会话拉起的 chrome 进程树（系统内存门禁的监视对象）。
     chrome_pids: BTreeSet<i32>,
 }
 
@@ -87,9 +81,6 @@ impl BrowserHarness {
             .build()
             .context("failed to build webdriver HTTP client")?;
 
-        // session 前后 chrome 进程快照差集 = 本会话拉起的浏览器树；这是
-        // 驱动侧内存门禁（mem_gate）的监视对象。共享 chromedriver（外部
-        // CHROMEDRIVER_URL）下其他会话的 chrome 不会被误伤。
         let chrome_before = mem_gate::snapshot_chrome_pids();
 
         let (webdriver_url, child) = if let Some(url) = &env.webdriver_url {
@@ -105,8 +96,6 @@ impl BrowserHarness {
             command
                 .arg(format!("--port={port}"))
                 .stdout(std::process::Stdio::null());
-            // HW GL 诊断：VK_LOADER_DEBUG / GPU 进程日志走 chromedriver
-            // stderr 落文件；默认路径保持 null 不污染。
             if std::env::var("OC_ORACLE_HW_GL").as_deref() == Ok("1") {
                 command.stderr(
                     std::fs::File::create("/tmp/oc-chromedriver-gl.log")
@@ -137,9 +126,6 @@ impl BrowserHarness {
             json!({
                 "implicit": 0,
                 "pageLoad": 120000,
-                // In-page whole-movie MP4 encodes run in ONE async script;
-                // heavy content (SkSL shader segments) can take seconds per
-                // frame, far past the 120s W3C default.
                 "script": 3_600_000,
             }),
         )
@@ -166,9 +152,6 @@ impl BrowserHarness {
         wait_for_document_ready(&self.client, &self.webdriver_url, &self.session_id).await
     }
 
-    /// Evaluate one async JS snippet in the page (result of the last
-    /// expression is JSON-serialized back). Debug escape hatch — keeps the
-    /// full `err.stack` that the typed render methods flatten away.
     pub async fn eval_js(&self, script: &str) -> Result<String> {
         let result = webdriver_post(
             &self.client,
@@ -253,20 +236,12 @@ impl BrowserHarness {
         )
     }
 
-    /// Render `[start_frame, end_frame]` (inclusive) and return one H.264 MP4
-    /// produced in-page by WebCodecs + MP4Box.js (see the crate doc).
-    ///
-    /// Unlike [`Self::render_frame`], only the compressed bitstream crosses the
-    /// WebDriver boundary, so this scales to a full sweep without chunking.
     pub async fn render_frames_to_mp4(
         &self,
         envelope: &str,
         start_frame: u32,
         end_frame: u32,
     ) -> Result<FramesMp4> {
-        // Diagnostic channel: with OPENCAT_ORACLE_RENDER_ONLY set, every frame
-        // is drawn but nothing is encoded or muxed — splits render-side memory
-        // growth from the encode path when a continuous sweep aborts.
         let render_only = std::env::var("OPENCAT_ORACLE_RENDER_ONLY").is_ok();
         let result = with_memory_gate(
             &self.chrome_pids,
@@ -333,9 +308,6 @@ impl BrowserHarness {
         parse_frames_mp4(parsed)
     }
 
-    /// Drain the browser console log (chromedriver `browser` log type).
-    /// Session capabilities enable `goog:loggingPrefs` so WebGL/shader
-    /// diagnostics reach this — call after a failed or suspicious render.
     pub async fn browser_logs(&self) -> Vec<String> {
         let response = self
             .client
@@ -388,10 +360,6 @@ impl BrowserHarness {
 
 impl Drop for BrowserHarness {
     fn drop(&mut self) {
-        // 兜底杀浏览器树：正常路径 shutdown() 已 delete session，但异常退
-        // 出（panic / 忘调 shutdown / 连接中途死）只会走到这里。只杀
-        // chromedriver 进程留下孤儿 chrome——它继续慢性吃 GPU/共享内存映
-        // 射直到内核 OOM（mem-gate 只看管渲染请求期间，管不到这个盲区）。
         crate::mem_gate::kill_tree(&self.chrome_pids);
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
@@ -461,10 +429,6 @@ fn parse_u32(value: &Value, key: &str) -> Result<u32> {
     u32::try_from(number).with_context(|| format!("field `{key}` is out of range: {number}"))
 }
 
-/// One in-page-encoded H.264 MP4 covering a contiguous frame range, returned by
-/// [`BrowserHarness::render_frames_to_mp4`]. `first_frame` is the composition
-/// index of sample 0 (0 unless the range was chunked); `fps` is the track
-/// timescale. Feed `mp4` to a video comparator (e.g. `tools/k3diff.py`).
 pub struct FramesMp4 {
     pub width: u32,
     pub height: u32,
@@ -480,10 +444,6 @@ fn parse_frames_mp4(value: &Value) -> Result<FramesMp4> {
     let fps = parse_u32(value, "fps")?;
     let first_frame = parse_u32(value, "firstFrame")?;
     let frames_encoded = parse_u32(value, "framesEncoded")?;
-    // The bitstream arrives via the page's `POST /oracle-video` (handled by
-    // the static server); the WebDriver result carries metadata only. `bytes`
-    // is the page-side MP4 length — a mismatch means the POST was truncated
-    // and the file must not be trusted.
     let mp4 = fs::read(oracle_video_path())
         .context("read oracle video posted by the page (POST /oracle-video)")?;
     if mp4.is_empty() {

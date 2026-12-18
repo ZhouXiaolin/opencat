@@ -1,9 +1,3 @@
-// 1:1 port of faac/libfaac/blockswitch.{h,c}.
-//
-// The original C file mixes the psychoacoustic model (`psymodel2`) and the
-// long/short block-switching driver; we keep the same layout in Rust. The
-// model is the only one registered with the encoder, so we expose its
-// functions directly instead of replicating the `psymodel_t` vtable.
 
 #![allow(dead_code)]
 
@@ -12,8 +6,6 @@ use crate::analysis::mdct;
 use crate::codec::{BLOCK_LEN_LONG, BLOCK_LEN_SHORT, CoderInfo, NSFB_SHORT, WindowType};
 use crate::codec::{ChannelInfo, ElementType};
 
-// Energies are stored as `float` (f32) in the C original via `typedef float
-// psyfloat`, even when faac_real is double. Match that for bit-exactness.
 pub type Psyfloat = f32;
 
 #[derive(Default)]

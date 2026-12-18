@@ -152,25 +152,12 @@ pub(crate) fn css_filter_image_filter(filter: &CssFilter) -> Option<ImageFilterS
             continue;
         }
         let next = match op.kind {
-            // CSS `filter: blur(R)` is Gaussian sigma = R (MDN: R "defines the
-            // value of the standard deviation"; verified against Chrome on
-            // pr-to-video-launch s02: a blur(2px) frame's Laplacian variance
-            // sits within ~15-30% of a sigma=2 render, while sigma=1 is 16x
-            // sharper — the half-radius rule that applies to box-shadow's
-            // blur-radius does NOT apply to filter blur()). Skia takes the
-            // sigma directly, so pass R through unchanged.
             CssFilterKind::Blur => ImageFilterSpec::Blur {
                 sigma_x: op.value,
                 sigma_y: op.value,
                 crop_rect: None,
-                // CSS blur: content outside the element is transparent, so the
-                // falloff must not be filled with the edge colour (Clamp).
                 decal: true,
             },
-            // CSS `filter: drop-shadow(dx dy blur color)` keeps the element's
-            // own pixels and adds a shadow of its alpha mask. `keep_content:
-            // true` selects Skia's `drop_shadow` (shadow + input) instead of
-            // `drop_shadow_only`.
             CssFilterKind::DropShadow => {
                 let shadow = op.shadow?;
                 let color = color_token_to_rgba(&shadow.color);
@@ -201,7 +188,6 @@ pub(crate) fn css_filter_image_filter(filter: &CssFilter) -> Option<ImageFilterS
 #[cfg(feature = "profile")]
 use tracing::{Level, event, span};
 
-/// Build a `MaskFilterSpec::Blur` (Normal style) from a `BoxShadow`, plus the shadow color.
 pub fn box_shadow_to_mask_filter(shadow: &BoxShadow) -> (MaskFilterSpec, [f32; 4]) {
     let color = color_token_to_rgba(&shadow.color);
     let filter = MaskFilterSpec::Blur {
@@ -212,9 +198,6 @@ pub fn box_shadow_to_mask_filter(shadow: &BoxShadow) -> (MaskFilterSpec, [f32; 4
     (filter, color)
 }
 
-/// Build a `MaskFilterSpec::Blur` (Normal style) from an `InsetShadow`, plus the
-/// shadow color. The blur softens the ring [`draw_inset_shadow`] paints around
-/// the shadow hole.
 pub fn inset_shadow_to_mask_filter(shadow: &InsetShadow) -> (MaskFilterSpec, [f32; 4]) {
     let color = color_token_to_rgba(&shadow.color);
     let filter = MaskFilterSpec::Blur {
@@ -225,7 +208,6 @@ pub fn inset_shadow_to_mask_filter(shadow: &InsetShadow) -> (MaskFilterSpec, [f3
     (filter, color)
 }
 
-/// Build an `ImageFilterSpec::DropShadow` from a `DropShadow`, plus the shadow color.
 pub fn drop_shadow_to_image_filter(shadow: &DropShadow) -> (ImageFilterSpec, [f32; 4]) {
     let color = color_token_to_rgba(&shadow.color);
     let filter = ImageFilterSpec::DropShadow {
@@ -239,12 +221,6 @@ pub fn drop_shadow_to_image_filter(shadow: &DropShadow) -> (ImageFilterSpec, [f3
     (filter, color)
 }
 
-/// Paint for a `SaveLayer` that exists only to carry an image filter (shadow
-/// layers). Nothing is ever drawn with this paint — but its **alpha modulates
-/// the whole layer** when the executor composites it back
-/// (`replay.rs` `DrawOp::SaveLayer`). It must therefore be fully opaque:
-/// a transparent fill (`[0.0; 4]`, alpha 0) silently multiplies the filtered
-/// content by zero and the shadow disappears.
 pub(crate) fn filter_layer_paint(image_filter: ImageFilterSpec) -> PaintSpec {
     PaintSpec {
         fill: FillSpec::Solid([0.0, 0.0, 0.0, 1.0]),
@@ -259,9 +235,6 @@ pub(crate) fn filter_layer_paint(image_filter: ImageFilterSpec) -> PaintSpec {
     }
 }
 
-/// `ctx.filter: blur(R)` 的 per-draw 包裹层漆：Blur 算子（sigma=R 直传，
-/// CSS filter 的 R 即标准差）+ 当前 composite blend。alpha 必须不透明
-/// （同 [`filter_layer_paint`]：层漆 alpha 乘全层内容）。
 pub(crate) fn ctx_filter_layer_paint(sigma: f32, blend_mode: BlendMode) -> PaintSpec {
     PaintSpec {
         fill: FillSpec::Solid([0.0, 0.0, 0.0, 1.0]),
@@ -281,20 +254,6 @@ pub(crate) fn ctx_filter_layer_paint(sigma: f32, blend_mode: BlendMode) -> Paint
     }
 }
 
-/// Emit `draw` wrapped in the canvas 2D shadow pass.
-///
-/// Canvas shadows are not a Skia op: `fill()`/`stroke()` under an active
-/// shadow first paints the blurred silhouette of the same geometry, offset by
-/// (`dx`, `dy`), and then the geometry itself. The standard vocabulary says
-/// exactly that: a `SaveLayer` whose paint carries a `DropShadow` image filter
-/// with `keep_content: false` composites back **only** the blurred silhouette
-/// in the shadow colour (the paint of the inner draw is irrelevant — its
-/// coverage is all that survives), and the real draw follows the layer.
-/// Interns the `SaveLayer` paint that renders the group's alpha as a blurred
-/// shadow. Chromium maps `shadowBlur` to a gaussian sigma of half the radius.
-/// The offset is *user* space (canvas shadowOffsetX/Y ride the CTM), so it is
-/// a `Translate` around the layer, not the filter's device-space dx/dy — same
-/// reason `draw_box_shadow` offsets the rect it draws.
 pub(crate) fn shadow_layer_paint_id(b: &mut DrawOpBuilder, sh: CanvasShadow) -> PaintId {
     let sigma = sh.blur * 0.5;
     let paint = filter_layer_paint(ImageFilterSpec::DropShadow {
@@ -355,14 +314,6 @@ pub fn draw_box_shadow(
     paint.mask_filter = Some(mask_filter);
     let paint_id = builder.intern_paint(paint);
 
-    // CSS css-backgrounds-3: an *outer* box-shadow is clipped to outside the
-    // border-box ("the shadow is not painted inside the border-box"). The blur
-    // fills the whole shadow shape, so without the clip the shadow's interior
-    // bleeds through semi-transparent element backgrounds (glass cards) and
-    // dims them. Draw the blurred shape into its own layer, erase the
-    // border-box with BlendMode::Clear, then composite the layer. For opaque
-    // element backgrounds the result is pixel-identical to before; for
-    // transparent ones it now matches the browser.
     let blur_extent = (shadow.blur_sigma * 3.0).ceil();
     let layer_bounds = shadow_bounds
         .translate(shadow.offset_x, shadow.offset_y)
@@ -413,14 +364,10 @@ pub fn draw_inset_shadow(
     border_radius: &BorderRadius,
     shadow: &InsetShadow,
 ) {
-    // CSS inset shadow 画在盒内、偏移+内缩后的形状**之外**（形状是洞），模糊
-    // 后裁到盒内。Skia 的 Inner 模糊画的是形状内部——语义正相反，整块内部
-    // 被铺满阴影色（深色底上的玻璃卡整体发白）。
     let s = shadow.spread;
     let hole = bounds
         .outset(-s, -s, -s, -s)
         .translate(shadow.offset_x, shadow.offset_y);
-    // 外框要盖住偏移+模糊后仍可见的整个盒内区域，且严格包住洞（DRRect 前提）。
     let reach =
         shadow.blur_sigma * 3.0 + shadow.offset_x.abs() + shadow.offset_y.abs() + s.abs() + 1.0;
     let outer = kurbo_rect(bounds.outset(reach, reach, reach, reach));
@@ -447,7 +394,6 @@ pub fn draw_inset_shadow(
             paint: paint_id,
         });
     } else {
-        // 内缩吃掉了整个洞：盒内全是阴影。
         builder.push(DrawOp::Rect {
             rect: rect_to_rect4(outer),
             paint: paint_id,

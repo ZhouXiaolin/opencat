@@ -1,8 +1,3 @@
-//! GLSL-to-SKSL transition conversion for GL Transitions.
-//!
-//! Reads gltransition.json embedded at compile time, parses GLSL transition
-//! shaders, and converts them to Skia SKSL suitable for RuntimeEffect
-//! compilation in both the engine (skia-safe) and web (CanvasKit).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -11,7 +6,6 @@ use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use serde_json::Value;
 
-// ── Data structures ──────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
 struct GlTransitionJsonEntry {
@@ -30,21 +24,12 @@ struct GlTransitionSource {
     params_types: serde_json::Map<String, Value>,
 }
 
-// ── Public API ───────────────────────────────────────────────────────────────
 
-/// Returns the compiled SKSL source for a named GL transition.
-///
-/// The returned SKSL can be passed directly to `RuntimeEffect::make_for_shader`
-/// (in engine) or `CanvasKit.RuntimeEffect.Make()` (in web). It declares
-/// `uniform shader fromScene; uniform shader toScene;` as the two input
-/// children plus `uniform float progress;` and `uniform float2 resolution;`
-/// for the runtime parameters.
 pub fn gl_transition_sksl(name: &str) -> Result<String> {
     let source = lookup_source(name)?;
     glsl_to_sksl(&source.glsl, &source.default_params, &source.params_types)
 }
 
-/// Normalise a transition name for lookup (lowercase, remove punctuation).
 pub fn normalize_gltransition_name(value: &str) -> String {
     value
         .trim()
@@ -54,7 +39,6 @@ pub fn normalize_gltransition_name(value: &str) -> String {
         .collect()
 }
 
-// ── Source lookup ────────────────────────────────────────────────────────────
 
 fn lookup_source(name: &str) -> Result<GlTransitionSource> {
     let map = sources_by_name()
@@ -90,7 +74,6 @@ fn sources_by_name() -> &'static Result<HashMap<String, GlTransitionSource>, Str
     })
 }
 
-// ── GLSL → SKSL conversion ──────────────────────────────────────────────────
 
 fn glsl_to_sksl(
     glsl: &str,
@@ -139,11 +122,8 @@ half4 main(float2 coord) {{
     ))
 }
 
-// ── Name normalisation ──────────────────────────────────────────────────────
 
-// (see pub fn normalize_gltransition_name above)
 
-// ── #define expansion ───────────────────────────────────────────────────────
 
 fn expand_defines(input: &str) -> String {
     let mut simple_defines: Vec<(String, String)> = Vec::new();
@@ -295,7 +275,6 @@ fn split_args(s: &str) -> Vec<String> {
     args
 }
 
-// ── Word-based replacement ──────────────────────────────────────────────────
 
 fn replace_token(
     src: &str,
@@ -338,13 +317,11 @@ fn is_swizzle_char(b: u8) -> bool {
     matches!(b, b'x' | b'y' | b'z' | b'w' | b'r' | b'g' | b'b' | b'a')
 }
 
-// ── Precision block stripping ────────────────────────────────────────────────
 
 fn strip_precision_blocks(input: &str) -> String {
     input.replace("GL_ES", "")
 }
 
-// ── Uniform → const conversion ──────────────────────────────────────────────
 
 fn replace_transition_uniforms(
     input: &str,
@@ -470,7 +447,6 @@ fn emit_const_param(output: &mut String, ty: &str, name: &str, value: &str) {
     output.push_str(";\n");
 }
 
-// ── Default parameter serialisation ──────────────────────────────────────────
 
 fn default_param_to_sksl(ty: &str, value: &Value) -> Option<String> {
     match value {
@@ -522,7 +498,6 @@ fn format_float_literal(value: f64) -> String {
     literal
 }
 
-// ── GLSL type replacement ───────────────────────────────────────────────────
 
 fn replace_glsl_types(input: &str) -> String {
     replace_identifier_tokens(input, |token| match token {
@@ -577,7 +552,6 @@ fn is_identifier_char(char: char) -> bool {
     char == '_' || char.is_ascii_alphanumeric()
 }
 
-// ── Global initialiser inlining ─────────────────────────────────────────────
 
 fn inline_global_initializers(input: &str) -> String {
     let mut hoistable: Vec<(String, String)> = Vec::new();
@@ -632,4 +606,3 @@ fn is_inlineable_global(trimmed: &str) -> Option<(String, String)> {
     Some((name, expr))
 }
 
-// ── Tests ───────────────────────────────────────────────────────────────────

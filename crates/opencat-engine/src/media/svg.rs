@@ -1,10 +1,6 @@
-//! SVG 位图资产光栅化。
 
 use opencat_core::svg_asset::parse_img;
 
-/// SVG 字节 → 预乘 RGBA8888（stride = w*4）。
-///
-/// `target` 是绘制目标尺寸；None 用 intrinsic 尺寸。
 pub fn rasterize_svg(bytes: &[u8], target: Option<(u32, u32)>) -> Option<(Vec<u8>, u32, u32)> {
     let tree = parse_img(bytes)?;
     let size = tree.size();

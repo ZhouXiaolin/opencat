@@ -1,10 +1,8 @@
-//! Deterministic unit conversions owned by core.
 
 use super::types::{DurationMicros, FrameCount, FrameIndex, RationalFrameRate, TimestampMicros};
 
 const MICROS_PER_SEC: f64 = 1_000_000.0;
 
-/// Design-language seconds → microseconds (round half away from zero via `round`).
 pub fn secs_to_micros(secs: f64) -> u64 {
     if !secs.is_finite() || secs <= 0.0 {
         return 0;
@@ -17,15 +15,10 @@ pub fn secs_to_micros(secs: f64) -> u64 {
     }
 }
 
-/// Microseconds → seconds for host platform APIs.
 pub fn timestamp_micros_to_secs(micros: u64) -> f64 {
     micros as f64 / MICROS_PER_SEC
 }
 
-/// Duration in seconds → frame count at integer fps (legacy FrameCtx path).
-///
-/// Matches historical ceil-with-epsilon so short positive durations stay visible
-/// and near-integer fractional error does not inflate the count.
 pub fn duration_secs_to_frames(duration_secs: f64, fps: u32) -> u32 {
     duration_secs_to_frame_count(duration_secs, RationalFrameRate::integer(fps)).0
 }
@@ -43,14 +36,11 @@ pub fn duration_secs_to_frame_count(duration_secs: f64, rate: RationalFrameRate)
     }
 }
 
-/// Frame count → duration seconds at integer fps.
 pub fn frames_to_duration_secs(frames: u32, fps: u32) -> f64 {
     frames as f64 / fps.max(1) as f64
 }
 
-/// Composition frame index → authoritative media/composition timestamp.
 pub fn frames_to_timestamp_micros(frame: FrameIndex, rate: RationalFrameRate) -> TimestampMicros {
-    // t = frame * den / num  seconds → micros, exact rational path via f64.
     if rate.num == 0 {
         return TimestampMicros(0);
     }
@@ -58,21 +48,17 @@ pub fn frames_to_timestamp_micros(frame: FrameIndex, rate: RationalFrameRate) ->
     TimestampMicros(secs_to_micros(secs))
 }
 
-/// Timestamp → nearest frame index at the given rate (for diagnostics only;
-/// host video decode must use [`TimestampMicros`], never a guessed source frame).
 pub fn timestamp_micros_to_frame(time: TimestampMicros, rate: RationalFrameRate) -> FrameIndex {
     let secs = timestamp_micros_to_secs(time.0);
     let frame = (secs * rate.as_f64()).round().clamp(0.0, u32::MAX as f64) as u32;
     FrameIndex(frame)
 }
 
-/// Optional media duration in seconds → micros (None stays None).
 pub fn optional_secs_to_duration_micros(secs: Option<f64>) -> Option<DurationMicros> {
     secs.filter(|s| s.is_finite() && *s > 0.0)
         .map(|s| DurationMicros(secs_to_micros(s)))
 }
 
-/// Milliseconds (probe tags) → micros.
 pub fn ms_to_duration_micros(ms: u64) -> DurationMicros {
     DurationMicros(ms.saturating_mul(1_000))
 }

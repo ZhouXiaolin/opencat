@@ -3,8 +3,6 @@ use std::{hash::Hash, sync::Arc};
 use crate::canvas::paint::BlendMode;
 use crate::script::ScriptDriver;
 
-/// 主题色令牌。Tailwind 类名解析退役后只保留语义色：具体颜色一律走
-/// CSS 管线的 [`ColorToken::Custom`]（rgba 字面量），不再内嵌调色板表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "camelCase", into = "ColorRgba")]
 pub enum ColorToken {
@@ -13,8 +11,6 @@ pub enum ColorToken {
     Custom(u8, u8, u8, u8),
 }
 
-/// Wire-format RGBA color used when serializing [`ColorToken`] to JSON
-/// (so JS/CanvasKit can consume it directly without enum-variant decoding).
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ColorRgba {
     pub r: u8,
@@ -65,7 +61,6 @@ impl<'de> serde::Deserialize<'de> for ColorToken {
 impl ColorToken {
     pub fn rgba(self) -> (u8, u8, u8, u8) {
         match self {
-            // 历史语义：primary 即 blue-500
             ColorToken::Primary => (0x2b, 0x7f, 0xff, 0xff),
             ColorToken::Transparent => (0, 0, 0, 0),
             ColorToken::Custom(r, g, b, a) => (r, g, b, a),
@@ -73,7 +68,6 @@ impl ColorToken {
     }
 }
 
-/// 脚本/桥接侧的颜色名解析：只认语义名，具体颜色请写 hex / rgb() / hsl()。
 pub fn color_token_from_script_name(name: &str) -> Option<ColorToken> {
     match name {
         "primary" => Some(ColorToken::Primary),
@@ -82,7 +76,6 @@ pub fn color_token_from_script_name(name: &str) -> Option<ColorToken> {
     }
 }
 
-/// Position mode - Tailwind: relative, absolute
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Default, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -93,7 +86,6 @@ pub enum Position {
     Absolute,
 }
 
-/// Flex direction - Tailwind: flex-row, flex-col
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Default, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -117,7 +109,6 @@ pub enum FlexWrap {
     WrapReverse,
 }
 
-/// Main axis alignment - Tailwind: justify-*
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Default, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -133,7 +124,6 @@ pub enum JustifyContent {
     Stretch,
 }
 
-/// Cross axis alignment - Tailwind: items-*
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Default, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -325,9 +315,6 @@ pub enum ContainerType {
     Size,
 }
 
-/// CSS `mask-image` 的第一层渐变遮罩。只携带标准 CSS 可表达的线性渐变；
-/// 其余 mask 形态按 CSS 错误恢复忽略。遮罩按元素边框盒求值，绘制期用
-/// `DstIn` 把渐变 alpha 罩回该元素的合成子树。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MaskImage {
     pub fill: BackgroundFill,
@@ -410,7 +397,6 @@ pub enum TextAlign {
     Right,
 }
 
-/// CSS `vertical-align`：行内流里原子行内盒相对行盒的对齐。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum VerticalAlign {
     #[default]
@@ -420,7 +406,6 @@ pub enum VerticalAlign {
     Bottom,
     TextTop,
     TextBottom,
-    /// `<length>`：基线上移的 px（负值下移）。
     Shift(f32),
 }
 
@@ -470,8 +455,6 @@ pub enum ListStyleType {
     None,
 }
 
-/// CSS `visibility`（继承属性）。`Inherit` 是脚本显式写回的 `inherit`
-/// （gsap `autoAlpha` 可见时写的就是它），要压过样式表声明的 `hidden`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Visibility {
@@ -490,9 +473,6 @@ impl FontWeight {
     pub const NORMAL: Self = Self(400);
 }
 
-/// CSS `font-style`. Only the two upright/slanted values the engine can satisfy
-/// are modelled: `oblique` resolves to italic (CSS itself falls back that way
-/// when no oblique face exists).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Default, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -513,10 +493,6 @@ pub enum TextTransform {
     Uppercase,
 }
 
-/// CSS generic-family keyword at the tail of a font stack (`serif`, `sans-serif`,
-/// `monospace`, `system-ui`, …). Browsers resolve a missing glyph through the
-/// stack's generics with fontconfig's per-generic preference order; opencat
-/// mirrors that by letting the shaper reorder its fallback list by this class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GenericFamily {
@@ -526,9 +502,6 @@ pub enum GenericFamily {
 }
 
 impl GenericFamily {
-    /// Parse one CSS generic-family keyword. `system-ui`/`ui-*` map onto the
-    /// platform class Chrome resolves them to (system-ui → sans-serif on Linux).
-    /// Returns `None` for anything else (unknown keywords are skipped by CSS too).
     pub fn parse_css(token: &str) -> Option<Self> {
         match token.trim().to_ascii_lowercase().as_str() {
             "serif" | "ui-serif" => Some(Self::Serif),
@@ -609,7 +582,6 @@ impl std::hash::Hash for BorderRadius {
     }
 }
 
-/// Border stroke style - Tailwind: border-solid / border-dashed / border-dotted
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]
@@ -621,10 +593,6 @@ pub enum BorderStyle {
     Dotted,
 }
 
-/// CSS `stroke-dasharray` 的一段。SVG 允许任意长的间隔序列，但引擎只需要
-/// 「实线段 + 空白段」这一个形状——`stroke-dasharray: 1200px,1400px` 是
-/// DrawSVG 画「描边逐渐出现」的写法：实线段 = 已画出的长度，空白段 = 剩余
-/// 长度。单值 `stroke-dasharray: 8` 按 CSS 语义复制成 `[8, 8]`。
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StrokeDash {
@@ -633,12 +601,10 @@ pub struct StrokeDash {
 }
 
 impl StrokeDash {
-    /// 单值写法：CSS 把一段列表补齐成 `[v, v]`，绘制出来是等距虚线。
     pub fn from_len(v: f32) -> Self {
         Self { dash: v, gap: v }
     }
 
-    /// 从 CSS / 脚本的 `[dash, gap?]` 列表构造。单值补齐成等距虚线。
     pub fn from_pair(dash: f32, gap: Option<f32>) -> Self {
         Self {
             dash,
@@ -656,9 +622,6 @@ impl std::hash::Hash for StrokeDash {
     }
 }
 
-/// CSS `background-clip`. `Text` is the one case the renderer acts on: the
-/// element's background paints through the glyph outlines instead of behind
-/// them (the `bg-clip-text` + `text-transparent` gradient-wordmark idiom).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]
@@ -761,14 +724,11 @@ impl DropShadow {
     }
 }
 
-/// CSS `text-shadow` 阴影。与 `DropShadow` 结构一致（offset + blur + color，无 spread），
-/// 但语义上是文本专属、支持多个并列（RGB-split / 多层辉光）。
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextShadow {
     pub offset_x: f32,
     pub offset_y: f32,
-    /// 高斯模糊 σ（CSS blur-radius 经 /6 换算，与 box-shadow 一致）。
     pub blur_sigma: f32,
     pub color: ColorToken,
 }
@@ -790,8 +750,6 @@ impl TextShadow {
     }
 }
 
-/// CSS `-webkit-text-stroke: <width> <color>`. Center-stroke drawn UNDER the
-/// fill (webkit paint order), so the fill keeps its full coverage.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextStroke {
@@ -830,33 +788,27 @@ pub enum GradientDirection {
     ToBottomRight,
 }
 
-/// 渐变停止点位置的单位。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]
 #[serde(rename_all = "camelCase")]
 pub enum StopUnit {
-    /// 归一化比例，`pos` 位于 `0..1`（相对渐变线长度，或重复渐变的周期）。
     #[default]
     Fraction,
-    /// CSS 像素（相对渐变线长度，或重复渐变的周期解析为比例）。
     Px,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GradientStop {
-    /// Stop position. Interpretation depends on `unit`.
     #[serde(rename = "pos")]
     pub pos: f32,
-    /// Unit for `pos` (fraction of the gradient line, or CSS px).
     #[serde(default, rename = "unit")]
     pub unit: StopUnit,
     #[serde(rename = "color")]
     pub color: ColorToken,
 }
 
-// `GradientStop.pos` 含 `f32`，无法 derive `Eq`/`Hash`，按 `to_bits` 手动实现。
 impl Eq for GradientStop {}
 
 impl std::hash::Hash for GradientStop {
@@ -867,19 +819,16 @@ impl std::hash::Hash for GradientStop {
     }
 }
 
-/// 径向渐变的形状。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]
 #[serde(rename_all = "camelCase")]
 pub enum RadialShape {
     Circle,
-    /// CSS 默认形状为椭圆。
     #[default]
     Ellipse,
 }
 
-/// 径向渐变的 extent 关键字。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]
@@ -892,7 +841,6 @@ pub enum RadialExtent {
     FarthestCorner,
 }
 
-/// 径向渐变显式半径的长度（像素或相对盒子对应维度的百分比）。
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "unit", rename_all = "camelCase")]
 pub enum GradientLength {
@@ -922,7 +870,6 @@ impl std::hash::Hash for GradientLength {
 }
 
 impl GradientLength {
-    /// 按参考长度解析为像素值（`Percent` 使用 `reference`）。
     pub fn resolve(self, reference: f32) -> f32 {
         match self {
             GradientLength::Px { value } => value,
@@ -931,20 +878,13 @@ impl GradientLength {
     }
 }
 
-/// CSS 渐变函数解析结果：支持任意色标位置与 background-size（local matrix）。
-///
-/// `size` 为 `Some([w, h])` 时，渲染层把渐变定义在 `[0,0]..[w,h]` 的像素空间内，
-/// 并用一个把单位正方形缩放到节点 rect 的 local matrix 让该瓦片铺满节点。
-/// `repeat` 为真时使用 `TileMode::Repeat`，否则 `TileMode::Clamp`。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ArbitraryGradient {
     #[serde(rename = "linear")]
     LinearGradient {
-        /// CSS 角度（deg）。若提供则优先于 `direction`。
         #[serde(rename = "angleDeg")]
         angle_deg: Option<f32>,
-        /// 预设方向（`to right` 等）。仅当 `angle_deg` 为 `None` 时使用。
         direction: Option<GradientDirection>,
         #[serde(rename = "stops")]
         stops: Vec<GradientStop>,
@@ -952,25 +892,19 @@ pub enum ArbitraryGradient {
         size: Option<[f32; 2]>,
         #[serde(rename = "repeat")]
         repeat: bool,
-        /// `background-position`：图像左上角落在「盒减图像」剩余空间里的
-        /// 比例（`0 0`→`[0,0]`，`100% 100%`→`[1,1]`）。带此字段的层不铺满
-        /// 节点，绘制侧只画被定位出来的那一块矩形。
         #[serde(rename = "position", default, skip_serializing_if = "Option::is_none")]
         position: Option<[f32; 2]>,
-        /// `background-position` 的像素形态（绝对值）。
         #[serde(
             rename = "positionPx",
             default,
             skip_serializing_if = "Option::is_none"
         )]
         position_px: Option<[f32; 2]>,
-        /// `background-size` 的百分比形态（占盒宽高的比例），优先于 `size`。
         #[serde(rename = "sizePct", default, skip_serializing_if = "Option::is_none")]
         size_pct: Option<[f32; 2]>,
     },
     #[serde(rename = "radial")]
     RadialGradient {
-        /// 单位正方形内圆心 `[x, y]`。
         #[serde(rename = "center")]
         center: [f32; 2],
         #[serde(rename = "stops")]
@@ -979,42 +913,27 @@ pub enum ArbitraryGradient {
         size: Option<[f32; 2]>,
         #[serde(rename = "repeat")]
         repeat: bool,
-        /// 形状（`circle` / `ellipse`）。
         #[serde(default, rename = "shape")]
         shape: RadialShape,
-        /// 显式半径 `[rx, ry]`；`None` 时回退到 `extent` 关键字。
         #[serde(default, rename = "radii")]
         radii: Option<[GradientLength; 2]>,
-        /// extent 关键字（无显式半径时生效）。
         #[serde(default, rename = "extent")]
         extent: RadialExtent,
     },
-    /// SVG `feTurbulence`（fractalNoise）原语（`bg-[fe-turbulence(...)]`）。
-    /// Chrome 光栅化该 SVG 滤镜用的就是 Skia 的 fractal-noise shader，
-    /// 同参数可逐位复现原始渲染的颗粒场。
     #[serde(rename = "turbulence")]
     Turbulence {
-        /// `baseFrequency`（单值，x/y 同频）。
         #[serde(rename = "baseFrequency")]
         base_frequency: f32,
-        /// `numOctaves`。
         #[serde(rename = "numOctaves")]
         num_octaves: u32,
-        /// `seed`。
         seed: u32,
-        /// `background-size` 瓦片（px）。`Some` 时噪声先烘进瓦片再 Repeat
-        /// 平铺（data-URL SVG 背景的平铺语义），`None` 时整个盒子铺一个
-        /// 未拼接的噪声场。
         #[serde(rename = "size")]
         size: Option<[f32; 2]>,
     },
-    /// CSS `conic-gradient`。色带从 `from` 角起顺时针绕中心一周。
     #[serde(rename = "conic")]
     ConicGradient {
-        /// `from <angle>`（deg，0 = 12 点方向，顺时针）。`None` = 0。
         #[serde(rename = "angleDeg")]
         angle_deg: Option<f32>,
-        /// `at <position>`（单位盒内比例）。`None` = 盒中心 `[0.5, 0.5]`。
         #[serde(rename = "center")]
         center: Option<[f32; 2]>,
         #[serde(rename = "stops")]
@@ -1164,20 +1083,15 @@ pub enum BackgroundFill {
         direction: GradientDirection,
         stops: Vec<GradientStop>,
     },
-    /// 径向渐变。`center` 为单位正方形内的圆心坐标 `[0,1]`，
-    /// 半径在渲染层取圆心到最远角的距离（`farthest-corner`）。
     RadialGradient {
         center: [f32; 2],
         stops: Vec<GradientStop>,
     },
-    /// 从 CSS 任意值语法（`bg-[linear-gradient(...)]` 等）解析得到的渐变。
-    /// 携带任意色标位置、background-size 与平铺模式。
     #[serde(rename = "arbitrary")]
     ArbitraryGradient {
         #[serde(rename = "gradient")]
         gradient: ArbitraryGradient,
     },
-    /// `background-image: url(...)` 位图层。
     #[serde(rename = "image")]
     Image {
         #[serde(rename = "image")]
@@ -1185,22 +1099,15 @@ pub enum BackgroundFill {
     },
 }
 
-/// 位图背景层（CSS Backgrounds 3）。尺寸/定位/平铺来自同元素的
-/// `background-size/position/repeat` 长写：它们常与 `background-image` 分处
-/// 不同规则，声明全部落地后由 `apply_background_size_to_layers` 统一回填。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundImage {
-    /// 逻辑定位串（文档相对路径或 URL），与 `<img src>` 同口径。
     pub src: String,
     pub size: BackgroundImageSize,
-    /// 每轴定位 `[比例, 像素]`：图像左上角 = 盒原点 + (盒 − 图) × 比例 + 像素。
     pub position: [[f32; 2]; 2],
-    /// `[repeat-x, repeat-y]`。
     pub repeat: [bool; 2],
 }
 
 impl BackgroundImage {
-    /// 与 `<img src>` 同规则：http(s) 走 URL 通道，其余是文档相对定位串。
     pub fn source(&self) -> crate::parse::primitives::ImageSource {
         use crate::parse::primitives::ImageSource;
         if self.src.starts_with("http://") || self.src.starts_with("https://") {
@@ -1228,7 +1135,6 @@ pub enum BackgroundImageSize {
     Auto,
     Cover,
     Contain,
-    /// 每轴 `Some([比例, 像素])`（比例相对盒尺寸）；`None` 为 auto，按图像宽高比补。
     Explicit {
         width: Option<[f32; 2]>,
         height: Option<[f32; 2]>,
@@ -1298,7 +1204,6 @@ fn via_to_stops(from: ColorToken, via: Option<ColorToken>, to: ColorToken) -> Ve
 }
 
 impl BackgroundFill {
-    /// 由 `from`/`via`/`to` 构造一个固定色标（0 / 0.5 / 1）的线性渐变。
     pub fn linear_from_via_to(
         direction: GradientDirection,
         from: ColorToken,
@@ -1309,7 +1214,6 @@ impl BackgroundFill {
         BackgroundFill::LinearGradient { direction, stops }
     }
 
-    /// 由 `from`/`via`/`to` 构造一个固定色标（0 / 0.5 / 1）的径向渐变。
     pub fn radial_from_via_to(
         center: [f32; 2],
         from: ColorToken,
@@ -1378,13 +1282,6 @@ pub enum Transform {
         #[serde(rename = "y")]
         y: f32,
     },
-    /// GSAP `rotationX`/`rotationY` with `transformPerspective`, folded into
-    /// ONE variant: the CSS chain `perspective(P) rotateX(rx) rotateY(ry)`
-    /// applied to a z=0 plane is a single projective (3×3, non-affine)
-    /// transform, so the renderer can emit it as one `DrawOp::Concat`. `rx`/`ry`
-    /// are last-write-wins fields — a later `rotationX` write replaces only `rx`.
-    /// `perspective <= 0` means no perspective (orthographic projection, the
-    /// historical behaviour for anything that never writes these properties).
     #[serde(rename = "rotate3")]
     Rotate3 {
         #[serde(rename = "rotationX")]
@@ -1394,17 +1291,11 @@ pub enum Transform {
         #[serde(rename = "perspective")]
         perspective: f32,
     },
-    /// CSS `translateZ()` — moves the node off its parent's plane. Only
-    /// meaningful inside a 3-D context (an ancestor with `perspective`); on its
-    /// own it has no visible effect, exactly like the browser.
     #[serde(rename = "translateZ")]
     TranslateZ {
         #[serde(rename = "value")]
         value: f32,
     },
-    /// CSS `translateX()`/`translate()` 的百分比分量。参考长度是元素自身的
-    /// 边界盒（CSS `transform: translate(50%)` 语义），解析层没有盒子尺寸，
-    /// display build 折算成 `TranslateX`/`TranslateY` 后才进渲染。
     #[serde(rename = "translateXPercent")]
     TranslateXPercent {
         #[serde(rename = "value")]
@@ -1415,13 +1306,11 @@ pub enum Transform {
         #[serde(rename = "value")]
         value: f32,
     },
-    /// CSS `rotateX()` — tips the node about its horizontal axis.
     #[serde(rename = "rotateX")]
     RotateXDeg {
         #[serde(rename = "value")]
         value: f32,
     },
-    /// CSS `rotateY()` — turns the node about its vertical axis.
     #[serde(rename = "rotateY")]
     RotateYDeg {
         #[serde(rename = "value")]
@@ -1508,24 +1397,15 @@ impl std::hash::Hash for Transform {
     }
 }
 
-// CSS `transform-origin` — the anchor point a node's transforms pivot around.
-//
-// This is a **static** style property, not an animation channel: a script's
-// `scaleY(...)`/`scale(...)` reads it to know where to pin the node. Defaults to
-// the box centre (`50% 50%`), matching `apply_transform`'s historical behaviour.
 crate::fp_struct! {
     @impl_hash [Apply]
     #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct TransformOrigin {
-        /// Horizontal anchor as a fraction of the box width (`0` = left, `1` = right).
         pub x: f32 => [Apply] bits,
-        /// Vertical anchor as a fraction of the box height (`0` = top, `1` = bottom).
         pub y: f32 => [Apply] bits,
-        /// Px offset added to the horizontal anchor (`transform-origin: 20px …`).
         #[serde(default)]
         pub x_px: f32 => [Apply] bits,
-        /// Px offset added to the vertical anchor (`transform-origin: 50% -390px`).
         #[serde(default)]
         pub y_px: f32 => [Apply] bits,
     }
@@ -1543,32 +1423,21 @@ impl Default for TransformOrigin {
 }
 
 impl TransformOrigin {
-    /// The anchor point in box-local px for a `width` × `height` box.
     pub fn point(&self, width: f32, height: f32) -> (f32, f32) {
         (width * self.x + self.x_px, height * self.y + self.y_px)
     }
 
-    /// Build from per-axis `(fraction, px)` pairs.
     pub fn from_axes((x, x_px): (f32, f32), (y, y_px): (f32, f32)) -> Self {
         Self { x, y, x_px, y_px }
     }
 
-    /// Parse a CSS `transform-origin` value. Accepts one or two components, each a
-    /// percentage (`50%`), a keyword (`left`/`center`/`right`, `top`/`center`/`bottom`;
-    /// `center` is ambiguous and only resolves positionally), or a length. The second
-    /// component, if present, is the vertical anchor. Returns `None` when any token is
-    /// unrecognized so the caller can keep default/previous values.
     pub fn parse(value: &str) -> Option<Self> {
         let tokens: Vec<&str> = value.split_whitespace().collect();
         match tokens.as_slice() {
-            // A single component: a vertical keyword positions y (x centred),
-            // anything else positions x (y centred). `center` centres both.
             [token] => match *token {
                 "top" | "bottom" => Some(Self::from_axes((0.5, 0.0), parse_origin_axis(token)?)),
                 _ => Some(Self::from_axes(parse_origin_axis(token)?, (0.5, 0.0))),
             },
-            // Two components: CSS accepts either `[x] [y]` or `[y] [x]` keyword
-            // order, so a leading `top`/`bottom` means the author wrote y-first.
             [a, b] => {
                 let (h, v) = if matches!(*a, "top" | "bottom") {
                     (b, a)
@@ -1585,9 +1454,6 @@ impl TransformOrigin {
     }
 }
 
-/// Resolve a single transform-origin token into `(fraction, px)` along *either*
-/// axis — `left`/`top` = 0, `right`/`bottom` = 1, a percentage is a fraction, a
-/// px length an offset from the start edge.
 fn parse_origin_axis(token: &str) -> Option<(f32, f32)> {
     match token {
         "left" | "top" => Some((0.0, 0.0)),
@@ -1599,7 +1465,6 @@ fn parse_origin_axis(token: &str) -> Option<(f32, f32)> {
             } else if let Some(px) = other.strip_suffix("px") {
                 px.trim().parse::<f32>().ok().map(|v| (0.0, v))
             } else if other.trim().parse::<f32>().ok() == Some(0.0) {
-                // A bare `0` is the box edge (the only unitless length).
                 Some((0.0, 0.0))
             } else {
                 None
@@ -1619,8 +1484,6 @@ pub enum CssFilterKind {
     Invert,
     Saturate,
     Sepia,
-    /// `drop-shadow(dx dy blur color)` — 参数不是单值，载体是
-    /// [`CssFilterOp::shadow`]；`value` 恒为 0。
     DropShadow,
 }
 
@@ -1694,7 +1557,6 @@ impl CssFilterKind {
 pub struct CssFilterOp {
     pub kind: CssFilterKind,
     pub value: f32,
-    /// `kind == DropShadow` 的参数。其它 kind 恒为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<DropShadow>,
 }
@@ -1719,7 +1581,6 @@ impl CssFilterOp {
     pub fn is_identity(self) -> bool {
         match self.kind {
             CssFilterKind::Blur => self.value <= 0.0,
-            // 全透明阴影不绘制（与浏览器一致）；参数为 0 也只剩原内容。
             CssFilterKind::DropShadow => self.shadow.is_none_or(|s| {
                 s.color.rgba().3 == 0
                     || (s.offset_x == 0.0 && s.offset_y == 0.0 && s.blur_sigma <= 0.0)
@@ -1771,7 +1632,6 @@ impl CssFilter {
         self.ops
             .iter()
             .map(|op| match (op.kind, op.shadow) {
-                // Chrome 的 computed 形式：颜色在前，第三长度是模糊半径（=2σ）。
                 (CssFilterKind::DropShadow, Some(s)) => {
                     let (r, g, b, a) = s.color.rgba();
                     format!(
@@ -1798,8 +1658,6 @@ impl CssFilter {
         while let Some(open) = rest.find('(') {
             let name = rest[..open].trim();
             let after_open = &rest[open + 1..];
-            // 参数可嵌套颜色函数（`drop-shadow(0 2px 8px rgba(0,0,0,.6))`）：
-            // 按括号深度找配对的 `)`。
             let mut depth = 0usize;
             let Some(close) = after_open.find(|c| match c {
                 '(' => {
@@ -1836,12 +1694,9 @@ impl std::hash::Hash for CssFilter {
     }
 }
 
-/// `drop-shadow(<dx> <dy> [blur] [color])` 参数串 → [`DropShadow`]。
-/// 长度可为负（offset）或正（blur），颜色可出现在任意位置（CSS 规范）。
 fn parse_drop_shadow_args(raw: &str) -> Option<DropShadow> {
     let mut lengths = Vec::new();
     let mut color = ColorToken::Custom(0, 0, 0, 255);
-    // 颜色函数内部有空白（`rgba(0, 0, 0, 0.5)`）：只在括号外切词。
     let mut tokens = Vec::new();
     let (mut depth, mut start) = (0usize, None);
     for (i, c) in raw.char_indices() {
@@ -1873,8 +1728,6 @@ fn parse_drop_shadow_args(raw: &str) -> Option<DropShadow> {
     Some(DropShadow {
         offset_x,
         offset_y,
-        // CSS `drop-shadow()` 的第三长度是模糊半径；Gaussian σ = radius/2
-        //（与 box-shadow 同一条规则，CSS filter-effects-1 §drop-shadow）。
         blur_sigma: blur_radius.max(0.0) / 2.0,
         color,
     })
@@ -1927,22 +1780,10 @@ fn format_css_filter_value(kind: CssFilterKind, value: f32) -> String {
     format!("{number}{unit}")
 }
 
-/// [`taffy::Style`] 的线程安全包装。
-///
-/// taffy 0.14 的 `CompactLength` 内部是 tagged pointer（`*const ()`），taffy
-/// 自己没有为它实现 `Send`/`Sync`。该指针只在启用 `calc` feature 时才可能
-/// 指向真实堆内存（calc 表达式节点）；opencat-core 关闭了 calc feature——
-/// 无法构造出 calc 值，指针位恒为纯值编码——且 CSS 求值层保证布局腿不产生
-/// calc 残值。因此跨线程共享是安全的。
 pub struct CssLayout(pub taffy::Style, pub CssLayoutFp);
 unsafe impl Send for CssLayout {}
 unsafe impl Sync for CssLayout {}
 
-/// 指纹 debug 串的跨帧值键备忘录。`cache` 由解析期源实例创建、resolve 期
-/// 克隆共享（Arc）；槽存「上次哈希的值 + 串」。Debug 是值的纯函数：当前值
-/// 与槽内值相等 ⇒ 串逐字节可复用，与值怎么来的（脚本补丁 / display 翻转 /
-/// 行内整理 / var 重放）无关；不等则重算并覆盖。NaN 等自反不等值只会
-/// miss，不会读到陈旧串。
 #[derive(Clone, Default)]
 pub struct CssLayoutFp {
     cache: Option<std::sync::Arc<std::sync::Mutex<Option<(taffy::Style, String)>>>>,
@@ -1955,7 +1796,6 @@ impl Clone for CssLayout {
 }
 
 impl CssLayout {
-    /// 解析期构造：源实例，指纹串可跨帧缓存。
     pub fn sourced(style: taffy::Style) -> Self {
         Self(
             style,
@@ -1965,13 +1805,10 @@ impl CssLayout {
         )
     }
 
-    /// resolve 期逐帧新建的临时样式：无源可挂，缓存只增不享。
     pub fn ephemeral(style: taffy::Style) -> Self {
         Self(style, CssLayoutFp::default())
     }
 
-    /// 把指纹 debug 串喂给 hasher，等价 `format!("{:?}", self.0)` 再
-    /// `String::hash`（write(bytes) + write_u8(0xff)）；值键命中时免重算串。
     pub fn hash_debug_into<H: std::hash::Hasher>(&self, state: &mut H) {
         let Some(cache) = self.1.cache.as_ref() else {
             let s = format!("{:?}", self.0);
@@ -2010,35 +1847,24 @@ impl Default for CssLayout {
     }
 }
 
-/// Style context container - carries all possible style info for inheritance
 #[derive(Debug, Clone, Default)]
 pub struct NodeStyle {
-    /// CSS 布局腿直通产物：标准 CSS 路径把 lightningcss 属性直接映射成
-    /// taffy 样式（`css::to_taffy`），布局消费端优先用它，绕开下方
-    /// tailwind 时代的特化形状。旧类名路径不产生此字段，仍是 `None`。
     pub css_layout: Option<CssLayout>,
-    /// CSS `container-type`：本元素建立尺寸查询容器。
     pub container_type: Option<ContainerType>,
-    /// 最近祖先尺寸查询容器的内容盒尺寸。CSS `cqw`/`cqh` 按它求值。
     pub query_container: Option<(f32, f32)>,
 
-    // Positioning
     pub position: Option<Position>,
     pub inset_left: Option<LengthPercentageAuto>,
     pub inset_top: Option<LengthPercentageAuto>,
     pub inset_right: Option<LengthPercentageAuto>,
     pub inset_bottom: Option<LengthPercentageAuto>,
 
-    // Size
     pub width: Option<f32>,
-    /// 任意百分比宽度，对应 Tailwind 的 `w-[N%]`。
     pub width_percent: Option<f32>,
-    /// 任意百分比高度，对应 Tailwind 的 `h-[N%]`。
     pub height_percent: Option<f32>,
     pub height: Option<f32>,
     pub max_width: Option<f32>,
 
-    // Spacing
     pub padding_top: Option<f32>,
     pub padding_right: Option<f32>,
     pub padding_bottom: Option<f32>,
@@ -2048,7 +1874,6 @@ pub struct NodeStyle {
     pub margin_bottom: Option<LengthPercentageAuto>,
     pub margin_left: Option<LengthPercentageAuto>,
 
-    // Layout
     pub flex_direction: Option<FlexDirection>,
     pub justify_content: Option<JustifyContent>,
     pub align_items: Option<AlignItems>,
@@ -2080,15 +1905,9 @@ pub struct NodeStyle {
     pub flex_shrink: Option<f32>,
     pub z_index: Option<i32>,
 
-    // Visual
     pub opacity: Option<f32>,
-    /// `None` = 未声明，取父元素的计算值。
     pub visibility: Option<Visibility>,
-    /// CSS `mix-blend-mode` — per-node compositing blend mode. `None` means the
-    /// default (`SrcOver`).
     pub blend_mode: Option<BlendMode>,
-    /// CSS `background-blend-mode` — blend used between the element's own
-    /// background layers. `None` means `normal` (`SrcOver`).
     pub background_blend_mode: Option<BlendMode>,
     pub isolate: bool,
     pub bg_color: Option<ColorToken>,
@@ -2096,25 +1915,11 @@ pub struct NodeStyle {
     pub bg_gradient_via: Option<ColorToken>,
     pub bg_gradient_to: Option<ColorToken>,
     pub bg_gradient_direction: Option<GradientDirection>,
-    /// `Some` 表示当前为径向渐变，值为单位正方形内的圆心 `[x, y]`。
-    /// 与 `bg_gradient_direction` 互斥：解析时设置一方会清除另一方。
     pub bg_gradient_radial_center: Option<[f32; 2]>,
-    /// 任意值语法（`bg-[linear-gradient(...)]` 等）解析得到的背景层。
-    /// 多层时按声明顺序叠加（第一层在最底）。CSS 语义下 `bg_color` 与渐变层
-    /// 共存：resolve 时 `bg_color` 作为 Solid 层沉到所有 image 层之下。
     pub background_layers: Vec<BackgroundFill>,
-    /// 文档画布传播色（css-backgrounds 的 html/body 背景传播）：仅 HTML 根
-    /// 节点在作者通道（id/class/inline）声明背景时由 DOM 构建期写入。语义是
-    /// 画布底色，与根元素自身背景无关——resolve 时排在所有背景层之后
-    /// （最远，最先画），作者半透明背景正确地叠在其上。
     pub bg_canvas_color: Option<ColorToken>,
-    /// `bg-[length:Wpx_Hpx]`，绑定到最近添加的背景层（grid 等瓦片背景）。
     pub bg_size: Option<[f32; 2]>,
-    /// `background-size` 的百分比声明（占盒宽高比例，0.5 = 50%）。解析期没有
-    /// 盒子无法折 px，原样留存；`apply_background_size_to_layers` 回填进层的
-    /// `size_pct`（渲染端优先于 px `size`）。
     pub bg_size_pct: Option<[f32; 2]>,
-    /// 位图层的 `background-size/position/repeat` 长写（回填进 `Image` 层）。
     pub bg_image_size: Option<BackgroundImageSize>,
     pub bg_position: Option<[[f32; 2]; 2]>,
     pub bg_repeat: Option<[bool; 2]>,
@@ -2125,9 +1930,6 @@ pub struct NodeStyle {
     pub border_bottom_width: Option<f32>,
     pub border_left_width: Option<f32>,
     pub border_color: Option<ColorToken>,
-    /// 分边颜色（CSS `border-top-color` 等）。`None` 的边走 `border_color`。
-    /// 语料的 spinner 写法是 `border: 3px solid transparent` 再加两条边
-    /// 上色：单色模型会把整圈画成亮色，分边才画得出弧段。
     pub border_top_color: Option<ColorToken>,
     pub border_right_color: Option<ColorToken>,
     pub border_bottom_color: Option<ColorToken>,
@@ -2135,11 +1937,8 @@ pub struct NodeStyle {
     pub border_style: Option<BorderStyle>,
     pub css_filter: CssFilter,
     pub backdrop_blur_sigma: Option<f32>,
-    /// CSS `backdrop-filter` 中非 blur 的算子（saturate/brightness/…）。
-    /// blur 不放这里：两遍法需要 `backdrop_blur_sigma` 单独承载，放进来会被应用两次。
     pub backdrop_filter: CssFilter,
     pub will_change_backdrop_root: bool,
-    /// CSS `mask-image`：本元素及其子树合成后按它裁剪 alpha。
     pub mask_image: Option<MaskImage>,
     pub object_fit: Option<ObjectFit>,
     pub object_position: Option<ObjectPosition>,
@@ -2147,39 +1946,19 @@ pub struct NodeStyle {
     pub list_style_type: Option<ListStyleType>,
     pub marker_color: Option<ColorToken>,
     pub overflow_hidden: bool,
-    /// `overflow-y: visible` 配裁剪的 `overflow-x`：只裁横向。
     pub overflow_y_visible: bool,
-    /// 作者显式声明 `overflow: visible`（`svg.layer{overflow:visible}`）。
-    /// 内联 svg 是视口，浏览器的 UA 样式给它 `overflow: hidden`，所以
-    /// 「未声明」与「声明 visible」必须区分：只有显式 visible 才允许内容
-    /// 溢出盒外（codex 的 `#typed` 层靠它露出 viewBox 外的字形）。
     pub overflow_visible: bool,
     pub clip_path: Option<ClipPath>,
-    /// CSS `background-clip`. `Text` makes the element's background fill its
-    /// glyphs (gradient text); the glyphs otherwise paint with `text_color`.
     pub background_clip: BackgroundClip,
     pub truncate: bool,
     pub transforms: Vec<Transform>,
     pub transforms_indep: Vec<Transform>,
-    /// Static CSS `transform-origin` (the anchor for `transforms`). `None` = box centre.
     pub transform_origin: Option<TransformOrigin>,
-    /// CSS `perspective` on this node: the distance a child's `translateZ` is
-    /// projected from. `None` = no perspective (children stay orthographic).
     pub perspective: Option<f32>,
-    /// CSS `transform-style`. `Some(true)` is `preserve-3d`: children share this
-    /// node's 3-D space. The default (`flat`) still lets a child's own
-    /// transforms project through an ancestor's `perspective` — only the
-    /// *nesting* of a rotated child inside a rotated parent needs this flag.
     pub transform_style_preserve_3d: Option<bool>,
-    /// CSS `backface-visibility: hidden`. The element is not painted when its
-    /// own 3-D transform turns its front face away from the viewer.
     pub backface_visibility_hidden: Option<bool>,
 
-    // SVG / Path (Tailwind align: fill-*, stroke-*)
     pub fill_color: Option<ColorToken>,
-    /// `fill: none` —— 与「没声明 fill」不同：没声明时 SVG 的初始值是黑色，
-    /// 声明 none 则不填充。MorphSVG 读 computed `fill` 决定 `fillSafe`
-    /// （填充形状要考虑绕向，描边形状不用），所以两者不能合并。
     pub fill_none: bool,
     pub stroke_color: Option<ColorToken>,
     pub stroke_width: Option<f32>,
@@ -2187,23 +1966,12 @@ pub struct NodeStyle {
     pub stroke_dashoffset: Option<f32>,
     pub svg_path: Option<String>,
 
-    // Text
     pub text_color: Option<ColorToken>,
     pub text_px: Option<f32>,
-    /// Resolved `font-family` name for cosmic-text (from `<fonts>` + `font-[id]`).
     pub font_family: Option<String>,
-    /// CSS `font-family` 的完整族栈（按声明顺序）。样式层只存名字，选面在
-    /// 排版层做：第一个「库里有」的族胜出（浏览器行为）。`font_family`
-    /// 是旧路径的单名入口，两者共存。
     pub font_stack: Vec<String>,
-    /// Reference to `<font id="...">` before manifest resolution.
     pub font_face_id: Option<String>,
-    /// Generic-family tail of the CSS font stack (`font-[mono4,monospace]`), or the
-    /// `<font role>` class of the resolved face. Drives which system faces the shaper
-    /// prefers when the primary face lacks a glyph — Chrome resolves the stack's
-    /// generic tail per glyph (e.g. `'Spline Sans Mono',monospace` → DejaVu Sans Mono).
     pub font_generic: Option<GenericFamily>,
-    /// Tailwind `font-sans` → document default face from `<fonts default="...">`.
     pub use_document_default_font: bool,
     pub font_weight: Option<FontWeight>,
     pub font_style: Option<FontStyle>,
@@ -2214,17 +1982,10 @@ pub struct NodeStyle {
     pub line_height_px: Option<f32>,
     pub text_transform: Option<TextTransform>,
     pub line_through: bool,
-    /// CSS `text-decoration-line: underline`（含 `text-decoration` 简写）。
     pub underline: bool,
-    /// CSS `white-space: nowrap` (`whitespace-nowrap`). When `true`, this node's text
-    /// never breaks lines even inside a definite-width container — it overflows.
     pub no_wrap: bool,
-    /// CSS `white-space: normal` (`whitespace-normal`): opts a text node back into
-    /// wrapping. The engine default keeps static title/label text on one line, so
-    /// browser-parity wrapping is opt-in per text node.
     pub wrap_text: bool,
 
-    // Shadow
     pub box_shadow: Vec<BoxShadow>,
     pub box_shadow_color: Option<ColorToken>,
     pub inset_shadow: Vec<InsetShadow>,
@@ -2232,43 +1993,23 @@ pub struct NodeStyle {
     pub drop_shadow: Vec<DropShadow>,
     pub drop_shadow_color: Option<ColorToken>,
 
-    // Text shadow（CSS text-shadow，文本专属，支持多个并列）
     pub text_shadows: Vec<TextShadow>,
 
-    // CSS `-webkit-text-stroke`（描边画在 fill 之下）
     pub text_stroke: Option<TextStroke>,
 
-    // Identity (for JS animation targeting and stable scene updates)
     pub id: String,
 
-    // Node-local animation script scoped to this subtree.
     pub script_driver: Option<Arc<ScriptDriver>>,
 
-    // HTML 前端可见窗（docs/html-align/DESIGN.md）：`[start, start+duration)`
-    // 半开窗，窗外 resolve 期整子树退出布局与绘制。None = 无窗口语义。
     pub clip_start: Option<f64>,
     pub clip_duration: Option<f64>,
-    /// 行内格式化容器（见 ComputedLayoutStyle::inline_flow）。
     pub inline_flow: bool,
-    /// CSS `display` 外部类型为 inline（inline-block/inline-flex/inline-grid）。
     pub inline_level: bool,
-    /// `display` 为原子行内（inline-block/inline-flex/inline-grid/inline-table）：
-    /// 行内流里整体参与排行、不跨行断开。
     pub inline_atomic: bool,
-    /// 声明了块级外部类型的 `display`（block/flex/grid 等）：行内标签
-    /// （`span{display:block}`）据此退出行内流。
     pub display_block_level: bool,
-    /// CSS `vertical-align`（行内流里原子盒的行内对齐）。
     pub vertical_align: Option<VerticalAlign>,
-    /// 元素上生效的 SVG 绘制声明（fill/stroke 系，按层叠序拼成 `a:b;` 串）。
-    /// 内联 `<svg>` 的 markup 不带页面 CSS，resolve 期注入根元素 style，
-    /// 由 usvg 按继承下发给子图元。
     pub svg_paint_css: Option<String>,
-    /// 行内流里的文本 run：边界空格是词间距；其余文本节点的脚本写入文本按
-    /// 行首行尾裁掉可折叠空白（`textContent = 'Hello '` 的尾空格不参与对齐）。
     pub inline_run: bool,
-    /// 自定义属性定义与 var() 依赖声明的重放现场（脚本按帧改写变量时
-    /// resolve 期重算，见 [`crate::css::VarDeps`]）。
     pub var_deps: Option<Arc<crate::css::VarDeps>>,
 }
 
@@ -2278,20 +2019,10 @@ crate::fp_struct! {
     pub struct ComputedTextStyle {
         pub color: ColorToken => [TextPaint, TextPaintDisplay],
         pub text_px: f32 => [TextLayout, TextPaint, TextPaintDisplay] bits,
-        // 字体组四字段（2026-11-18 专项收口，原挂账前提证伪）：inspector
-        // letterT 按帧 fontFamily 快换的 t 字形差，逐帧定位+偏移扫描+
-        // 三态消融实证根因=字体资产环境差（ref=Chrome 系统 Georgia 衬线；
-        // 引擎 fontdb 按确定性设计只装内嵌 Inter/JBM/Noto，族列表
-        // "Fraunces, Georgia, serif" 全落空回 Inter 直角形）——非引擎
-        // 缓存/时序缺陷：family 进 [TextPaintDisplay] 渲染逐位零变化
-        // （切换即时生效，Skia 每帧按当前 style 光栅，无 stale）。四字段
-        // 按 3b「查消费点定维」补进，维度与 font_weight/line_through 同构。
         pub font_family: Option<String> => [TextLayout, TextPaint, TextPaintDisplay],
         pub font_stack: Vec<String> => [TextLayout, TextPaint, TextPaintDisplay],
         pub font_generic: Option<GenericFamily> => [TextLayout, TextPaint, TextPaintDisplay],
         pub font_weight: FontWeight => [TextLayout, TextPaint, TextPaintDisplay],
-        /// CSS `font-style`: picks the family's italic face when the manifest
-        /// supplies one. Inherited like the other font properties.
         pub font_style: FontStyle => [TextLayout, TextPaint, TextPaintDisplay],
         pub letter_spacing: f32 => [TextLayout, TextPaint, TextPaintDisplay] bits,
         pub text_align: TextAlign => [TextPaint, TextPaintDisplay],
@@ -2299,13 +2030,9 @@ crate::fp_struct! {
         pub line_height_px: Option<f32> => [TextLayout, TextPaint, TextPaintDisplay] opt_bits,
         pub text_transform: TextTransform => [TextLayout, TextPaint, TextPaintDisplay],
         pub wrap_text: bool => [TextLayout, TextPaint, TextPaintDisplay],
-        /// Set by `whitespace-nowrap`: the text must lay out on a single line even when
-        /// its container has a definite width (overflowing instead of wrapping).
         pub no_wrap: bool => [TextLayout],
         pub line_through: bool => [TextPaint, TextPaintDisplay],
         pub underline: bool => [TextPaint, TextPaintDisplay],
-        // 描边是纯绘制属性（render/text.rs stroke_paint），与 line_through/
-        // underline 同构。
         pub text_stroke: Option<TextStroke> => [TextPaint, TextPaintDisplay],
     }
 }
@@ -2377,13 +2104,11 @@ pub fn resolve_text_style(parent: &ComputedTextStyle, style: &NodeStyle) -> Comp
             .font_family
             .clone()
             .or_else(|| parent.font_family.clone()),
-        // CSS font-family 是继承属性；子节点没声明就整栈继承。
         font_stack: if style.font_stack.is_empty() {
             parent.font_stack.clone()
         } else {
             style.font_stack.clone()
         },
-        // CSS font-family is inherited; so is the stack's generic class.
         font_generic: style.font_generic.or(parent.font_generic),
         font_weight: style.font_weight.unwrap_or(parent.font_weight),
         font_style: style.font_style.unwrap_or(parent.font_style),
@@ -2393,20 +2118,14 @@ pub fn resolve_text_style(parent: &ComputedTextStyle, style: &NodeStyle) -> Comp
         line_height_px,
         text_transform: style.text_transform.unwrap_or(parent.text_transform),
         wrap_text: style.wrap_text || parent.wrap_text,
-        // CSS `white-space` is inherited.
         no_wrap: style.no_wrap || parent.no_wrap,
         line_through: style.line_through,
-        // underline 沿文本样式链传播（近似 CSS 装饰线穿透行内子盒）：
-        // `<div class=u>text</div>` 的匿名 run（class=None、空 tag）拿不到
-        // `.u` 规则，不继承就没线。`none` 显式重置因此不阻断，语料无比场景。
         underline: style.underline || parent.underline,
         text_stroke: style.text_stroke.or(parent.text_stroke),
     }
 }
 
 impl ComputedTextStyle {
-    /// `None` is CSS `normal`/unset: sized from the shaped face's vertical
-    /// metrics (hhea ascent+descent+lineGap), not a fixed multiplier.
     pub fn resolved_line_height_px(&self) -> Option<f32> {
         self.line_height_px
             .or_else(|| self.line_height.map(|m| self.text_px * m))
@@ -2417,7 +2136,6 @@ impl ComputedTextStyle {
 macro_rules! impl_node_style_api {
     ($ty:ty) => {
         impl $ty {
-            // === Identity ===
             pub fn id(mut self, id: &str) -> Self {
                 self.style.id = id.to_string();
                 self
@@ -2428,8 +2146,6 @@ macro_rules! impl_node_style_api {
 
 pub(crate) use impl_node_style_api;
 
-/// Parse a color from a script-facing string (named color, hex, hsla, etc.)
-/// into a `ColorToken`. Used by both engine and web script bridges.
 pub fn color_token_from_script_string(name: &str) -> Option<ColorToken> {
     if let Some(c) = color_token_from_script_name(name) {
         return Some(c);

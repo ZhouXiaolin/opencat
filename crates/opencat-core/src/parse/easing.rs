@@ -22,8 +22,6 @@ pub enum Easing {
     EaseIn,
     EaseOut,
     EaseInOut,
-    // GSAP back easings carry the overshoot amount `s` (e.g. `back.out(2.5)`);
-    // the bare CSS-style `back-out` uses GSAP's default 1.70158.
     BackIn(f32),
     BackOut(f32),
     BackInOut(f32),
@@ -36,7 +34,6 @@ pub enum Easing {
     Steps(u32),
     CubicBezier(f32, f32, f32, f32),
     Spring(SpringConfig),
-    // GSAP-style power easings
     Power1In,
     Power1Out,
     Power1InOut,
@@ -49,7 +46,6 @@ pub enum Easing {
     Power4In,
     Power4Out,
     Power4InOut,
-    // GSAP-style math easings
     CircIn,
     CircOut,
     CircInOut,
@@ -90,19 +86,12 @@ impl Easing {
                 } else if t >= 1.0 {
                     1.0
                 } else {
-                    // GSAP SteppedEase (gsap@3.12 Ease.js `steps` config, de-minified):
-                    // ratio(p) = (floor((N+1) * clamp(p, 0, 0.99999999)) + 0) / N.
-                    // steps(1) therefore jumps at the MIDDLE of the tween (floor(2p)),
-                    // not at the end — verified against the reference renders.
-                    // (The p>=1 case is handled above; JS doubles keep 0.99999999
-                    // distinct from 1.0 but f32 does not, so don't rely on the clamp.)
                     let nf = *n as f32;
                     ((nf + 1.0) * t.max(0.0)).floor() / nf
                 }
             }
             Easing::CubicBezier(x1, y1, x2, y2) => cubic_bezier(t, *x1, *y1, *x2, *y2),
             Easing::Spring(config) => spring_easing(t, config),
-            // GSAP power easings (power1=quad, power2=cubic, power3=quart, power4=quint)
             Easing::Power1In => t * t,
             Easing::Power1Out => 1.0 - (1.0 - t) * (1.0 - t),
             Easing::Power1InOut => {
@@ -139,7 +128,6 @@ impl Easing {
                     1.0 - (-2.0 * t + 2.0).powi(5) / 2.0
                 }
             }
-            // GSAP math easings
             Easing::CircIn => 1.0 - (1.0 - t * t).sqrt(),
             Easing::CircOut => (1.0 - (t - 1.0) * (t - 1.0)).sqrt(),
             Easing::CircInOut => {
@@ -387,7 +375,6 @@ pub fn easing_from_name(name: &str) -> Option<Easing> {
         "spring-slow" | "spring_slow" => Some(presets::SPRING_SLOW),
         "spring-wobbly" | "spring_wobbly" => Some(presets::SPRING_WOBBLY),
         s if s.starts_with("bezier:") => parse_bezier(&s[7..]),
-        // GSAP-style power easings
         "power1.in" => Some(Easing::Power1In),
         "power1.out" => Some(Easing::Power1Out),
         "power1.inOut" | "power1.inout" => Some(Easing::Power1InOut),
@@ -400,7 +387,6 @@ pub fn easing_from_name(name: &str) -> Option<Easing> {
         "power4.in" => Some(Easing::Power4In),
         "power4.out" => Some(Easing::Power4Out),
         "power4.inOut" | "power4.inout" => Some(Easing::Power4InOut),
-        // GSAP-style math easings
         "circ.in" => Some(Easing::CircIn),
         "circ.out" => Some(Easing::CircOut),
         "circ.inOut" | "circ.inout" => Some(Easing::CircInOut),
@@ -410,7 +396,6 @@ pub fn easing_from_name(name: &str) -> Option<Easing> {
         "sine.in" => Some(Easing::SineIn),
         "sine.out" => Some(Easing::SineOut),
         "sine.inOut" | "sine.inout" => Some(Easing::SineInOut),
-        // GSAP-style back easings with parameter
         s if s.starts_with("back.in(") && s.ends_with(')') => {
             parse_gsap_back(&s[8..s.len() - 1]).map(Easing::BackIn)
         }
@@ -420,7 +405,6 @@ pub fn easing_from_name(name: &str) -> Option<Easing> {
         s if s.starts_with("back.inOut(") && s.ends_with(')') => {
             parse_gsap_back(&s[11..s.len() - 1]).map(Easing::BackInOut)
         }
-        // GSAP-style elastic easings with parameters
         s if s.starts_with("elastic.in(") && s.ends_with(')') => {
             parse_gsap_elastic(&s[11..s.len() - 1], true)
         }
@@ -443,9 +427,6 @@ fn parse_bezier(input: &str) -> Option<Easing> {
     Some(Easing::CubicBezier(x1, y1, x2, y2))
 }
 
-/// Parses the GSAP `back.<dir>(<overshoot>)` argument. The overshoot defaults
-/// to 1.70158 when omitted (GSAP's own default), and is otherwise forwarded
-/// verbatim as the back-easing strength `s`.
 fn parse_gsap_back(input: &str) -> Option<f32> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -455,8 +436,6 @@ fn parse_gsap_back(input: &str) -> Option<f32> {
 }
 
 fn parse_gsap_elastic(input: &str, is_in: bool) -> Option<Easing> {
-    // GSAP elastic easing parameters: amplitude, period
-    // We ignore the parameters for now and use the default elastic easing
     let parts: Vec<&str> = input.split(',').collect();
     if parts.len() >= 1 {
         let _amplitude: f32 = parts[0].parse().ok()?;

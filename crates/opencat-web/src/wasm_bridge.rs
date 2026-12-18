@@ -1,16 +1,3 @@
-//! wasm-bindgen bridge: one-shot compiled frame ABI (issue #61).
-//!
-//! Host-owned persistent pipeline (issue #8 / #11). The renderer holds a single
-//! `DefaultPipeline<WebJsContext>` opened once via
-//! [`WebRenderer::open_design`]; each [`WebRenderer::build_frame_ir`] call
-//! runs `pipeline.render_frame(frame)`, encodes the draw ops, and returns
-//! **both** the self-contained OCIR envelope and the frame media plan in a
-//! single call — no separate `prepare_frame`, no `pending_frame` cache.
-//!
-//! Core never fetches — web fetches all declared assets during `open_design`,
-//! feeds host-probed metadata into core's explicit lifecycle
-//! (`CompositionDraft` → `HostInputs` → `prepare` → `open_pipeline`). This
-//! mirrors the engine's `open_parsed_host_owned` path (#7 / #15).
 
 use std::collections::HashMap;
 
@@ -35,10 +22,7 @@ use crate::media::WebAudio;
 
 #[wasm_bindgen]
 pub struct WebRenderer {
-    /// The persistent core pipeline. `None` until [`open_design`] is called;
-    /// replaced (with epoch reset) each time a new design is opened.
     pipeline: Option<DefaultPipeline<WebJsContext>>,
-    /// Cached composition metadata from the opened pipeline.
     info: Option<CompositionInfo>,
     scratch: DrawFrameScratch,
     audio: WebAudio,
@@ -53,7 +37,6 @@ impl WebRenderer {
     pub fn new() -> Result<WebRenderer, JsValue> {
         #[cfg(feature = "profile")]
         tracing_wasm::set_as_global_default();
-        // Surface Rust panic messages in the browser console.
         console_error_panic_hook::set_once();
 
         let audio = WebAudio::new().map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -68,20 +51,6 @@ impl WebRenderer {
         })
     }
 
-    /// Open (or replace) the persistent core pipeline for `source`.
-    ///
-    /// This is the host-owned open flow mirroring the engine's
-    /// `open_parsed_host_owned` (#7): web fetches all declared resources,
-    /// builds a prepared `HostInputs` via core's explicit lifecycle
-    /// chain, injects the font database, and opens the pipeline. Subsequent [`build_frame_ir`] calls render against this
-    /// pipeline until the next `open_design`.
-    ///
-    /// The async fetch runs in the free [`open_design_pipeline`] helper; this
-    /// method only touches `self` synchronously, before the `.await` (snapshot
-    /// default fonts) and after it (store the opened pipeline). wasm-bindgen
-    /// keeps a borrow guard alive across `.await` on `&mut self`, which would
-    /// re-entrantly panic later `&mut self` methods — so `self` is never held
-    /// across the await.
     #[wasm_bindgen]
     pub async fn open_design(&mut self, source: String) -> Result<String, JsValue> {
         let default_sans_sc = self.default_sans_sc.clone();
@@ -102,22 +71,6 @@ impl WebRenderer {
         Ok(catalog_json)
     }
 
-    /// One-shot build of a compiled frame (issue #61).
-    ///
-    /// Renders `frame` against the opened pipeline, encodes its draw ops as a
-    /// self-contained OCIR envelope, and returns the OCIR bytes, the frame's
-    /// media plan, and the frame index in a single JS object
-    /// `{ ir: Uint8Array, mediaPlan: string, frame: number }`.
-    ///
-    /// The `frame` field echoes the input frame index, giving the JS host an
-    /// unambiguous identity token to match each response to its request.
-    /// Every call triggers exactly one `pipeline.render_frame(frame)` call —
-    /// there is no dedup cache or record-keeping of previous frames.
-    ///
-    /// There is no separate `prepare_frame` or `pending_frame` cache — every call
-    /// is independent and self-contained. The JS host uses the `mediaPlan` to
-    /// drive its own video decoder window / readahead / Lottie / image fetching,
-    /// then feeds the `ir` bytes to `renderEncodedDrawFrame`.
     #[wasm_bindgen]
     pub fn build_frame_ir(&mut self, frame: u32) -> Result<JsValue, JsValue> {
         let pipeline = self.pipeline.as_mut().ok_or_else(|| {
@@ -134,10 +87,6 @@ impl WebRenderer {
             gpu: render.gpu,
         };
 
-        // GPU stream placeholders carry no pixels on the web path — the web
-        // stream executor produces them and injects them into draw-ir's
-        // generated map. Strip them from the media plan / section 12 so the
-        // decoder never registers an empty entry over the executor's pixels.
         {
             let gpu_ids: std::collections::HashSet<_> = render
                 .draw
@@ -159,19 +108,15 @@ impl WebRenderer {
                 render
                     .media
                     .generated_images
-                    // Only the GPU placeholders are empty; a CPU-generated
-                    // image (e.g. Canvas 2D putImageData) must keep its pixels.
                     .retain(|g| g.gpu.is_none() || !gpu_ids.contains(&g.id));
             }
         }
 
-        // Extract the media plan BEFORE encoding (encoding mutates draw internals).
         let plan_json = render.media.to_wire_json();
 
         let ocir = crate::consumer::encode_render_frame_envelope(&mut render, &mut self.scratch)
             .map_err(|e| JsValue::from_str(&e.0))?;
 
-        // Build JS object: { ir: Uint8Array, mediaPlan: string, frame: number }
         let obj = Object::new();
         let ir_array = js_sys::Uint8Array::from(&ocir[..]);
         js_sys::Reflect::set(&obj, &JsValue::from_str("ir"), &ir_array)
@@ -192,12 +137,6 @@ impl WebRenderer {
         Ok(JsValue::from(obj))
     }
 
-    /// Return the current frame's [`FrameMediaPlan`] as JSON — convenience alias
-    /// that JS can use for readahead/prefetch without the full `build_frame_ir`
-    /// cost. Renders the frame and returns only the plan (no caching).
-    ///
-    /// Shape: `{ videoFrames: [{assetId, timeMicros}], images: [assetId],
-    /// lottieBundles: [id], generatedImages: [{id,width,height}], ... }`.
     #[wasm_bindgen]
     pub fn get_frame_plan(&mut self, frame: u32) -> Result<String, JsValue> {
         let pipeline = self.pipeline.as_mut().ok_or_else(|| {
@@ -277,12 +216,6 @@ impl WebRenderer {
         self.audio.current_time()
     }
 
-    /// Core-derived audio schedule for the opened design — **canonical**
-    /// composition-level plan. Hosts must use this for preview/export placement
-    /// instead of treating every audio id as a full-composition track, and must
-    /// not re-traverse the composition tree for segment offsets (issue #47).
-    ///
-    /// Shape: `{ segments: [{ assetId, startMicros, endMicros, durationMicros }] }`.
     #[wasm_bindgen]
     pub fn audio_plan(&self) -> Result<String, JsValue> {
         let info = self.info.as_ref().ok_or_else(|| {
@@ -291,8 +224,6 @@ impl WebRenderer {
         Ok(audio_plan_to_json(&info.audio_plan))
     }
 
-    /// Load default CJK + emoji fonts. Call before [`open_design`]; the bytes
-    /// are merged into the pipeline's font database when a design is opened.
     pub fn load_default_fonts(
         &mut self,
         sans_sc: Vec<u8>,
@@ -303,17 +234,12 @@ impl WebRenderer {
         Ok(())
     }
 
-    /// Append a single font file. Call before [`open_design`]; each face is
-    /// loaded independently into the pipeline's font database.
     pub fn load_font_data(&mut self, bytes: Vec<u8>) -> Result<(), JsValue> {
         self.extra_fonts.push(bytes);
         Ok(())
     }
 }
 
-/// Serialize core [`opencat_core::AudioPlan`] for web preview/export.
-/// Owned by core's [`collect_audio_plan`]; hosts only consume this JSON
-/// and must not re-derive segment offsets (issue #47).
 fn audio_plan_to_json(plan: &opencat_core::AudioPlan) -> String {
     let segments: Vec<Value> = plan
         .segments
@@ -330,37 +256,21 @@ fn audio_plan_to_json(plan: &opencat_core::AudioPlan) -> String {
     json!({ "segments": segments }).to_string()
 }
 
-/// Serialize a [`FrameMediaPlan`] to the JSON shape JS consumes to drive its
-/// own video decoder / image / Lottie fetching.
 
-/// Best-effort `JsValue` → string for error formatting.
 fn js_err(v: &JsValue) -> String {
     v.as_string().unwrap_or_else(|| format!("{:?}", v))
 }
 
-/// Free async helper behind [`WebRenderer::open_design`]: does every step that
-/// does not need `&mut self`, so the `&mut self` on the wasm-bindgen method is
-/// only held across synchronous assignment — never across an `.await`. This
-/// avoids wasm-bindgen's "recursive use of an object" borrow-guard panic.
-///
-/// Returns the composition info and the opened pipeline for the caller to store.
 async fn open_design_pipeline(
     source: &str,
     default_sans_sc: Option<&[u8]>,
     default_color_emoji: Option<&[u8]>,
     extra_fonts: &[Vec<u8>],
 ) -> Result<(CompositionInfo, DefaultPipeline<WebJsContext>, String), JsValue> {
-    // 1. Fetch all declared resources into the thread-local BlobStore and the
-    //    Skottie provider store. `preload_assets` is the existing web fetch
-    //    path (fetch/Blob/cache, font_store, Lottie bundle hydration, Openverse
-    //    queries). It populates BLOB_STORE keyed by canonical AssetId;
-    //    draw-ir.ts reads static images back via get_blob_bytes.
     let catalog_json = crate::resource::wasm_api::preload_assets(source)
         .await
         .map_err(|e| JsValue::from_str(&format!("open_design preload: {}", js_err(&e))))?;
 
-    // 2. Build base font faces from host-supplied fonts. Host provides raw bytes;
-    //    core constructs the fontdb internally.
     let mut font_faces: Vec<Vec<u8>> = Vec::new();
     if let Some(sans_sc) = default_sans_sc {
         font_faces.push(sans_sc.to_vec());
@@ -370,7 +280,6 @@ async fn open_design_pipeline(
     }
     font_faces.extend(extra_fonts.iter().cloned());
 
-    // 3. Parse → draft. The font_db arg is unused (kept for signature compat).
     let parsed = crate::source::parse_source(source, &opencat_core::text::empty_font_db())
         .map_err(|e| JsValue::from_str(&format!("open_design parse: {e}")))?;
     let draft = CompositionDraft::from_parsed(parsed);
@@ -384,15 +293,9 @@ async fn open_design_pipeline(
     let requests =
         opencat_core::parse::preflight::collect_resource_requests_from_parsed(draft.parsed());
 
-    // 4. Read the catalog built by preload_assets (host-probed metadata).
-    //    No re-probing needed — the host already extracted metadata during fetch.
     let probed = crate::resource::wasm_api::take_catalog()
         .ok_or_else(|| JsValue::from_str("open_design: no catalog from preload_assets"))?;
 
-    // 5. Build HostInputs from raw font faces + family (core builds fontdb).
-    //    帧外脚本度量（parse 期顶层 `measureText`、session 泵的 realm flush）
-    //    没有帧 scope，core 需要一个兜底库——与 base faces 同源注入，否则
-    //    空库 shape 直接 trap（k3 顶层 type calibration 挂过的就是它）。
     opencat_core::text::set_script_fallback_db(std::sync::Arc::new(
         opencat_core::text::font_db_from_bytes(&font_faces, "Noto Sans SC"),
     ));
@@ -400,7 +303,6 @@ async fn open_design_pipeline(
         .with_base_font_faces(font_faces)
         .with_sans_serif_family("Noto Sans SC");
 
-    // Copy host-probed metadata into inputs, keyed by requirement AssetId.
     for req in draft.requirements().requests() {
         match req.kind {
             ResourceKind::Image => {
@@ -411,11 +313,6 @@ async fn open_design_pipeline(
                             .map_err(prepare_js_err)?;
                     }
                     None => {
-                        // 声明了但 preload 没拿到（本地文件缺失，preload 已
-                        // 降级跳过）：落 1×1 占位元数据让 prepare 过——浏览器
-                        // onerror 语义（空内容 + 页面继续），与 engine 的
-                        // register_missing_placeholder 同源。渲染期 BlobStore
-                        // 无字节 → resolveImage 落 null → 跳过该次绘制。
                         inputs
                             .insert_image(
                                 req.asset_id.clone(),
@@ -455,8 +352,6 @@ async fn open_design_pipeline(
         }
     }
 
-    // External scripts: host fetches text (path via VFS reader / url via fetch)
-    // and injects via HostInputs — core never rewrites input strings (#20).
     for req in draft.requirements().requests() {
         if req.kind != ResourceKind::Script {
             continue;
@@ -490,7 +385,6 @@ async fn open_design_pipeline(
             .map_err(prepare_js_err)?;
     }
 
-    // Document fonts: face bytes from font_store → stable font AssetId.
     let font_bytes_by_face =
         crate::resource::font_store::get_manifest_bytes(&draft.parsed().font_manifest);
     for req in draft.requirements().requests() {
@@ -515,8 +409,6 @@ async fn open_design_pipeline(
             .map_err(prepare_js_err)?;
     }
 
-    // 6. prepare (sync pure) → open_pipeline. Font merge
-    //    happen inside prepare.
     let prepared = draft.prepare(inputs).map_err(prepare_js_err)?;
     let ctx = <WebJsContext as JsContext>::new()
         .map_err(|e| JsValue::from_str(&format!("open_design js context: {e}")))?;

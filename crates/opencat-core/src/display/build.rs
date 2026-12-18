@@ -25,18 +25,6 @@ use crate::{
     style::{ClipPath, LengthPercentage},
 };
 
-/// L3 子树 merkle 缓存。命中条件：
-/// - element.fingerprints.paint_input_subtree —— 子树内所有 paint 输入
-/// - layout.output_fingerprint.subtree —— 子树内所有 rect (x/y/w/h)
-/// 以上两轴 + element_id + node_count 全等 -> 命中缓存。
-///
-/// 命中后分两条路：
-/// - apply_input_subtree 也相同 → 完整命中，直接克隆复用。
-/// - apply_input_subtree 不同 → 仅 apply 字段（opacity/transforms/backdrop_blur）
-///   变化，走 patch 路径，原地更新 apply 字段，跳过 DisplayItem 重建。
-///
-/// 任一轴不等就在该节点失效，但 children 仍可按各自键继续命中。结构变化（child_count
-/// 不等 / element_id 不等）则整棵替换，避免错位复用。
 pub struct DisplayBuildSession {
     root: Option<CachedDisplayNode>,
 }
@@ -106,11 +94,6 @@ fn cached_matches(cached: &CachedDisplayNode, element: &ElementNode, layout: &La
         && cached.node_count == element.fingerprints.node_count
 }
 
-/// `background-clip: text` 容器（非文本叶）的背景下传给后代文字作字形填充：
-/// 容器自身不画背景，后代 Text 以容器盒为映射盒。`rect` 是容器盒在当前
-/// 节点坐标系里的位置（逐层按子节点布局偏移平移；中间节点的 CSS 变换不计）。
-/// `blend_mode` 随层下传（texture 语料的 `.feel-word` 把 blend 挂在容器上，
-/// 文本元素自身样式没有——blend 丢失会让顶层渐变以 SrcOver 盖死纹理层）。
 #[derive(Clone, Copy)]
 struct ClipTextFill<'a> {
     layers: &'a [crate::style::BackgroundFill],
@@ -119,7 +102,6 @@ struct ClipTextFill<'a> {
 }
 
 impl<'a> ClipTextFill<'a> {
-    /// 节点自身是 clip:text 容器时开新上下文，否则沿用上层的。
     fn for_node(
         element: &'a ElementNode,
         layout: &LayoutNode,
@@ -196,8 +178,6 @@ fn patch_cached_subtree_apply<'a>(
         .iter()
         .zip(layout.children.iter())
         .collect();
-    // 与全建路径同一排序：补丁路径若按文档序直拼，z-index 兄弟在两帧间
-    // 会画出不同的遮挡关系（第一帧 z 排序、第二帧文档序）。
     child_pairs.sort_by_key(|(child, _)| child.style.layout.z_index);
     let mut built_children: Vec<DisplayNode> = Vec::with_capacity(child_pairs.len());
     let mut cached_children: Vec<CachedDisplayNode> = Vec::with_capacity(child_pairs.len());
@@ -239,8 +219,6 @@ fn update_or_build<'a>(
     stats: &mut DisplayBuildStats,
     clip_text: Option<ClipTextFill<'a>>,
 ) -> Result<(DisplayNode, CachedDisplayNode)> {
-    // clip:text 容器下的后代：字形填充取决于容器的背景与相对位置，不在自身
-    // 指纹里，缓存命中会留旧填充——整棵重建（这类子树只有几个文字节点）。
     if let Some(entry) = cached.as_ref().filter(|_| clip_text.is_none()) {
         if !crate::ablate::ablated(crate::ablate::Ablation::DisplayMerkle)
             && cached_matches(entry, element, layout)
@@ -345,14 +323,6 @@ fn update_or_build<'a>(
     Ok((node, cached_entry))
 }
 
-/// 把已经构建好（按 z_index 排序）的 `built_children` 装配为父节点。
-///
-/// `DisplayBuildSession::update_or_build` 每帧 merkle 失效后的局部重建复用。
-/// The node's CSS `transform` chain as one 4×4, pivoted at `origin`.
-///
-/// `None` when every function is 2-D: those already render through the plain
-/// `DrawOp` path, and keeping them out of the 4×4 path leaves every existing
-/// composition's draw-op stream untouched.
 pub(crate) fn local_m4(
     transforms: &[crate::style::Transform],
     origin: crate::style::TransformOrigin,
@@ -392,13 +362,9 @@ pub(crate) fn local_m4(
             Transform::SkewXDeg { value } => Mat4::skew(value, 0.0),
             Transform::SkewYDeg { value } => Mat4::skew(0.0, value),
             Transform::SkewDeg { x, y } => Mat4::skew(x, y),
-            // 调用方（DisplayTransform 构造）已把百分比位移折算成 px；
-            // 其它入口（布局探针读样式）到不了这里。
             Transform::TranslateXPercent { .. } | Transform::TranslateYPercent { .. } => {
                 Mat4::IDENTITY
             }
-            // GSAP's own projective form. The 4×4 projection reproduces the
-            // matrix the 2-D `Rotate3` arm has always emitted.
             Transform::Rotate3 {
                 rotation_x,
                 rotation_y,
@@ -409,9 +375,6 @@ pub(crate) fn local_m4(
     Some(pivot.mul(&m).mul(&unpivot))
 }
 
-/// The rotation-only part of the node's transform chain. CSS
-/// `backface-visibility` turns on the element's front-face normal; pure
-/// translations do not change that normal.
 pub(crate) fn rotation_m4(
     transforms: &[crate::style::Transform],
     origin: crate::style::TransformOrigin,
@@ -495,7 +458,6 @@ fn assemble_display_node(
                 .bottom_left_y
                 .map(|y| (y - border_bottom_w.max(border_left_w)).max(0.0)),
         };
-        // 只裁横向：纵向放开（远超画面的矩形），圆角不适用。
         if visual.clip_x_only {
             const UNBOUNDED: f32 = 1.0e6;
             inner_bounds.y = -UNBOUNDED;
@@ -512,8 +474,6 @@ fn assemble_display_node(
     let paint_clip = visual
         .clip_path
         .map(|clip_path| display_clip_for_clip_path(clip_path, bounds))
-        // 文本叶节点的 overflow:hidden 裁它自己的字形（宽度揭示式打字机）。
-        // `clip` 只包子节点，文本叶没有子节点。
         .or_else(|| match element.kind {
             ElementKind::Text(_) => clip.clone(),
             _ => None,
@@ -534,9 +494,6 @@ fn assemble_display_node(
     };
 
     let hidden_is_empty = hidden_subtree.is_empty();
-    // `visibility: hidden`：盒子、变换、不透明度照常作用于子树（子元素可以
-    // `visible` 重新显示），只有自身的绘制（背景/边框/阴影/文字/位图/
-    // 画布命令/背景滤镜）不出。
     let item = if visual.hidden {
         DisplayItem::Rect(RectDisplayItem {
             bounds,
@@ -582,8 +539,6 @@ fn assemble_display_node(
         paint_fingerprint: None,
         snapshot_fingerprint: None,
         transform: {
-            // 百分比位移在解析期没有盒子尺寸，这里按边界盒折算成 px；
-            // 渲染端与 local_m4 只消费 px 变体。
             let transforms = resolve_percent_transforms(&element.style.visual.transforms, bounds);
             DisplayTransform {
                 translation_x: layout.rect.x,
@@ -650,8 +605,6 @@ fn subtree_has_blend(node: &DisplayNode) -> bool {
         })
 }
 
-/// 合成层 bounds（build 期折算）：自身 visual bounds ∪ children 平移后
-/// bounds，再按 `filter: drop-shadow()` 外扩（extent = σ·3）。
 fn compute_layer_bounds(node: &DisplayNode) -> DisplayRect {
     let mut bounds = node.item.visual_bounds();
     for child in &node.children {
@@ -660,11 +613,6 @@ fn compute_layer_bounds(node: &DisplayNode) -> DisplayRect {
             .translate(child.transform.translation_x, child.transform.translation_y);
         bounds = bounds.union(child_bounds);
     }
-    // CSS filter 的绘制区域是 filter region：`drop-shadow()` 的阴影落在
-    // 元素框之外，合成层的 bounds 必须扩到能容纳它，否则阴影被裁掉。
-    // 与 style.rs `shadow_outsets` 同公式（extent = σ·3），从折算链的
-    // DropShadow 参数重算——identity 算子不进折算产物（透明/零参阴影
-    // 不产出像素，bounds 不扩无视觉差）。
     let mut filter_stack: Vec<&ImageFilterSpec> = node.css_filter_image.as_ref().into_iter().collect();
     while let Some(filter) = filter_stack.pop() {
         match filter {
@@ -688,7 +636,6 @@ fn compute_layer_bounds(node: &DisplayNode) -> DisplayRect {
     bounds
 }
 
-/// 百分比位移按边界盒折算成 px（CSS `translate(50%)` 参考元素自身盒）。
 pub(crate) fn resolve_percent_transforms(
     transforms: &[crate::style::Transform],
     bounds: DisplayRect,
@@ -744,9 +691,6 @@ fn resolve_clip_length(value: LengthPercentage, axis: f32) -> f32 {
     }
 }
 
-/// HTML 画布：脚本在位图空间（width/height 属性）作画，浏览器把位图缩放
-/// 铺满 CSS 盒（object-fit 默认 fill）。盒尺寸与位图不同时返回缩放比
-/// （bounds 原点是盒左上角），渲染时在命令流之前施加；相同时为 None。
 fn canvas_bitmap_scale(
     canvas: &crate::resolve::tree::ElementCanvas,
     bounds: DisplayRect,
@@ -970,7 +914,6 @@ fn display_item_for_node(
             bounds,
             paint: rect_paint_style(
                 element,
-                // clip:text 容器的背景只透过后代文字显示（见 ClipTextFill）。
                 match element.style.visual.background_clip {
                     crate::style::BackgroundClip::Text => Vec::new(),
                     _ => element.style.visual.background.clone(),
@@ -1005,16 +948,12 @@ fn display_item_for_node(
                 }
                 _ => match clip_text {
                     Some(fill) => {
-                        // 层来自 clip:text 容器：blend 也是容器的（容器层叠
-                        // 的一部分，见 ClipTextFill 注释）。
                         background_blend_mode = fill.blend_mode;
                         (Some(fill.layers.to_vec()), Some(fill.rect))
                     }
                     None => (None, None),
                 },
             };
-            // A normal (non clip:text) background paints as the inline box
-            // behind the glyphs — pills/badges (`bg-[rgba(...)]` on `<p>`).
             let node_background = match element.style.visual.background_clip {
                 crate::style::BackgroundClip::Text => Vec::new(),
                 _ => element.style.visual.background.clone(),

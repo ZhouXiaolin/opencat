@@ -4,8 +4,6 @@ use crate::ir::draw_op::DrawOp;
 use crate::ir::draw_types::*;
 use std::collections::HashMap;
 
-/// Frame-local builder that all rendering functions write into.
-/// The single point of interning for paint/path/string data.
 #[derive(Default)]
 pub struct DrawOpBuilder {
     ops: Vec<DrawOp>,
@@ -24,27 +22,22 @@ pub struct DrawOpBuilder {
 }
 
 impl DrawOpBuilder {
-    /// Append a fully-formed DrawOp directly.
     pub fn push(&mut self, op: DrawOp) {
         self.ops.push(op);
     }
 
-    /// Debug dump of the op stream (OC_SVG_DEBUG diagnostics only).
     pub fn ops_debug(&self) -> &[DrawOp] {
         &self.ops
     }
 
-    /// Debug dump of the interned paints (OC_SVG_DEBUG diagnostics only).
     pub fn paints_debug(&self) -> &[PaintSpec] {
         &self.paints
     }
 
-    /// Debug dump of the interned path table (OC_SVG_DEBUG diagnostics only).
     pub fn paths_debug(&self) -> &[EncodedPath] {
         &self.paths
     }
 
-    /// Intern a PaintSpec, returning a deduplicated PaintId.
     pub fn intern_paint(&mut self, spec: PaintSpec) -> PaintId {
         if let Some(&id) = self.paint_dedup.get(&spec) {
             return id;
@@ -55,7 +48,6 @@ impl DrawOpBuilder {
         id
     }
 
-    /// Intern a slice of f32 values, returning an F32Range pointing into the pool.
     pub fn intern_f32_range(&mut self, values: &[f32]) -> crate::ir::draw_op::F32Range {
         let start = self.f32_pool.len() as u32;
         self.f32_pool.extend_from_slice(values);
@@ -65,21 +57,18 @@ impl DrawOpBuilder {
         }
     }
 
-    /// Intern an EncodedPath, returning a PathId.
     pub fn intern_path(&mut self, path: EncodedPath) -> PathId {
         let id = PathId(self.paths.len() as u32);
         self.paths.push(path);
         id
     }
 
-    /// Begin a range marker. Returns a token for `end_range`.
     pub fn begin_range(&mut self) -> RangeMarker {
         RangeMarker {
             start: self.ops.len() as u32,
         }
     }
 
-    /// End a range, recording a DrawOpRange for cache tracking.
     pub fn end_range(&mut self, marker: RangeMarker) -> DrawOpRange {
         let range = DrawOpRange {
             start_op: marker.start,
@@ -89,11 +78,6 @@ impl DrawOpBuilder {
         range
     }
 
-    /// Record a hidden subtree as an isolated draw program.
-    ///
-    /// The closure shares all side tables with the main builder, but its ops
-    /// are captured into DrawOpFrame.subtrees instead of being appended to the
-    /// main program.
     pub fn record_subtree<F, E>(&mut self, f: F) -> Result<SubtreeId, E>
     where
         F: FnOnce(&mut Self) -> Result<(), E>,
@@ -111,7 +95,6 @@ impl DrawOpBuilder {
         }
     }
 
-    /// Intern an effect (hash + SkSL), returning a deduplicated EffectId.
     pub fn intern_effect(&mut self, hash: u64, sksl: &str) -> EffectId {
         if let Some(pos) = self.effects.iter().position(|e| e.hash == hash) {
             #[cfg(debug_assertions)]
@@ -129,7 +112,6 @@ impl DrawOpBuilder {
         id
     }
 
-    /// Intern raw bytes, returning a BytesRangeId into the byte table.
     pub fn intern_bytes(&mut self, data: &[u8]) -> BytesRangeId {
         let id = BytesRangeId(self.byte_ranges.len() as u32);
         let start = self.bytes.len() as u32;
@@ -141,15 +123,12 @@ impl DrawOpBuilder {
         id
     }
 
-    /// Push a child reference into the children table, returning its index.
     pub fn push_child(&mut self, child: RuntimeEffectChildRef) -> u32 {
         let idx = self.children.len() as u32;
         self.children.push(child);
         idx
     }
 
-    /// Current size of the child table; used by callers that need to record
-    /// the start index of a new `ChildRange` before pushing children.
     pub fn children_len(&self) -> usize {
         self.children.len()
     }
@@ -172,7 +151,6 @@ impl DrawOpBuilder {
     }
 }
 
-/// Opaque token returned by `begin_range`.
 pub struct RangeMarker {
     start: u32,
 }

@@ -1,23 +1,18 @@
-//! Runtime-agnostic helper functions for script bindings.
-//! All errors are `anyhow::Error`; consumers convert to their own error type.
 
 use anyhow::anyhow;
 
 use crate::ir::draw_op::ColorU8;
 use crate::script::{parse_drrect_coords, parse_image_rect_coords, script_color_from_value};
 
-/// Create a binding error from an operation name and message.
 pub fn script_error(op: &str, message: String) -> anyhow::Error {
     anyhow!("script binding `{op}`: {message}")
 }
 
-/// Parse a color string for script bindings.
 pub fn parse_color(color: &str, op: &str) -> anyhow::Result<ColorU8> {
     script_color_from_value(color)
         .ok_or_else(|| script_error(op, format!("unsupported color `{color}`")))
 }
 
-/// Parse image rect coordinates for script bindings.
 pub fn parse_image_rect(op: &str, coords: &[f32]) -> anyhow::Result<[f32; 4]> {
     parse_image_rect_coords(coords).ok_or_else(|| {
         script_error(
@@ -27,7 +22,6 @@ pub fn parse_image_rect(op: &str, coords: &[f32]) -> anyhow::Result<[f32; 4]> {
     })
 }
 
-/// Parse DRRect coordinates for script bindings.
 pub fn parse_drrect(
     op: &str,
     coords: &[f32],
@@ -52,16 +46,11 @@ pub enum ScriptChildSpec {
     Picture {
         #[serde(rename = "ownerId")]
         owner_id: String,
-        // Tile modes accepted for parity with the JS API; the engine currently
-        // samples picture-as-shader with TileMode::Clamp regardless.
         #[serde(rename = "tileX", default = "default_tile_mode")]
         _tile_x: TileModeName,
         #[serde(rename = "tileY", default = "default_tile_mode")]
         _tile_y: TileModeName,
     },
-    /// Frame-scoped generated image (surface auto-bake / putImageData
-    /// path). Pixels were registered for THIS frame via the pending
-    /// generated-image table.
     #[serde(rename = "generated")]
     Generated {
         key: String,
@@ -86,8 +75,6 @@ fn default_tile_mode() -> TileModeName {
 }
 
 impl ScriptChildSpec {
-    /// SKSL / wire 侧的 child 形态（putImageData 烘成的 generated image 或
-    /// 静态资产/子树 picture）。
     pub fn to_script_child(
         &self,
     ) -> anyhow::Result<crate::ir::draw_types::ScriptRuntimeEffectChild> {

@@ -24,11 +24,6 @@ pub fn render_draw_script(
 ) -> Result<(), RenderError> {
     let mut state = LocalPaintState::default();
 
-    // 浏览器 canvas 位图语义：命令流在 `width×height` 属性的位图分辨率上
-    // 作画（inspector 1600×1220），CSS 盒（4320×3300）整体线性缩放显示。
-    // 矢量直放是"无限分辨率"语义，AA 与浏览器位图缩放不同构——inspector
-    // 半调点阵段全帧 p8 41%→6%（1030:1040 帧段实测）。位图尺寸只在 html
-    // parse 设置（`bitmap_scale.is_some()` 即 html 信号）。
     if let Some((sx, sy)) = item.bitmap_scale {
         let (bw, bh) = (item.bounds.width / sx, item.bounds.height / sy);
         let subtree = ctx.builder.record_subtree(|b| {
@@ -187,9 +182,6 @@ fn record_hidden_subtree(
     result
 }
 
-/// Expand a `DrawOp::ScriptRuntimeEffect` into a canonical `DrawOp::RuntimeEffect`,
-/// resolving `ScriptRuntimeEffectChild::PictureSubtree` children into isolated
-/// subtree programs referenced by `RuntimeEffectChildRef::SubtreePicture`.
 fn execute_script_runtime_effect(
     ctx: &mut RenderCtx,
     op: &CanvasOp,
@@ -206,9 +198,6 @@ fn execute_script_runtime_effect(
         return Ok(());
     };
 
-    // Resolve children. Picture children require recording the matching
-    // subtree ops into the main op stream first so we can point a
-    // `DrawOpRange` at them.
     let mut resolved: Vec<RuntimeEffectChildRef> = Vec::with_capacity(children.len());
     for c in children {
         match c {
@@ -250,12 +239,6 @@ fn render_hidden_child_node(ctx: &mut RenderCtx, node: &DisplayNode) -> Result<(
         return Ok(());
     }
 
-    // The hidden subtree shares the main path's composite sequence (Save →
-    // transform → composite layer → mask layer, closed by the reverse mask
-    // Restore+DstIn rect / backdrop restore / outer Restore). The field
-    // projection is `NodeCompositeParams::from_node` — the only path
-    // difference is the bounds policy: the hidden tree has no 3-D context,
-    // so its layer bounds are the item's visual bounds.
     let params = super::dispatch::NodeCompositeParams::from_node(
         node,
         super::dispatch::LayerBoundsPolicy::HiddenSubtree,
@@ -310,7 +293,6 @@ pub(crate) fn execute_draw_op(
     state: &mut LocalPaintState,
 ) -> Result<(), RenderError> {
     match op {
-        // ── Stack management ──────────────────────────────────────────
         DrawOp::Save => {
             state.ctm_stack.push(state.ctm);
             b.push(DrawOp::Save);
@@ -329,8 +311,6 @@ pub(crate) fn execute_draw_op(
                 backdrop: false,
             });
         }
-        // svg `<pattern>` fill — emitted by the svg backend, forwarded
-        // verbatim (subtree id stays valid: same builder table).
         DrawOp::FillPattern {
             path,
             subtree,
@@ -348,7 +328,6 @@ pub(crate) fn execute_draw_op(
                 rasterize_at: *rasterize_at,
             });
         }
-        // svg `<pattern>` stroke — same forwarding contract.
         DrawOp::StrokePattern {
             path,
             subtree,
@@ -366,7 +345,6 @@ pub(crate) fn execute_draw_op(
                 stroke: stroke.clone(),
             });
         }
-        // svg `<mask>` — same forwarding contract.
         DrawOp::MaskClip {
             subtree,
             kind,
@@ -378,8 +356,6 @@ pub(crate) fn execute_draw_op(
                 region: *region,
             });
         }
-        // Not produced by the canvas script API (only by the renderer's own
-        // backdrop-filter emission), but pass it through faithfully.
         DrawOp::SaveBackdropLayer {
             bounds,
             radius,
@@ -401,7 +377,6 @@ pub(crate) fn execute_draw_op(
             b.push(DrawOp::Restore);
         }
         DrawOp::RestoreToCount { count } => {
-            // 画布自身的 save 计数（1 = 基）：弹到栈深 count-1。
             let keep = (*count).max(1) as usize - 1;
             if state.ctm_stack.len() > keep {
                 state.ctm = state.ctm_stack[keep];
@@ -410,7 +385,6 @@ pub(crate) fn execute_draw_op(
             b.push(DrawOp::RestoreToCount { count: *count });
         }
 
-        // ── Transforms ────────────────────────────────────────────────
         DrawOp::Translate { x, y } => {
             state.ctm *= kurbo::Affine::translate((*x as f64, *y as f64));
             b.push(DrawOp::Translate { x: *x, y: *y });
@@ -435,13 +409,11 @@ pub(crate) fn execute_draw_op(
             b.push(DrawOp::Skew { sx: *sx, sy: *sy });
         }
         DrawOp::Concat { matrix } => {
-            // 列主序 3×3（replay 的 Matrix::new_all 映射），透视分量忽略。
             let m = matrix.map(|v| v as f64);
             state.ctm *= kurbo::Affine::new([m[0], m[1], m[3], m[4], m[6], m[7]]);
             b.push(DrawOp::Concat { matrix: *matrix });
         }
 
-        // ── Paint state setters ───────────────────────────────────────
         DrawOp::SetFillStyle { color } => {
             state.fill_color = *color;
             b.push(DrawOp::SetFillStyle { color: *color });
@@ -470,8 +442,6 @@ pub(crate) fn execute_draw_op(
                 phase: *phase,
             });
         }
-        // Pre-intern form from the script recorder (`canvas_set_line_dash`):
-        // intern the intervals and emit the canonical dash op.
         DrawOp::ClearLineDash => {
             state.line_dash = None;
             state.line_dash_phase = 0.0;
@@ -490,7 +460,6 @@ pub(crate) fn execute_draw_op(
                 stops: *stops,
             });
         }
-        // Same forwarding for the radial form (createRadialGradient).
         DrawOp::SetStyleRadialGradient {
             stroke,
             start,
@@ -519,12 +488,10 @@ pub(crate) fn execute_draw_op(
             b.push(DrawOp::SetBlendMode { mode: *mode });
         }
 
-        // ── Clear ─────────────────────────────────────────────────────
         DrawOp::Clear { color } => {
             b.push(DrawOp::Clear { color: *color });
         }
 
-        // ── Path ops (pushed as-is; paint state managed by executor) ──
         DrawOp::BeginPath => {
             b.push(DrawOp::BeginPath);
         }
@@ -532,8 +499,6 @@ pub(crate) fn execute_draw_op(
             b.push(DrawOp::Path(path_op.clone()));
         }
         DrawOp::FillPath => push_painted(b, state, DrawOp::FillPath),
-        // 批量椭圆：整批一条透传（shadow/blend 包装同逐点 FillPath——阴影
-        // 状态机在翻译层随 draw 展开，批展开在执行端）。
         DrawOp::FillOvalBatch {
             rects,
             colors,
@@ -560,7 +525,6 @@ pub(crate) fn execute_draw_op(
             });
         }
 
-        // ── Paint-bearing ops with sentinel resolution ────────────────
         DrawOp::Arc {
             rect,
             start,
@@ -618,7 +582,6 @@ pub(crate) fn execute_draw_op(
             b.push(DrawOp::Paint { paint: paint_id });
         }
 
-        // ── Image ops (push as-is) ────────────────────────────────────
         DrawOp::Image { image, x, y, paint } => {
             b.push(DrawOp::Image {
                 image: image.clone(),
@@ -652,7 +615,6 @@ pub(crate) fn execute_draw_op(
             });
         }
 
-        // ── Fallback: push remaining variants as-is ───────────────────
         DrawOp::Rect { rect, paint } => {
             b.push(DrawOp::Rect {
                 rect: *rect,
@@ -780,14 +742,6 @@ pub(crate) fn execute_draw_op(
     Ok(())
 }
 
-/// draw 的状态包裹（canvas 2D sticky 状态 → per-draw 层）。
-///
-/// `ctx.filter` 外层：`SaveLayer(Blur)`，层漆带当前 composite blend——浏览器
-/// per-draw 语义 = 原语先经 filter 再按 `globalCompositeOperation` 合成。
-/// 层内为空内容，内层 draw 的 blend 对空层是恒等的，blend 只应用一次。
-/// filter 长度在画布坐标系解释（Chromium CompositedDraw 在 identity 下开
-/// 层）：CTM 非恒等时先乘逆矩阵回到画布坐标系开层，层内再乘回 CTM 画图元。
-/// CTM 不可逆时图元本就不可见，不补偿。shadow 内层沿用 [`push_shadowed`]。
 fn push_painted(b: &mut DrawOpBuilder, state: &LocalPaintState, draw: DrawOp) {
     if state.filter_sigma > 0.0 {
         let paint_id = b.intern_paint(crate::render::shadow_filter::ctx_filter_layer_paint(
@@ -814,7 +768,6 @@ fn push_painted(b: &mut DrawOpBuilder, state: &LocalPaintState, draw: DrawOp) {
             });
         }
         push_shadowed(b, state.shadow, draw);
-        // Save 与 SaveLayer 各配一个 Restore（同 push_shadowed 的双弹）。
         b.push(DrawOp::Restore);
         b.push(DrawOp::Restore);
     } else {
@@ -822,7 +775,6 @@ fn push_painted(b: &mut DrawOpBuilder, state: &LocalPaintState, draw: DrawOp) {
     }
 }
 
-/// kurbo 仿射 → `DrawOp::Concat` 的列主序 3×3。
 fn affine_concat_matrix(m: kurbo::Affine) -> [f32; 9] {
     let [a, b, c, d, e, f] = m.as_coeffs();
     [
@@ -830,12 +782,6 @@ fn affine_concat_matrix(m: kurbo::Affine) -> [f32; 9] {
     ]
 }
 
-// ── Canvas 2D 翻译层 ─────────────────────────────────────────────────
-//
-// canvas 2D 录制面命令（`CanvasOp`）→ canonical `DrawOp` 流。浏览器语义
-// （shadow 状态机、putImageData 直写、组级阴影层）与录制面无法 intern 的
-// 裸 payload（图像字节、f32 stops、dash 区间）在这里消化；`execute_draw_op`
-// 及下游（engine replay / 编码器）只见纯 Skia 语义。
 pub(crate) fn lower_canvas_op(
     b: &mut DrawOpBuilder,
     op: &CanvasOp,
@@ -843,11 +789,6 @@ pub(crate) fn lower_canvas_op(
 ) -> Result<(), RenderError> {
     match op {
         CanvasOp::Op(canonical) => execute_draw_op(b, canonical, state)?,
-        // `ctx.drawImage`：编码字节 intern 进帧字节表，发标准 `ImageRect`。
-        // drawImage 参与浏览器 alpha/composite 合成（heatmap 逐点 globalAlpha
-        // 图章）：globalAlpha<1 或 composite≠SrcOver 时 intern 对应漆——Skia
-        // 的 drawImageRect 会把漆 alpha 乘到图像上；全默认不发漆，保持无漆
-        // 快路径。
         CanvasOp::Image {
             bytes,
             src,
@@ -875,9 +816,6 @@ pub(crate) fn lower_canvas_op(
                 paint,
             });
         }
-        // `putImageData`：像素直写——intern Src 混合漆（不做 alpha 合成）
-        // 后发标准 `ImageRect`。fill 必须不透明：Skia 的 drawImageRect 会把
-        // 漆的 alpha 乘到图像上，透明 fill 等于整图消失（heatmap 白图根因）。
         CanvasOp::PutImage { image, dst } => {
             let paint = b.intern_paint(crate::canvas::paint::PaintSpec {
                 fill: crate::canvas::paint::FillSpec::Solid([1.0, 1.0, 1.0, 1.0]),
@@ -897,7 +835,6 @@ pub(crate) fn lower_canvas_op(
                 paint: Some(paint),
             });
         }
-        // `setLineDash`：intern 区间后发标准 `SetLineDash`。
         CanvasOp::SetLineDash { intervals, phase } => {
             let range = b.intern_f32_range(intervals);
             state.line_dash = None;
@@ -907,7 +844,6 @@ pub(crate) fn lower_canvas_op(
                 phase: *phase,
             });
         }
-        // 渐变裸 stops：intern f32 池后发标准渐变 op。
         CanvasOp::SetStyleLinearGradient {
             stroke,
             start,
@@ -936,8 +872,6 @@ pub(crate) fn lower_canvas_op(
                 stops: range,
             });
         }
-        // canvas 阴影状态机：sticky 状态，无 Skia op——后续 fill/stroke 由
-        // `push_shadowed` 包进 SaveLayer(DropShadow)。
         CanvasOp::SetShadow {
             color,
             blur,
@@ -955,13 +889,9 @@ pub(crate) fn lower_canvas_op(
                 })
             };
         }
-        // `ctx.filter`（blur）：sticky 状态，无 Skia op——后续 fill/stroke
-        // 由 `push_painted` 每笔包进 SaveLayer(Blur)。
         CanvasOp::SetCtxFilter { sigma } => {
             state.filter_sigma = *sigma;
         }
-        // 组级阴影（canvas pattern 填充）：开 Save + SaveLayer(DropShadow)，
-        // 组内 op 的 alpha 被滤镜折成阴影；调用方用等量 Restore 收尾。
         CanvasOp::BeginShadowLayer => {
             let sh = state.shadow.unwrap_or(CanvasShadow {
                 color: ColorU8 {
@@ -975,7 +905,6 @@ pub(crate) fn lower_canvas_op(
                 dy: 0.0,
             });
             let paint_id = shadow_layer_paint_id(b, sh);
-            // CTM 栈与调用方收尾的两个 Restore 配平（Save、SaveLayer 各一层）。
             state.ctm_stack.push(state.ctm);
             b.push(DrawOp::Save);
             if sh.dx != 0.0 || sh.dy != 0.0 {
@@ -990,8 +919,6 @@ pub(crate) fn lower_canvas_op(
                 backdrop: false,
             });
         }
-        // RuntimeEffect 永远走 `execute_script_runtime_effect`（render 循环
-        // 就地分发，PictureSubtree 子项需要 hidden_subtree）。
         CanvasOp::RuntimeEffect { .. } => {
             return Err(RenderError::InvalidArgument(
                 "RuntimeEffect must be expanded by execute_script_runtime_effect".into(),
@@ -1001,7 +928,6 @@ pub(crate) fn lower_canvas_op(
     Ok(())
 }
 
-// ── SVG path ─────────────────────────────────────────────────────────
 
 pub(crate) fn svg_path_to_ops(svg: &str) -> Option<Vec<PathOp>> {
     let bez = BezPath::from_svg(svg).ok()?;

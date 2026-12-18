@@ -1,5 +1,3 @@
-//! Throwaway debug driver: step through the harness page calls one by one
-//! and keep full JS stacks. `cargo run --bin web-eval -- <input.html> [frame]`
 
 use std::path::PathBuf;
 
@@ -14,26 +12,14 @@ struct Cli {
     input: PathBuf,
     #[arg(long, default_value_t = 0)]
     frame: u32,
-    /// Composition base dir for `assets/...` (defaults to the input's parent;
-    /// set it to the example root when the input is a dist/ bundle).
     #[arg(long)]
     base_dir: Option<PathBuf>,
-    /// Render frames from this frame up to --frame in one session first.
     #[arg(long)]
     from: Option<u32>,
-    /// Sweep variant: release the reusable CanvasKit surface after every
-    /// non-final frame — isolates GL-context texture-pool state as the
-    /// carrier of the stale-video-content bug.
     #[arg(long)]
     fresh_surface: bool,
-    /// Sweep variant: capture + close a `new VideoFrame(canvas)` after every
-    /// drawFrame, mimicking the production encode loop's per-frame canvas
-    /// readback.
     #[arg(long)]
     mimic_encode: bool,
-    /// Run the page's full renderFramesToMp4(from..=frame) instead of the
-    /// sweep — the encode path (VideoEncoder + mux) is the last untested
-    /// production difference. MP4 lands at %TEMP%/opencat-oracle-video.mp4.
     #[arg(long)]
     mp4_from: Option<u32>,
 }
@@ -70,9 +56,6 @@ async fn run(cli: Cli, envelope: String) -> Result<()> {
     let steps: Vec<(&str, String)> = vec![
         (
             "capture_canvas",
-            // Grab a 2D canvas BEFORE open_design: the wasm realm patches
-            // main-thread element factories afterwards and its stubs have no
-            // drawImage/getImageData, so probes can't create one late.
             "(() => { globalThis.__canvas = document.getElementById('frame'); const pc = document.createElement('canvas'); pc.width = 1920; pc.height = 1080; globalThis.__probeCtx = pc.getContext('2d', { willReadFrequently: true }); globalThis.__pngCanvas = document.createElement('canvas'); return globalThis.__canvas && globalThis.__probeCtx ? 'captured' : 'missing'; })()".to_string(),
         ),
         (
@@ -88,11 +71,6 @@ async fn run(cli: Cli, envelope: String) -> Result<()> {
         ),
         (
             "blend_probe",
-            // Minimal saveLayer(Difference) check on this browser's CanvasKit:
-            // grey backdrop + white layer content must decode to black
-            // (|1-1|=0); SrcOver fallback shows 255. Also probes a
-            // non-fullscreen bounds rect — Skia GL advanced-blend fallbacks
-            // can differ between exact-cover and partial rects.
             r#"(async () => {
               const CK = globalThis.__canvasKit;
               if (!CK) return 'no canvaskit';
@@ -127,8 +105,6 @@ async fn run(cli: Cli, envelope: String) -> Result<()> {
         }
     }
 
-    // Dump the frame op stream at the requested frame — the IR-level answer
-    // to "which layer vanished on web".
     let dump_js = format!("__opencatOracle.dumpFrameOps({}, 9000)", cli.frame);
     match browser.eval_js(&dump_js).await {
         Ok(v) => println!(
@@ -138,8 +114,6 @@ async fn run(cli: Cli, envelope: String) -> Result<()> {
         Err(e) => println!("[FAIL] dumpFrameOps:\n{e}"),
     }
 
-    // Print the composition meta the page will parse — NaN width/height/fps
-    // reaching VideoEncoderConfig is the leading suspect for the u64 error.
     let meta_js = format!(
         "(() => {{ const e = JSON.parse({}); return JSON.stringify(e.extract && e.extract.meta); }})()",
         serde_json::to_string(&envelope)?
@@ -149,15 +123,9 @@ async fn run(cli: Cli, envelope: String) -> Result<()> {
         Err(e) => println!("[FAIL] meta:\n{e}"),
     }
 
-    // Full drawFrame (videos injected); the page POSTs the PNG to /oracle-blob
-    // (temp file) — multi-MB payloads don't fit WebDriver JSON. --from N
-    // renders N..=frame in one session and captures WITHOUT redrawing: sweep
-    // state (stale video caches / canvas carry-over) only shows sequentially.
     let post_png_js = "const b64 = await __opencatOracle.captureCanvasPng(); const bin = atob(b64); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); const res = await fetch('/oracle-blob', { method: 'POST', body: bytes }); var posted = 'posted ' + res.status;";
     match cli.from {
         Some(from) => {
-            // Sweep, capturing every frame's PNG to its own blob sink; on the
-            // last frame answer what the decoder returned (probe).
             let env_str = serde_json::to_string(&envelope)?;
             let fresh_surface_line = if cli.fresh_surface {
                 "if (f < frame) __opencatOracle.releaseReusableSurface(globalThis.__canvas); "
@@ -218,8 +186,6 @@ async fn run(cli: Cli, envelope: String) -> Result<()> {
         }
     }
 
-    // Probe WebCodecs AFTER the design is open: if the wasm realm's shims
-    // clobber page globals, the native encoder config check breaks here.
     let probe_js = r#"
         (async () => {
           const config = { codec: 'avc1.640028', width: 1920, height: 1080, bitrate: 8000000, framerate: 30, latencyMode: 'quality' };
@@ -232,9 +198,6 @@ async fn run(cli: Cli, envelope: String) -> Result<()> {
         Err(e) => println!("[FAIL] probe_encoder:\n{e}"),
     }
 
-    // Then the render half, instrumented: render into the harness canvas and
-    // report pixel stats + a PNG data URL length so a silent black frame is
-    // visible without shipping megabytes through WebDriver.
     let render_js = r#"
         (async () => {
           const CK = globalThis.__canvasKit;

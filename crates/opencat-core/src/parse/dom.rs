@@ -1,15 +1,3 @@
-//! DOM 层 —— 统一文档对象模型。
-//!
-//! 作者心智 ≈ HTML：`div`/`text`/`canvas`/`image`/`video`/`lottie`/`path`/`svg`
-//! 是普通元素，`timeline` 与 `transition` 是两个有明确语义的特例节点。
-//! 两类前端都把树直接写进这一层：
-//!
-//! - HTML/dist：提取期物化成树（extract payload 的 `tree` 字段）
-//! - XML/JSONL 文本：逐行解析 → 按 `parentId` 分组成树（JSONL 只是文本
-//!   序列化格式，不再是装配模型）
-//!
-//! 本层只做一件事：`DomDocument` → `Node` 树（[`composition_from_dom`]）。
-//! 旧的 `ParsedElement` 扁平表 + `build_tree` 装配脚手架已退役。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -30,8 +18,6 @@ use crate::parse::transition::{
 };
 use crate::style::NodeStyle;
 
-/// 树形文档元素。字段拼写与文本序列化（JSONL）一致；`children` 把
-/// parentId 扁平表换成了直接的树。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum DomElement {
@@ -42,28 +28,17 @@ pub enum DomElement {
         class: Option<String>,
         style: Option<String>,
         duration: Option<f64>,
-        /// HyperFrames 可见窗协议属性：`[start, start+duration)` 半开窗外 =
-        /// Display::None（整子树退出布局与绘制）。词汇定义在
-        /// `parse::hyperframes`。
         #[serde(default, rename = "data-start")]
         data_start: Option<f64>,
         #[serde(default, rename = "data-duration")]
         data_duration: Option<f64>,
-        /// 原始 HTML 标签（html5ever 前端产）。保留它是为了
-        /// 行内/块级判定（`<span>` 带元素子节点时也落 Div 承载）与 CSS tag
-        /// 选择器输入。JS 端 payload 原样回传（`uaTag`）。
         #[serde(default, rename = "uaTag")]
         ua_tag: Option<String>,
-        /// 原文属性表（文档序）。属性选择器（`[data-composition-id="…"]`）
-        /// 的匹配输入；脚本新建节点为空。JS 端 payload 原样回传。
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attrs: Vec<(String, String)>,
         #[serde(default)]
         children: Vec<DomElement>,
     },
-    // HTML 语义的文本标签：p=块级段落、span=行内片段。两者当前共用同一
-    // 文本节点机制（单字符串、宽约束断行、text-align）；UA 表取 p
-    // { margin: 0 }（swgl 对齐基线是旧 text 渲的，版式零漂移优先）。
     #[serde(rename = "p")]
     P {
         id: String,
@@ -71,8 +46,6 @@ pub enum DomElement {
         class: Option<String>,
         style: Option<String>,
         text: String,
-        /// 映射前的 HTML 语义标签（h1-h6→p、b/strong/i/em→span）：进 CSS
-        /// 层叠的 tag 选择器输入，UA 兜底表按它命中字形默认。
         #[serde(rename = "uaTag", default)]
         ua_tag: Option<String>,
         duration: Option<f64>,
@@ -86,7 +59,6 @@ pub enum DomElement {
         class: Option<String>,
         style: Option<String>,
         text: String,
-        /// 同 `P::ua_tag`（b/strong/i/em 的真标签名）。
         #[serde(rename = "uaTag", default)]
         ua_tag: Option<String>,
         duration: Option<f64>,
@@ -100,8 +72,6 @@ pub enum DomElement {
         class: Option<String>,
         style: Option<String>,
         duration: Option<f64>,
-        /// `width`/`height` 属性：2D 画布的像素缓冲尺寸（缺省 300x150，
-        /// 与浏览器一致）。页面的 getContext('2d') 面按它开缓冲。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,8 +169,6 @@ pub enum DomElement {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attrs: Vec<(String, String)>,
     },
-    /// 特例一：timeline。直接子元素是场景（各带 `duration`），其间可穿插
-    /// [`DomElement::Transition`]。
     #[serde(rename = "timeline", alias = "tl")]
     Timeline {
         id: String,
@@ -213,7 +181,6 @@ pub enum DomElement {
         #[serde(default)]
         children: Vec<DomElement>,
     },
-    /// 特例二：transition。只作为 `tl` 的直接子元素出现。
     #[serde(rename = "transition")]
     Transition {
         from: String,
@@ -231,8 +198,6 @@ pub enum DomElement {
         #[serde(rename = "maskScale")]
         mask_scale: Option<f32>,
     },
-    /// 音频元素：树内声明、不渲染。装配期被收进文档音频池（[`DomDocument::audio`]），
-    /// `attach` 缺省指向挂载父元素。
     #[serde(rename = "audio")]
     Audio {
         id: String,
@@ -241,8 +206,6 @@ pub enum DomElement {
         path: Option<String>,
         url: Option<String>,
         duration: Option<f64>,
-        /// 语料背书（hyperframes-launch 等 `<audio data-volume="0.30">`）：
-        /// 元素增益，混音期乘到采样上。
         #[serde(default, rename = "data-volume")]
         volume: Option<f64>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -278,8 +241,6 @@ impl DomElement {
         }
     }
 
-    /// 子节点可变视图（只有容器变体返回 Some）。嵌套 composition 展开时
-    /// 用来把子工程根挂进宿主元素。
     pub fn children_mut(&mut self) -> Option<&mut Vec<DomElement>> {
         match self {
             DomElement::Div { children, .. }
@@ -307,9 +268,6 @@ impl DomElement {
         }
     }
 
-    /// HTML 可见窗协议的绝对起点（`data-start`，秒）。timeline 场景的段长
-    /// 锚定读它（build_timeline）；窗外隐藏由 resolve 的 clip_window_hides
-    /// 按组合全局秒判定。
     pub fn data_start(&self) -> Option<f64> {
         match self {
             DomElement::Div { data_start, .. } | DomElement::Video { data_start, .. } => {
@@ -323,7 +281,6 @@ impl DomElement {
         matches!(self, DomElement::Timeline { .. })
     }
 
-    /// 级联匹配的 tag 输入（与 build_node 各分支的标签语义一致）。
     pub fn css_tag(&self) -> &'static str {
         match self {
             DomElement::Div { ua_tag, .. } => match ua_tag.as_deref() {
@@ -345,10 +302,6 @@ impl DomElement {
                 Some("h6") => "h6",
                 _ => "p",
             },
-            // 行内 UA 标签（b/strong/i/em/u）保留原标签：UA 兜底表的
-            // 字重/斜体规则按标签匹配，一律返回 "span" 会让它们失效
-            // （figma 语料的 `· 301K` 粗体丢失）。其余标签无 UA 规则，
-            // 维持 "span" 兜底。
             DomElement::Span { ua_tag, .. } => match ua_tag.as_deref() {
                 Some("b") | Some("strong") | Some("i") | Some("em") | Some("u") => {
                     css_tag_static(ua_tag.as_deref().unwrap_or("span"))
@@ -400,8 +353,6 @@ impl DomElement {
         }
     }
 
-    /// 内联 `style` 属性原文（可变）。嵌套 composition 展开时改写其中的
-    /// 相对 `url()`。
     pub fn inline_style_mut(&mut self) -> Option<&mut Option<String>> {
         match self {
             DomElement::Div { style, .. }
@@ -419,7 +370,6 @@ impl DomElement {
     }
 }
 
-/// HTML 标签 → 静态字符串（tag 选择器输入需要 `&'static str`）。
 fn css_tag_static(tag: &str) -> &'static str {
     const TAGS: &[&str] = &[
         "div",
@@ -464,31 +414,19 @@ fn css_tag_static(tag: &str) -> &'static str {
     TAGS.iter().find(|t| **t == tag).copied().unwrap_or("div")
 }
 
-/// HTML UA 表里默认 `display: inline`（或替换元素 inline-block）的标签。
 const INLINE_TAGS: &[&str] = &[
     "span", "a", "b", "strong", "i", "em", "u", "s", "small", "mark", "code", "label", "sub",
     "sup", "abbr", "cite", "q", "time", "kbd", "var", "samp", "button", "input",
 ];
 
-/// 行内格式化的子项分级（按级联后的 `display`；未声明时取 HTML 标签默认）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FlowLevel {
-    /// 块级盒：所在容器不建立行内流。
     Block,
-    /// 行内级：文本 run、行内元素、原子行内盒。
     Inline,
-    /// 不在流里（绝对定位、display:none），不影响容器判定。
     OutOfFlow,
 }
 
-// ── 伪元素通道（GAP30/31）────────────────────────────────────────────
-// parse 期合成（parse::html::apply_pseudo_rules）只覆盖静态树，且
-// `content:"文本"` 的文本不渲染。这里在 dom 构建期补齐两层：已有伪子盒
-// 富化（文本 + inline 缺省 display），运行时树上命中规则的宿主现场合成
-// `::before`/`::after`/range 拇指。所有伪子盒带 `data-oc-pseudo` 标记，
-// 构建输入每次重新解码，重入天然幂等。
 
-/// 伪子盒的 `data-oc-pseudo` 标记值（`::before` 等）。
 fn pseudo_node_kind(el: &DomElement) -> Option<&str> {
     match el {
         DomElement::Div { attrs, .. } => attrs
@@ -499,9 +437,6 @@ fn pseudo_node_kind(el: &DomElement) -> Option<&str> {
     }
 }
 
-/// parse 期合成的伪子盒补齐：`content:"文本"` 的文本补 P 文本子节点
-/// （解析期只按生成空盒处理）；未声明 display 的补 Chrome 的 inline
-/// 缺省。作者声明过 display 的原样保留。
 fn enrich_pseudo_node(el: &mut DomElement) {
     let DomElement::Div {
         id,
@@ -535,12 +470,6 @@ fn enrich_pseudo_node(el: &mut DomElement) {
     }
 }
 
-/// build 期伪元素合成：命中 `::before`/`::after` 规则且 content 生成盒的
-/// 宿主，把伪盒当首/末内联子节点（Chrome 语义：伪元素是子盒，位于首/末
-/// 子位置，参与换行与对齐）。同宿主同伪类型的多条规则按文档序合并声明
-/// （inline 通道后者胜 = 级联源序；`content:none` 的 reset 规则天然把
-/// 前面的 content 取消）。子树里已带同伪类型标记（parse 期合成、随 JS
-/// 序列化回传）的宿主跳过——不与 parse 期路径重复合成。
 fn synthesize_pseudo_children(
     host_id: &str,
     tag: &str,
@@ -611,12 +540,6 @@ fn synthesize_pseudo_children(
     }
 }
 
-/// `input[type=range]` 的滑块拇指合成（GAP31）：渲染侧无原生控件绘制，
-/// 拇指按 Chrome 语义做成绝对定位子盒——作者 `::-webkit-slider-thumb`
-/// 声明优先（宽/高/背景/圆角，UA 兜底 16px 圆），水平位置由
-/// value/min/max 决定（页面运行期写 `value` 的反射路径已回传 attrs），
-/// 垂直居中（对应 Chrome 拇指对轨居中的合成结果）。定位声明排最后，
-/// 引擎级居中压过作者 margin（作者 margin 是相对轨盒的语义）。
 fn synthesize_range_thumb(
     host_id: &str,
     tag: &str,
@@ -688,12 +611,6 @@ fn synthesize_range_thumb(
     });
 }
 
-/// 伪元素 `content` 声明的解析：(生成盒, 文本)。
-/// - `none`/`normal`/缺省 → (false, "")
-/// - `attr(..)`/`url(..)`/`counter(..)` → (true, "")（生成空盒，文本通道
-///   语料外形态不做）
-/// - 字符串字面量（可多个拼接，含 CSS 转义）→ (true, 解码文本)
-/// 取**最后一条** content 声明（inline 通道后者胜 = 级联源序语义）。
 fn pseudo_content(decls: &str) -> (bool, String) {
     let lower = decls.to_ascii_lowercase();
     let needle = "content:";
@@ -712,8 +629,6 @@ fn pseudo_content(decls: &str) -> (bool, String) {
     }
 }
 
-/// content 值的解码：字符串字面量拼接（CSS 转义）、函数值识别、
-/// none/normal 关字。
 fn decode_content_value(value: &str) -> (bool, String) {
     let cs: Vec<char> = value.trim().chars().collect();
     if cs.is_empty() {
@@ -733,7 +648,6 @@ fn decode_content_value(value: &str) -> (bool, String) {
                     has_string = true;
                     text.push_str(&lit);
                 }
-                // 未闭合字面量按错误恢复处理：不生成盒。
                 None => return (false, String::new()),
             },
             '(' if !ident.is_empty() => {
@@ -761,14 +675,10 @@ fn decode_content_value(value: &str) -> (bool, String) {
     if has_string {
         return (true, text);
     }
-    // none/normal/未知关键字与裸值都不生成盒（错误恢复语义）。
     let _ = ident;
     (false, String::new())
 }
 
-/// 带引号 CSS 字符串字面量读取（`cs[*i]` 从开引号后起）：`\` + 1..6 位
-/// hex（吃掉其后至多一个空白）→ 码点；`\` + 其他字符 → 字面（`\n` 行续
-/// 被吃掉）。返回 None = 遇尾未闭合。
 fn read_css_string(cs: &[char], i: &mut usize, quote: char) -> Option<String> {
     let mut lit = String::new();
     while *i < cs.len() {
@@ -805,13 +715,10 @@ fn read_css_string(cs: &[char], i: &mut usize, quote: char) -> Option<String> {
     None
 }
 
-/// 声明串是否出现 `display:`（伪盒的 inline 缺省只补未声明者）。
 fn has_display_decl(decls: &str) -> bool {
     decls.to_ascii_lowercase().contains("display:")
 }
 
-/// 声明串里 `name:` 的最后一个 px 值（作者拇指尺寸输入）；缺/非 px →
-/// None（UA 16px 兜底）。
 fn px_decl(decls: &str, name: &str) -> Option<f64> {
     let lower = decls.to_ascii_lowercase();
     let needle = format!("{name}:");
@@ -931,7 +838,6 @@ fn flow_level(el: &DomElement, ctx: &DomContext<'_>) -> FlowLevel {    if anonym
     }) {
         return FlowLevel::OutOfFlow;
     }
-    // 替换元素（img/svg/canvas/video）默认是原子行内盒。
     let default_inline = INLINE_TAGS.contains(&tag)
         || matches!(
             el,
@@ -947,13 +853,7 @@ fn flow_level(el: &DomElement, ctx: &DomContext<'_>) -> FlowLevel {    if anonym
     }
 }
 
-/// 容器是否建立行内流：在流子项全为行内级，且至少有一个行内元素（纯文本
-/// 容器在降级期已成文本节点）。`ctx` 的祖先链须已压入容器本身。
 pub(crate) fn establishes_inline_flow(children: &[DomElement], ctx: &mut DomContext<'_>) -> bool {
-    // 廉价预筛：没有任何可能行内的元素子项就不必逐个级联。`<br>` 的降级
-    // 产物（P + ua_tag）也触发——纯文本 + br 的容器没有任何行内元素，但
-    // br 正是行内流要处理的断点（`needs<br>different` 不入行内流就会被
-    // 当块级堆叠，行距里多出一个空行盒）。
     let candidate = children.iter().any(|c| {
         matches!(
             c,
@@ -989,13 +889,10 @@ pub(crate) fn establishes_inline_flow(children: &[DomElement], ctx: &mut DomCont
     has_element
 }
 
-/// 匿名文本 run：html 前端把混排里的裸文本包成无标签的合成 P（真 `<p>`
-/// 与 h1-h6 都带 ua_tag）。它在行内流里与行内元素同排；`<br>` 同属行内。
 fn anonymous_text_run(el: &DomElement) -> bool {
     matches!(el, DomElement::P { ua_tag: None, .. }) || line_break(el)
 }
 
-/// `<br>` 的降级产物（html.rs `Lowered::Break`）。
 fn line_break(el: &DomElement) -> bool {
     matches!(el, DomElement::P { ua_tag: Some(tag), .. } if tag == "br")
 }
@@ -1074,22 +971,17 @@ fn append_subtree(table: &mut Vec<crate::css::HasOwnedNode>, el: &DomElement, de
     idx
 }
 
-/// hyperframes 时间窗协议：计时元素（`data-start`）在窗内由运行时显式置
-/// 可见——作者惯用 `.clip { visibility: hidden }` 防首帧闪现（heygen-04），
-/// 窗外 resolve 期整子树退出。脚本写入（gsap autoAlpha）照常压过它。
 fn timed_clip_visible(style: &mut NodeStyle, ctx: &DomContext<'_>) {
     if ctx.html_frontend && style.clip_start.is_some() {
         style.visibility = Some(crate::style::Visibility::Visible);
     }
 }
 
-/// 纯（可折叠）空白的匿名文本 run；`&nbsp;` 不可折叠，不算空白。
 fn blank_text_run(el: &DomElement) -> bool {
     matches!(el, DomElement::P { ua_tag: None, text, .. }
         if text.chars().all(|c| c.is_whitespace() && c != '\u{a0}'))
 }
 
-/// 匿名文本 run 裁掉行首（`lead`）/行尾（`trail`）的可折叠空白。
 fn trim_run(el: &mut DomElement, lead: bool, trail: bool) {
     if let DomElement::P {
         ua_tag: None, text, ..
@@ -1108,7 +1000,6 @@ fn trim_run(el: &mut DomElement, lead: bool, trail: bool) {
     }
 }
 
-/// 行内流的首尾：两端的空白 run 丢弃，首个 run 裁头、末个 run 裁尾。
 fn trim_flow_edges(mut children: Vec<DomElement>) -> Vec<DomElement> {
     while children.first().is_some_and(blank_text_run) {
         children.remove(0);
@@ -1125,8 +1016,6 @@ fn trim_flow_edges(mut children: Vec<DomElement>) -> Vec<DomElement> {
     children
 }
 
-/// 行内流的空白折叠跨过脱流子盒（绝对定位不打断折叠）：行首、行尾、或
-/// 前一在流项已以空白结尾的空白 run 丢弃。输入是 (是否空白 run, 节点)。
 fn collapse_flow_spaces(children: Vec<(bool, Node)>) -> Vec<(bool, Node)> {
     use crate::parse::node::NodeKind;
     use crate::style::Position;
@@ -1160,8 +1049,6 @@ fn collapse_flow_spaces(children: Vec<(bool, Node)>) -> Vec<(bool, Node)> {
         .collect()
 }
 
-/// 行内流按 `<br>` 分行，每行包成 `display:inline-block` 的匿名行盒；
-/// 不足两行返回 `None`（原样保留）。行首行尾的空白 run 按浏览器语义去掉。
 fn wrap_lines(id: &str, children: &[DomElement]) -> Option<Vec<DomElement>> {
     let blank = blank_text_run;
     let lines: Vec<&[DomElement]> = children
@@ -1203,13 +1090,11 @@ fn wrap_lines(id: &str, children: &[DomElement]) -> Option<Vec<DomElement>> {
     )
 }
 
-/// 级联匹配上下文链上的节点快照（owned：build_node 消费所有权前提取）。
 #[derive(Debug, Clone, Default)]
 pub struct CssNodeInfo {
     pub tag: String,
     pub id: String,
     pub classes: String,
-    /// 原文属性表（属性选择器用；JSX 通道为空）。
     pub attrs: Vec<(String, String)>,
     pub is_element: bool,
 }
@@ -1226,41 +1111,29 @@ impl CssNodeInfo {
     }
 }
 
-/// 全局音频池元素（文本格式 `<audio>` 行 / 提取结果声明）与树内
-/// `<audio>` 元素共用同一 attach 语义。
 #[derive(Debug, Clone)]
 pub struct DomAudio {
     pub id: String,
     pub attach: String,
     pub source: AudioSource,
     pub duration: Option<f64>,
-    /// 元素增益（`data-volume`）。缺省 = 1.0（不乘）。
     pub volume: Option<f64>,
 }
 
-/// 一篇 DOM 文档：视口元数据 + 元素树 + 脚本声明 + 音频池。
 #[derive(Debug, Clone, Default)]
 pub struct DomDocument {
     pub width: i32,
     pub height: i32,
     pub fps: i32,
     pub duration: f64,
-    /// HTML 前端标记（docs/html-align/DESIGN.md）：根节点叠 html/body
-    /// tag 别名（`html, body {}` 规则命中合成根）。
     pub html_frontend: bool,
     pub root: Option<DomElement>,
-/// `parentId` 挂载的脚本声明（文本格式 `<script parentId>` / 提取结果的
-    /// 每元素 driver）。
     pub scripts_by_parent: HashMap<String, Vec<DeclaredScript>>,
     pub global_scripts: Vec<DeclaredScript>,
     pub audio: Vec<DomAudio>,
-    /// `::before`/`::after`/滑块拇指伪元素规则（dom 构建期对运行时树上
-    /// 命中的宿主合成伪子盒；parse 期合成的静态路径见
-    /// `parse::html::apply_pseudo_rules`）。
     pub pseudo_rules: Vec<crate::parse::html::PseudoRuleRaw>,
 }
 
-/// DOM 文档 → [`ParsedComposition`]（Node 树）。
 pub fn composition_from_dom(
     doc: DomDocument,
     base_dir: Option<&Path>,
@@ -1269,7 +1142,6 @@ pub fn composition_from_dom(
 ) -> anyhow::Result<ParsedComposition> {
     let font_index = manifest.map(|m| m.build_family_index());
     let mut doc = doc;
-    // 树内 `<audio>` 收进音频池：不渲染、attach 缺省指向挂载父元素。
     let mut pool = doc.audio;
     if let Some(mut root) = doc.root.take() {
         harvest_audio(&mut root, None, &mut pool)?;
@@ -1305,7 +1177,6 @@ pub fn composition_from_dom(
         has_table: None,
     };
     let mut ctx = ctx;
-    // 音频池元素也占 id 命名空间（`<audio>` 是文档元素）。
     for audio in &doc.audio {
         if !ctx.element_ids.insert(audio.id.clone()) {
             anyhow::bail!("duplicate id `{}`", audio.id);
@@ -1321,7 +1192,6 @@ pub fn composition_from_dom(
     };
 
     if !doc.global_scripts.is_empty() {
-        // Merge with any scripts already attached to root (parentId == root).
         let mut decls = Vec::new();
         if let Some(existing) = root.style_ref().script_driver.as_ref() {
             for frag in &existing.inline_fragments {
@@ -1355,9 +1225,6 @@ pub fn composition_from_dom(
 
     Ok(ParsedComposition {
         font_manifest: manifest.cloned().unwrap_or_default(),
-        // html 前端的构建上下文快照：运行期 appendChild 的宿主子树重建
-        // （resolve 期按 store 的 child_overrides 走 build_node）要与主树
-        // 同一套级联输入。声明树的结构由提取结果确定。
         html_build: doc.html_frontend.then(|| {
             std::sync::Arc::new(crate::parse::document::HtmlBuildCtx {
                 css: css.map(|engine| std::sync::Arc::new(engine.clone())),
@@ -1393,8 +1260,6 @@ pub(crate) struct DomContext<'a> {
     pub(crate) scripts_by_parent: &'a HashMap<String, Vec<DeclaredScript>>,
     pub(crate) element_ids: HashSet<String>,
     pub(crate) timeline_ids: HashSet<String>,
-    /// 级联匹配栈（docs/html-align/DESIGN.md）：祖先链（近→远）由 build_node
-    /// DFS push/pop；前兄链由父分支的子循环维护。
     pub(crate) ancestors: Vec<CssNodeInfo>,
     pub(crate) prev_siblings: Vec<CssNodeInfo>,
     pub(crate) sibling_infos: Vec<CssNodeInfo>,
@@ -1402,29 +1267,16 @@ pub(crate) struct DomContext<'a> {
     pub(crate) child_count: usize,
     pub(crate) has_rules: bool,
     pub(crate) has_table: Option<Vec<crate::css::HasOwnedNode>>,
-    /// 当前待装配节点的 tag 别名（html 前端根 = body/html），装配后清空。
     pub(crate) tag_aliases: Vec<&'static str>,
-    /// HTML 前端（docs/html-align/DESIGN.md）：开启行内格式化标记——
-    /// 子节点全为 span 的 div 是行内内容容器，布局端串接重排。
     pub(crate) html_frontend: bool,
-    /// 祖先计算字号栈（HTML 前端）：栈顶是父元素字号，`em` 单位按它求值。
     pub(crate) font_px: Vec<f32>,
-    /// 祖先计算自定义属性栈：栈顶是父元素的计算表（自定义属性继承）。
-    /// `ancestors` 同步 push/pop；`:root` 只命中空祖先链的根，根变量
-    /// 靠它送达整棵树。
     pub(crate) vars: Vec<crate::css::CssVars>,
-    /// 最近尺寸查询容器尺寸栈：容器自身声明的确定尺寸在解析期可折算。
     pub(crate) query_container: Vec<(f32, f32)>,
-    /// 祖先内容盒尺寸栈（绝对定位 inset 相对最近定位祖先）。
     pub(crate) content_box: Vec<(f32, f32)>,
-    /// 父元素建立了行内流（子文本节点是行内 run）。
     pub(crate) in_inline_flow: bool,
-    /// 伪元素规则（`::before`/`::after`/`::-webkit-slider-thumb`）：dom
-    /// 构建期对命中宿主合成伪子盒。空表零开销。
     pub(crate) pseudo_rules: &'a [crate::parse::html::PseudoRuleRaw],
 }
 
-/// 树内 `<audio>` 收进音频池（保持文档顺序）；其余子树继续下探。
 fn harvest_audio(
     el: &mut DomElement,
     parent_id: Option<&str>,
@@ -1447,7 +1299,6 @@ fn harvest_audio(
                 ..
             } => {
                 if attach.is_empty() {
-                    // 根下直挂的 <audio>（html 顶层 body 级 clip）挂根自身。
                     attach = parent_id.unwrap_or(&id).to_string();
                 }
                 out.push(DomAudio {
@@ -1468,7 +1319,6 @@ fn harvest_audio(
     Ok(())
 }
 
-/// id 唯一性校验（一次性 DFS，替代旧扁平表上的 validate_unique_ids）。
 fn collect_ids(el: Option<&DomElement>, ctx: &mut DomContext<'_>) -> anyhow::Result<()> {
     let Some(el) = el else { return Ok(()) };
     if el.id().is_empty() {
@@ -1498,17 +1348,12 @@ fn resolve_style_for(
     resolve_style_vars_for(el_id, tag, class, inline_style, attrs, self_index, ctx).0
 }
 
-/// HTML 文本叶按 `white-space` 折行（初始值 `normal`）。盒宽归布局算法：
-/// flex 子项的 min/max-content 贡献与 `max-width` 钳制都由 taffy 给出。
-/// HTML 文本标题沿用「标题默认单行」（见 `NodeStyle::wrap_text`）。
 fn wrap_html_text(style: &mut NodeStyle, ctx: &DomContext<'_>) {
     if ctx.html_frontend && !style.no_wrap {
         style.wrap_text = true;
     }
 }
 
-/// 同 [`resolve_style_for`]，并带回元素的计算自定义属性表（容器元素压进
-/// 变量栈，供子元素继承）。
 fn resolve_style_vars_for(
     el_id: &str,
     tag: &str,
@@ -1519,7 +1364,6 @@ fn resolve_style_vars_for(
     ctx: &DomContext<'_>,
 ) -> (NodeStyle, crate::css::CssVars) {
     let aliases = ctx.tag_aliases.clone();
-    // 栈是远→近（根在最底），级联匹配要近→远（[0] = 父）。
     let ancestor_views: Vec<crate::css::SelectorNode<'_>> = ctx
         .ancestors
         .iter()
@@ -1584,7 +1428,6 @@ fn resolve_style_vars_for(
         tag,
         &sel_ctx,
     );
-    // 字体引用（`font-[faceId]` / 文档默认字体）在进 Node 前解析到 family。
     if let (Some(manifest), Some(index)) = (ctx.manifest, ctx.font_index)
         && !manifest.is_empty()
     {
@@ -1593,7 +1436,6 @@ fn resolve_style_vars_for(
     (style, vars)
 }
 
-/// 父元素计算字号（HTML 前端）：根元素的父字号是浏览器默认 16px。
 fn parent_font_px(ctx: &DomContext<'_>) -> Option<f32> {
     ctx.html_frontend
         .then(|| ctx.font_px.last().copied().unwrap_or(16.0))
@@ -1620,10 +1462,6 @@ fn declared_content_box(
     ((width - padding_x).max(0.0), (height - padding_y).max(0.0))
 }
 
-/// 尺寸查询容器在解析期可确定的内容盒尺寸。声明的宽高直接取用；绝对定位
-/// 且四边 inset 确定时按父内容盒减去 inset 与 padding 折算。其他布局形态
-/// 回退到父查询容器尺寸（CSS 容器单位对 auto 尺寸依赖布局结果，语料只用
-/// 确定尺寸容器）。
 fn container_declared_size(style: &NodeStyle, parent: (f32, f32)) -> (f32, f32) {
     let inset = |v: Option<crate::style::LengthPercentageAuto>, len: f32| match v {
         Some(crate::style::LengthPercentageAuto::Length(px)) => Some(px),
@@ -1639,7 +1477,6 @@ fn container_declared_size(style: &NodeStyle, parent: (f32, f32)) -> (f32, f32) 
     declared_content_box(style, parent, horizontal, vertical)
 }
 
-/// 子元素绝对定位 inset 的包含块：本元素声明的内容盒。auto 尺寸沿用父盒。
 fn container_child_box(style: &NodeStyle, parent: (f32, f32)) -> (f32, f32) {
     let horizontal = match (style.inset_left, style.inset_right) {
         (
@@ -1682,8 +1519,6 @@ fn element_style(
     Ok(style)
 }
 
-/// DOM 元素 → Node（含子树递归）。逻辑与旧 builder.build_node_inner 一致，
-/// 数据源从扁平表换成直接的树。
 pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Result<Option<Node>> {
     match el {
         DomElement::Div {
@@ -1697,18 +1532,12 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             attrs,
             children,
         } => {
-            // HTML 前端的根节点就是 <body>（<html> 无独立节点），
-            // 组合器选择器 `body .x` 要靠祖先链上的真标签命中。
             let is_html_root = ctx.html_frontend && ctx.ancestors.is_empty();
             let tag = if is_html_root {
                 "body"
             } else {
                 ua_tag.as_deref().map(css_tag_static).unwrap_or("div")
             };
-            // 伪元素通道（GAP30/31）：parse 期合成的伪子盒补 content 文本
-            // 与 inline 缺省；运行时树上命中规则的宿主现场合成
-            // `::before`/`::after` 子盒与 range 拇指（均带 data-oc-pseudo
-            // 标记，重入幂等）。合成先于行内流判定——伪子盒要参与换行。
             let children = if ctx.pseudo_rules.is_empty() {
                 children
             } else {
@@ -1753,15 +1582,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 ctx,
             );
             ctx.has_table = saved_has_table;
-            // CSS 画布传播（css-backgrounds 文档根语义）：html/body 规则的
-            // 背景传播到画布，与根元素自身声明的背景无关。tag 别名把
-            // `html,body{…}` 压进根元素级联后，作者 id/inline 声明（如
-            // `#root{background:transparent}`）会按 specificity 压掉传播色，
-            // 页面失去底色（body 无独立节点，传播只能落根盒）。作者通道
-            // 声明背景时，把 tag 通道的纯色追回为最底层（resolve 端层序：
-            // 末层最远先画）。渐变画布/`html{A} body{B}` 分写形态语料未涉及。
             if is_html_root {
-                // 作者通道：tag 换 "div" 且临时摘掉别名，html/body 裸规则不命中。
                 let aliases = std::mem::take(&mut ctx.tag_aliases);
                 let author = resolve_style_vars_for(
                     &id,
@@ -1779,14 +1600,11 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 }
                 ctx.tag_aliases = aliases;
             }
-            // tag 别名只作用于根节点（html 前端根 = body/html）。
             ctx.tag_aliases.clear();
-            // HTML 可见窗协议属性（docs/html-align/DESIGN.md）。
             style.clip_start = data_start;
             style.clip_duration = data_duration;
             timed_clip_visible(&mut style, ctx);
             attach_driver(&mut style, &id, ctx)?;
-            // 子元素的 em 基准：本元素字号（未声明则继承父字号）。
             let own_font_px = parent_font_px(ctx).map(|parent| style.text_px.unwrap_or(parent));
             let mut self_info = CssNodeInfo::of(&DomElement::Div {
                 id: id.clone(),
@@ -1830,10 +1648,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             ctx.content_box.push(child_box);
             let saved_siblings = std::mem::take(&mut ctx.prev_siblings);
             let saved_all_siblings = std::mem::take(&mut ctx.sibling_infos);
-            // 行内格式化：HTML 前端的块级盒，在流子项全为行内级（文本 run、
-            // 行内元素、原子行内盒）且至少有一个行内元素时建立行内流（布局
-            // 端折行重排，taffy 无 IFC）。纯文本容器走 Text 节点路径；flex/grid
-            // 容器的子节点是 flex/grid 项，不进行内流。
             let flex_or_grid = style.css_layout.as_ref().is_some_and(|css| {
                 matches!(
                     css.0.display,
@@ -1842,10 +1656,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             });
             style.inline_flow =
                 ctx.html_frontend && !flex_or_grid && establishes_inline_flow(&children, ctx);
-            // `<br>` 切开的行内流：每行包成一个匿名行盒（inline-block 行内流
-            // 容器）在本元素里竖排。行高由 taffy 原生计入（父盒按真实行数
-            // 居中），各行再按 text-align 定位（resolve 期 shrink-to-fit +
-            // auto 边距）。行内 pass 只会单行串接。
             let children = match style
                 .inline_flow
                 .then(|| wrap_lines(&id, &children))
@@ -1857,9 +1667,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 }
                 None => children,
             };
-            // 行内兄弟之间的纯空白 run（html.rs 折成的单空格）只在行内流里
-            // 占位；块/flex/grid 子项之间的空白不产盒。行首行尾的可折叠空白
-            // 按 CSS 删除（行内流只有首尾两端，其余容器每个 run 自成一行）。
             let children = if style.inline_flow {
                 trim_flow_edges(children)
             } else {
@@ -1912,9 +1719,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             ctx.ancestors.pop();
             Ok(Some(Node::new(div_node)))
         }
-        // HTML 语义的文本标签：p=块级段落、span=行内片段（批次②起 p/span
-        // 共用同一文本节点机制，p 的 UA margin 取 0 保版式零漂移；真标签
-        // 名进 CSS 层叠的 tag 选择器输入——UA 兜底表按它命中字形默认）。
         DomElement::P {
             id,
             class,
@@ -1995,8 +1799,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             ..
         } => {
             let mut style = element_style(&id, "canvas", &class, &inline_style, &attrs, ctx)?;
-            // canvas 的 width/height 属性是固有尺寸（CSS 未给尺寸时生效），
-            // 与浏览器一致：属性只提供默认盒，CSS 的 width/height 优先。
             if width.is_some() || height.is_some() {
                 if let Some(css) = &mut style.css_layout {
                     if css.0.size.width.is_auto() {
@@ -2019,14 +1821,9 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             }
             let mut canvas_node = canvas();
             canvas_node.style = style;
-            // 位图尺寸 = width/height 属性（缺一侧按 HTML 默认 300×150）：
-            // 绘制坐标在位图空间，CSS 盒另给尺寸时整体缩放铺满（inspector
-            // 1600×1220 位图 → 4320×3300 盒）。
             if width.is_some() || height.is_some() {
                 canvas_node.bitmap = Some((width.unwrap_or(300.0), height.unwrap_or(150.0)));
             }
-            // Hidden picture subtree: children rasterize offscreen and are only
-            // reachable through `canvas.getSubTree().makeShader(...)`.
             for child in children {
                 if let Some(node) = build_node(child, ctx)? {
                     canvas_node = canvas_node.hidden_child(node);
@@ -2089,8 +1886,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             ..
         } => {
             let mut style = element_style(&id, "video", &class, &inline_style, &attrs, ctx)?;
-            // 计时媒体同是 clip：窗外隐藏（timeline 的 act4 根级视频 21.0–26.7s
-            // 窗外仍盖在 act5 之上）。
             if ctx.html_frontend {
                 style.clip_start = data_start;
                 style.clip_duration = data_duration;
@@ -2186,10 +1981,7 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             attrs,
             ..
         } => {
-            // 选择器按 svg 标签匹配（`#cursor svg { width: 100% }` 这类后代
-            // 类型选择器）；按 div 匹配会让 svg 的 CSS 尺寸整条落空。
             let style = element_style(&id, "svg", &class, &inline_style, &attrs, ctx)?;
-            // 内联 markup 不落盘、无文件语义：src 仅在文件模式参与 base_dir 解析。
             let resolved_src = if inline.is_some() {
                 PathBuf::new()
             } else if let Some(base_dir) = ctx.base_dir {
@@ -2197,10 +1989,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             } else {
                 PathBuf::from(src)
             };
-            // svg 内部元素的绘制注入现场：inline markup 不携带页面层叠，
-            // `.pchart .pfill{fill:…}` 这类瞄准内部 path 的规则要靠注入。
-            // 注入本体在 resolve 期执行（脚本 markup 覆盖之后），这里只把
-            // 样式表与祖先链（远→近，翻转成匹配要的近→远）挂上节点。
             let inner_paint = match (inline.as_ref(), ctx.css) {
                 (Some(_), Some(engine)) => {
                     Some(std::sync::Arc::new(crate::parse::html::SvgInnerPaintCtx {
@@ -2242,7 +2030,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
         } => {
             let style = element_style(&id, "div", &class, &inline_style, &attrs, ctx)?;
 
-            // 子元素分流：场景 vs transition（保持文档顺序）。
             let mut scenes: Vec<DomElement> = Vec::new();
             let mut transitions: Vec<DomElement> = Vec::new();
             for child in children {
@@ -2298,17 +2085,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 }
             }
 
-            // Adjacent scenes need not declare a transition: without one the
-            // two scenes cut straight from one to the next.
-            //
-            // data-start 锚定：相邻场景都声明绝对起点时，段长取「下一起点 −
-            // 游标」的差，窗间重叠量插 cut 段（重叠期间两窗都活跃，入场景
-            // 整画盖住出场景）。纯窗长平铺会把后窗整体推迟重叠量（frame-md
-            // scene-07/08 的 tween 相位滞后 0.64s/0.35s）；hyperframes 排布
-            // 的总长 = Σ窗长 − Σ重叠（60.254 = 65.404 − 5.15），同样只有差
-            // 分锚定能对上。尾段窗长扣掉前一个过渡的占用；场景窗长经
-            // scene_window 的 before/after 拓宽精确恢复声明值，声明窗外
-            // （gap、尾段）由 clip_window_hides 隐藏。
             let windows: Vec<(Option<f64>, Option<f64>)> = scenes
                 .iter()
                 .map(|scene| (scene.data_start(), scene.duration()))
@@ -2325,13 +2101,10 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 })?;
                 let next_start = windows.get(index + 1).and_then(|(start, _)| *start);
                 let (seg_len, overlap) = match (windows[index].0, next_start) {
-                    // 两端都声明起点：段长差分锚定，窗间重叠量留给 cut。
                     (Some(cur), Some(next)) if next > cur => {
                         (next - cursor_secs, Some((cur + duration - next).max(0.0)))
                     }
-                    // 锚定链的尾段：窗长扣掉前一个过渡占的时间。
                     (Some(_), None) => (duration - before_secs, None),
-                    // 未声明起点的场景保持窗长平铺（原行为）。
                     _ => (duration, None),
                 };
                 let Some(node) = build_node(scene, ctx)? else {
@@ -2363,10 +2136,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
         DomElement::Transition { .. } => {
             anyhow::bail!("transition element must be a direct child of a `timeline` node")
         }
-        // audio 与 video 同类容错：正常路径被 harvest 收进音频池，但
-        // seed 物化的 face 树把 audio 带进上报子树（运行期 appendChild
-        // 重建）时会到达这里。audio 不渲染（解码走音频池），跳过不产
-        // 节点；bail 会让整帧渲染炸掉。
         DomElement::Audio { .. } => Ok(None),
     }
 }
@@ -2395,8 +2164,6 @@ fn build_transition(transition: &DomElement) -> anyhow::Result<Transition> {
 
     match effect.as_str() {
         "fade" => Ok(fade().timing(easing, duration)),
-        // Consumes the overlap but applies no effect: the incoming scene covers
-        // the outgoing one outright, i.e. a hard cut at the seam.
         "cut" | "none" => Ok(cut().timing(easing, duration)),
         "clock_wipe" => Ok(clock_wipe().timing(easing, duration)),
         "iris" => Ok(iris().timing(easing, duration)),

@@ -1,15 +1,4 @@
-//! Small 2-D geometry primitives shared by scripts and effects.
-//!
-//! These are pure, allocation-light helpers with no store or platform
-//! dependency. They exist so scripts can call robust shape analysis (used, for
-//! example, to recover a 3-D mesh's projected in-plane orientation) without
-//! re-deriving numerical geometry in JS.
 
-/// Convex hull of a 2-D point set (Andrew's monotone chain).
-///
-/// Returns the hull vertices in counter-clockwise order (in a y-up frame),
-/// de-duplicated. Collinear points on a hull edge are dropped. Returns the
-/// input (or fewer) for degenerate sets of 0/1/2 points.
 pub fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     if pts.len() <= 2 {
         return pts;
@@ -36,28 +25,18 @@ pub fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     let mut rev = pts.clone();
     rev.reverse();
     let mut upper = build(&rev);
-    // lower and upper each end with the terminal point; drop it from each.
     lower.pop();
     upper.pop();
     lower.extend(upper);
     lower
 }
 
-/// Minimum-area enclosing rectangle of a 2-D point set, by rotating calipers
-/// over the convex hull.
-///
-/// `angle` is the orientation (radians, in the input frame) of the rectangle's
-/// first axis; `width`/`height` are the side lengths. When several hull edges
-/// tie on area (e.g. a near-square outline) the first encountered is kept,
-/// which keeps the result a deterministic function of the input order.
-/// Returns `None` for an empty set; a single point yields a degenerate box.
 pub fn min_area_rect(points: &[[f64; 2]]) -> Option<(f64, f64, f64)> {
     if points.is_empty() {
         return None;
     }
     let hull = convex_hull(points.to_vec());
     if hull.len() <= 2 {
-        // Degenerate: axis-aligned box around whatever we have.
         let minx = points.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
         let maxx = points
             .iter()
@@ -81,7 +60,6 @@ pub fn min_area_rect(points: &[[f64; 2]]) -> Option<(f64, f64, f64)> {
             continue;
         }
         let ux = [edge[0] / len, edge[1] / len];
-        // Perpendicular axis (upright in a y-up frame).
         let uy = [-ux[1], ux[0]];
         let (mut min_u, mut max_u, mut min_v, mut max_v) = (
             f64::INFINITY,
@@ -107,18 +85,6 @@ pub fn min_area_rect(points: &[[f64; 2]]) -> Option<(f64, f64, f64)> {
     Some((angle, w, h))
 }
 
-/// Camera view basis `(forward, right, up)` for a pinhole camera at `eye`
-/// looking at `target`, matching Three.js `PerspectiveCamera.lookAt`
-/// (`THREE.Matrix4.lookAt`).
-///
-/// `forward = normalize(target − eye)` (the view direction), `right =
-/// normalize(cross(forward, up_world))`, `up = cross(right, forward)`, with
-/// `up_world = (0, 1, 0)`. This is exactly the basis the chromatic-plane
-/// effect builds its view ray from
-/// (`D = forward + sx·tanH·aspect·right + sy·tanH·up`), so the ray becomes a
-/// deterministic function of the source camera constants instead of a
-/// hand-tuned sign choice. The world-up is fixed; a degenerate `eye == target`
-/// yields the Three.js default view basis (`forward = (0,0,-1)`).
 pub fn camera_basis(eye: [f64; 3], target: [f64; 3]) -> ([f64; 3], [f64; 3], [f64; 3]) {
     let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let cross = |a: [f64; 3], b: [f64; 3]| {
@@ -145,12 +111,7 @@ pub fn camera_basis(eye: [f64; 3], target: [f64; 3]) -> ([f64; 3], [f64; 3], [f6
     (forward, right, up)
 }
 
-// ---------------------------------------------------------------------------
-// 4×4 matrices — the CSS 3-D transform chain
-// ---------------------------------------------------------------------------
 
-/// Column-major 4×4 matrix (`m[col * 4 + row]`), the layout three.js and
-/// OpenGL use. Only the operations the CSS `transform` grammar needs exist.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mat4(pub [f32; 16]);
 
@@ -168,7 +129,6 @@ impl Mat4 {
         0.0, 0.0, 0.0, 1.0,
     ]);
 
-    /// `self · rhs` — a point is transformed by `rhs` first.
     pub fn mul(&self, rhs: &Mat4) -> Mat4 {
         let mut out = [0.0f32; 16];
         for col in 0..4 {
@@ -191,8 +151,6 @@ impl Mat4 {
         Mat4(m)
     }
 
-    /// CSS `rotateX(deg)` — positive angles tip the +y edge away from the
-    /// viewer (the CSS y axis points down).
     pub fn rotate_x_deg(deg: f32) -> Mat4 {
         let (s, c) = deg.to_radians().sin_cos();
         let mut m = Mat4::IDENTITY.0;
@@ -203,7 +161,6 @@ impl Mat4 {
         Mat4(m)
     }
 
-    /// CSS `rotateY(deg)`.
     pub fn rotate_y_deg(deg: f32) -> Mat4 {
         let (s, c) = deg.to_radians().sin_cos();
         let mut m = Mat4::IDENTITY.0;
@@ -214,7 +171,6 @@ impl Mat4 {
         Mat4(m)
     }
 
-    /// CSS `rotate(deg)` — rotation about the view axis.
     pub fn rotate_z_deg(deg: f32) -> Mat4 {
         let (s, c) = deg.to_radians().sin_cos();
         let mut m = Mat4::IDENTITY.0;
@@ -232,7 +188,6 @@ impl Mat4 {
         Mat4(m)
     }
 
-    /// CSS `skew(ax, ay)`: `[[1, tan ax], [tan ay, 1]]`.
     pub fn skew(ax_deg: f32, ay_deg: f32) -> Mat4 {
         let mut m = Mat4::IDENTITY.0;
         m[4] = ax_deg.to_radians().tan();
@@ -240,8 +195,6 @@ impl Mat4 {
         Mat4(m)
     }
 
-    /// CSS `perspective(d)`: the w row gains `-1/d`, so points further along
-    /// +z shrink toward the origin. `d <= 0` is the identity (no perspective).
     pub fn perspective(d: f32) -> Mat4 {
         if d <= 0.0 {
             return Mat4::IDENTITY;
@@ -251,25 +204,11 @@ impl Mat4 {
         Mat4(m)
     }
 
-    /// Project onto the z=0 plane as a 3×3 homography, in the column-major
-    /// layout `DrawOp::Concat` reads: `[h00, h10, h20, h01, h11, h21, h02,
-    /// h12, h22]`, mapping `(x, y, 1)` to `(X, Y, W)`.
-    ///
-    /// A node's content is planar, so rows 0, 1 and 3 fully describe it; row 2
-    /// (the z the *children* still need) is dropped here and read from the 4×4.
     pub fn to_homography3(&self) -> [f32; 9] {
         let m = &self.0;
         [m[0], m[1], m[3], m[4], m[5], m[7], m[12], m[13], m[15]]
     }
 
-    /// GSAP's folded `rotationX`/`rotationY`/`transformPerspective` triple as
-    /// the CSS transform `rotateY(rotation_y) rotateX(rotation_x)`, i.e.
-    /// `Ry · Rx`, with the perspective row folded into `w`.
-    ///
-    /// The z row matters as much as the planar one: a child sitting at
-    /// `translateZ(d)` has to be scaled by `cos_x·cos_y` and to enter the
-    /// perspective divisor through its own depth, otherwise a rotating form
-    /// does not carry its children's depth with it.
     pub fn rotate3(rotation_x: f32, rotation_y: f32, perspective: f32) -> Mat4 {
         let k = if perspective > 0.0 {
             1.0 / perspective
@@ -279,20 +218,12 @@ impl Mat4 {
         let mut m = Mat4::rotate_y_deg(rotation_y)
             .mul(&Mat4::rotate_x_deg(rotation_x))
             .0;
-        // w row: `1 - z'/perspective`, with `z'` the third row of Ry·Rx.
         m[3] = -m[2] * k;
         m[7] = -m[6] * k;
         m[11] = -m[10] * k;
         Mat4(m)
     }
 
-    /// Drop this matrix's own depth: children land in the node's plane. CSS
-    /// `transform-style: flat`.
-    ///
-    /// shortcut: only the z output is zeroed, so a child's own `translateZ`
-    /// stops mattering but an ancestor's perspective stays. Enough for flat
-    /// containers that merely group 3-D children; revisit if a flat node ever
-    /// sits *inside* a rotated 3-D subtree.
     pub fn flatten_depth(&self) -> Mat4 {
         let mut m = self.0;
         m[2] = 0.0;
@@ -301,15 +232,12 @@ impl Mat4 {
         Mat4(m)
     }
 
-    /// Transformed z of the point `(x, y, 0)`. Used to order siblings inside a
-    /// 3-D rendering context (painter's algorithm on the transformed depth).
     pub fn z_at(&self, x: f32, y: f32) -> f32 {
         let m = &self.0;
         m[2] * x + m[6] * y + m[14]
     }
 }
 
-/// Product of two column-major 3×3 homographies: `a · b`, so `b` applies first.
 pub fn mul3(a: [f32; 9], b: [f32; 9]) -> [f32; 9] {
     let mut out = [0.0f32; 9];
     for col in 0..3 {
@@ -324,10 +252,7 @@ pub fn mul3(a: [f32; 9], b: [f32; 9]) -> [f32; 9] {
     out
 }
 
-/// Inverse of a column-major 3×3 homography. `None` when it is singular (a
-/// degenerate parent transform) — the caller then skips the subtree.
 pub fn invert3(m: [f32; 9]) -> Option<[f32; 9]> {
-    // m laid out as [a, d, g, b, e, h, c, f, i] (column-major).
     let (a, b, c) = (m[0], m[3], m[6]);
     let (d, e, f) = (m[1], m[4], m[7]);
     let (g, h, i) = (m[2], m[5], m[8]);

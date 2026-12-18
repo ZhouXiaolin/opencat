@@ -62,12 +62,9 @@ impl From<&VideoInfo> for opencat_core::probe::catalog::VideoInfoMeta {
     }
 }
 
-/// svg 绘制尺寸光栅的单轴上限（超出部分由 CTM 放大补足）。
 const SVG_RASTER_MAX: u32 = 4096;
-/// svg 绘制尺寸光栅缓存条数：补间缩放逐帧跨桶，只需留近几帧的桶。
 const SVG_RASTER_CACHE: usize = 16;
 
-/// svg 字节 → 预乘 RGBA 的 skia 图（`target` 为 None 时取 intrinsic 尺寸）。
 fn rasterize_svg_image(encoded: &[u8], target: Option<(u32, u32)>) -> Option<Image> {
     let (rgba, w, h) = crate::media::svg::rasterize_svg(encoded, target)?;
     let info = ImageInfo::new(
@@ -77,7 +74,6 @@ fn rasterize_svg_image(encoded: &[u8], target: Option<(u32, u32)>) -> Option<Ima
         None,
     );
     images::raster_from_data(&info, Data::new_copy(&rgba), w as usize * 4)
-        // 光栅失败/零覆盖的兜底检查：尺寸必须对上。
         .filter(|img| img.width() == w as i32 && img.height() == h as i32)
 }
 
@@ -93,36 +89,19 @@ pub struct VideoBitmap {
     pub width: u32,
     pub height: u32,
     pub frame_cache_hit: bool,
-    /// Source stream has an alpha plane. When false every decoded pixel has
-    /// alpha == 255, so `data` (straight RGBA) is byte-identical to its
-    /// premultiplied form.
     pub has_alpha: bool,
 }
 
 pub struct MediaContext {
     videos: VideoDecodeCache,
-    /// Lazy encoded static images keyed by path. A lazy Skia image holds the
-    /// encoded bytes (file size), not decoded RGBA, so full-resolution pixels
-    /// are never resident unless something actually rasterizes them.
     static_images: HashMap<PathBuf, Image>,
-    /// Rasterized shrinks of static images keyed by (path, bucket w, bucket h).
-    /// Entries are at most the composition's draw size per asset, so this stays
-    /// tiny compared to native-resolution decodes.
     scaled_images: HashMap<(PathBuf, u32, u32), Image>,
-    /// svg 源字节（skia codec 不认 svg）。矢量图按绘制尺寸桶重新光栅，
-    /// 放大也重光栅（浏览器语义），不经位图重采样。
     svg_sources: HashMap<PathBuf, Arc<[u8]>>,
-    /// svg 的绘制尺寸光栅。补间缩放逐帧跨桶，有界淘汰。
     svg_rasters: opencat_core::cache::lru::BoundedLruCache<(PathBuf, u32, u32), Image>,
-    /// Lazy decodes of frame-embedded encoded images (`ImageRef::Encoded`,
-    /// svg `<image>` bytes interned by core). Keyed by the frame's byte-table
-    /// id; a tree usually re-emits the same id every frame.
     encoded_images: HashMap<opencat_core::ir::draw_types::BytesRangeId, Image>,
     video_frame_cache: VideoFrameCache,
     video_preview_quality: VideoPreviewQuality,
     composition_fps: u32,
-    /// 实时解码线程。挂上后 [`Self::get_video_frame`] 先查它的帧窗口，命中就
-    /// 完全不等解码。离线渲染不挂它。
     realtime: Option<Arc<VideoRealtimeDecoder>>,
     prefetch: Option<Arc<crate::media::prefetch::VideoPrefetchPool>>,
 }
@@ -132,8 +111,6 @@ impl MediaContext {
         Self::with_media_caps(64, 4, crate::render::charter::video_assets_budget())
     }
 
-    /// 自定义解码帧 LRU 容量。实时解码线程传 0 关掉帧缓存（它的帧窗口
-    /// 本身就是缓存，再叠一层只会多占内存）。
     pub fn with_video_frame_cache(video_frames: usize) -> Self {
         Self::with_media_caps(
             video_frames,
@@ -142,8 +119,6 @@ impl MediaContext {
         )
     }
 
-    /// 解码帧 LRU、每素材 lane 上限与跨素材解码器驻留预算都按渲染章程收紧
-    /// （多 worker 分摊总驻留）。`assets_budget` 0 = 不限。
     pub fn with_media_caps(video_frames: usize, lanes_per_asset: usize, assets_budget: usize) -> Self {
         Self {
             videos: VideoDecodeCache::with_budget(lanes_per_asset, assets_budget),
@@ -160,10 +135,6 @@ impl MediaContext {
         }
     }
 
-    /// 打开实时视频解码线程（预览器用）。
-    ///
-    /// 必须在 [`Self::set_composition_fps`] 之后调用：解码线程向前推进的步长
-    /// 取自合成帧率。离线渲染不调用它，`get_video_frame` 会直接同步解码。
     pub fn enable_realtime_decode(&mut self) {
         let decoder = VideoRealtimeDecoder::spawn(self.composition_fps, self.video_preview_quality);
         self.realtime = Some(Arc::new(decoder));
@@ -173,10 +144,6 @@ impl MediaContext {
         self.prefetch = Some(pool);
     }
 
-    /// 预热一个视频素材：打开、探测、解一帧丢掉，让解码线程在开播前就位。
-    ///
-    /// 第一次解一个 1080p 素材要 ~300ms，落在播放中间就是一帧的卡顿，还会连锁
-    /// 触发跳帧。没有挂线程时是空操作。
     pub fn warmup_video(&self, path: &Path) {
         if let Some(decoder) = &self.realtime {
             decoder.warmup(path);
@@ -202,9 +169,6 @@ impl MediaContext {
         self.video_preview_quality = quality;
     }
 
-    /// Author-asserted YUV→RGB matrix for a video asset
-    /// (`data-color-matrix`). Routes the decoder's conversion to the asset's
-    /// real encoding when stream metadata is mislabeled.
     pub fn set_video_color_matrix(
         &mut self,
         path: &Path,
@@ -232,14 +196,6 @@ impl MediaContext {
         let target_time_secs = request.resolve_time_secs(&meta);
         let scale_target = quantize_target_size(request.target_size, &info);
         let (out_w, out_h) = scale_target.unwrap_or((info.width, info.height));
-        // 实时窗口优先：它由后台线程按同一个请求时刻填充。窗口里还没有就等它送来
-        // ——主线程自己再解一遍会让两个解码器读同一个文件，互相拖慢。等超时了才
-        // 落到下面的同步路径。
-        //
-        // 直接返回窗口帧自己的尺寸：解码尺寸和本次请求的绘制尺寸可能不同（解码线程
-        // 是按**上一次**提示的尺寸解的），但调用方用 `width / 源宽` 算解码缩放比，
-        // 绘制路径按这个比例映射 src，所以尺寸不一致不会画错。按请求尺寸重采样反而
-        // 要每帧多搬一遍整幅 RGBA。
         if let Some(frame) = self
             .realtime
             .as_ref()
@@ -308,11 +264,6 @@ impl MediaContext {
             .map(|(bitmap, _)| bitmap)
     }
 
-    /// Like [`Self::frame_rgba_at_time_by_path`] but decodes down to `target`
-    /// (16-pixel bucket, shrink-only). Returns the bitmap plus the per-axis
-    /// decode scale (`bitmap / source`) so callers can map source rects onto
-    /// the decoded pixels. The bucket aligns each axis on its own, so the two
-    /// scales differ (1920×1080 of a 2934×1650 source is 0.76% apart).
     pub fn frame_rgba_at_time_sized(
         &mut self,
         path: &Path,
@@ -334,13 +285,6 @@ impl MediaContext {
         Ok((bitmap, scale))
     }
 
-    /// Static image for drawing, decoded down to `target` (shrink-only, 16-pixel
-    /// bucket). Returns the image plus the per-axis decode scale
-    /// (`image / source`); `(1.0, 1.0)` means native/lazy (no shrink).
-    ///
-    /// The lazy encoded image (file bytes only) is cached per path; shrunk
-    /// rasters are cached per bucket so full-resolution RGBA pixels are never
-    /// resident across frames.
     pub fn static_image_scaled(
         &mut self,
         path: &Path,
@@ -351,8 +295,6 @@ impl MediaContext {
             None => {
                 let encoded = fs::read(path)
                     .with_context(|| format!("failed to read image bytes: {}", path.display()))?;
-                // skia codec 不认 svg：usvg+resvg 光栅。原生图固定取 intrinsic
-                // 尺寸（与哪一帧先请求无关），绘制尺寸光栅见下方 svg 分支。
                 let image = match Image::from_encoded(Data::new_copy(&encoded)) {
                     Some(image) => Some(image),
                     None => {
@@ -429,14 +371,6 @@ impl MediaContext {
         Ok((shrunk, scale))
     }
 
-    /// Decode a frame-embedded encoded image (`ImageRef::Encoded`) at natural
-    /// size. No pre-shrink: svg `<image>` draws resample once from natural
-    /// pixels to device pixels through the CTM, so any intermediate raster
-    /// would add a second resample.
-    ///
-    /// Decoder is `image` (the skia codec lacks webp and would resample JPEGs
-    /// differently). Pixels are premultiplied for skia's RGBA8888 premul
-    /// layout.
     pub fn encoded_image(
         &mut self,
         key: opencat_core::ir::draw_types::BytesRangeId,

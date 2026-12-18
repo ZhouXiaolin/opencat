@@ -1,9 +1,3 @@
-//! Host-owned resource probing (issue #40).
-//!
-//! These functions replace the old core `probe_image` / `probe_video` /
-//! `parse_lottie_meta` that have been removed from `opencat-core`. The engine
-//! probes media bytes directly and feeds metadata into
-//! [`opencat_core::lifecycle::HostInputs::insert_image`] and friends.
 
 use anyhow::{Context, Result, anyhow};
 use nom_exif::{EntryValue, MediaParser, MediaSource, TrackInfoTag};
@@ -11,7 +5,6 @@ use serde::Deserialize;
 
 use opencat_core::probe::{ImageMeta, VideoInfoMeta};
 
-/// Internal Lottie asset struct for dependency scanning.
 #[derive(Deserialize)]
 struct LottieAsset {
     #[serde(default)]
@@ -23,9 +16,7 @@ struct LottieAsset {
     e: Option<String>,
 }
 
-/// Probe image dimensions from raw bytes.
 pub fn probe_image(bytes: &[u8]) -> Result<ImageMeta> {
-    // svg 走 usvg 的画布尺寸（width/height/viewBox 归一）；imagesize 不认。
     if let Some((w, h)) = opencat_core::svg_asset::svg_dims(bytes) {
         return Ok(ImageMeta {
             width: w,
@@ -39,7 +30,6 @@ pub fn probe_image(bytes: &[u8]) -> Result<ImageMeta> {
     })
 }
 
-/// Probe video metadata from raw bytes.
 pub fn probe_video(bytes: &[u8]) -> Result<VideoInfoMeta> {
     let ms = MediaSource::from_memory(bytes.to_vec())
         .context("nom-exif: failed to wrap bytes as MediaSource")?;
@@ -67,7 +57,6 @@ pub fn probe_video(bytes: &[u8]) -> Result<VideoInfoMeta> {
     })
 }
 
-/// Parse Lottie JSON metadata (width/height/fps/frame range/dependencies).
 pub fn parse_lottie_meta(json: &str) -> Result<opencat_core::lottie::LottieMeta> {
     #[derive(Deserialize)]
     struct LottieRoot {
@@ -97,7 +86,6 @@ pub fn parse_lottie_meta(json: &str) -> Result<opencat_core::lottie::LottieMeta>
     })
 }
 
-/// Scan Lottie JSON for external asset file names.
 pub fn scan_lottie_dependencies(json: &str) -> Result<Vec<String>> {
     #[derive(Deserialize)]
     struct LottieRoot {

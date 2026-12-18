@@ -12,17 +12,10 @@ pub(super) struct TextFp<'a>(pub(super) &'a TextDisplayItem);
 impl Hash for TextFp<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.text.hash(state);
-        // ComputedTextStyle 的 display 文本绘制维度由 fp_struct! 声明序派生
-        //（与语义层 TextPaint 同字段集，3b 已统一）。
         self.0.style.fp_hash_dim(FpDim::TextPaintDisplay, state);
-        // 文本元素的盒背景三件套（背景填充/圆角/混合）也是绘制输入（3b 补）。
         self.0.background.hash(state);
         self.0.background_border_radius.hash(state);
         self.0.background_blend_mode.hash(state);
-        // `background-clip: text` gradient layers change the glyph pixels, so
-        // they must participate in the paint fingerprint (BackgroundFill is
-        // Hash only through its stops; a debug repr is sufficient and cheap
-        // here because gradient text is rare).
         self.0.text_fill.is_some().hash(state);
         if let Some(layers) = &self.0.text_fill {
             for layer in layers {
@@ -35,9 +28,7 @@ impl Hash for TextFp<'_> {
             .hash(state);
         self.0.allow_wrap.hash(state);
         self.0.truncate.hash(state);
-        // 折行基准宽（取整前盒宽）：同文本不同折行宽 = 不同像素。
         FpF32(self.0.wrap_width).hash(state);
-        // 行内片段决定每段字形的落位（同文本不同折行 = 不同像素）。
         if let Some(fragments) = &self.0.fragments {
             for f in fragments.iter() {
                 f.start.hash(state);
@@ -73,7 +64,6 @@ impl Hash for DisplayItemFp<'_> {
         match self.0 {
             DisplayItem::Rect(rect) => {
                 0_u8.hash(state);
-                // RectPaintStyle 的 impl Hash = Paint 维度（fp_struct! 派生）。
                 rect.paint.hash(state);
             }
             DisplayItem::Timeline(timeline) => {
@@ -141,7 +131,6 @@ impl Hash for DisplayItemFp<'_> {
                 item.bounds.width.to_bits().hash(state);
                 item.bounds.height.to_bits().hash(state);
                 item.preserve_aspect_ratio.hash(state);
-                // overflow_visible 的 display 侧体现（3b 补）。
                 item.clip_overflow.hash(state);
             }
         }

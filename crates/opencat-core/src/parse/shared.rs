@@ -1,22 +1,7 @@
-//! 共有扩展协议层：HyperFrames 与 opencat 都要用的 HTML 扩展属性与运行时协议。
-//!
-//! 标准层只处理 W3C / 浏览器语义。本模块定义两边共用的组合协议词汇表：
-//! 组合标识、可见时间窗、合成尺寸、媒体相位、音量、着色矩阵与
-//! `window.__timelines` 注册表。标准层通过这里的窄接口读取协议，
-//! 不写协议字面量。
-//!
-//! 各框架私有扩展放在自己的模块：`hyperframes` 放 HF 独有属性与
-//! `DomElement::Timeline` / `Transition` 独有节点。
 
 pub mod attr {
-    /// 共有协议属性名。标准层不得再出现这些字面量。
-    ///
-    /// 单源：这张表同时派生具名常量（Rust 侧消费）与
-    /// `protocol-vocab.generated.js` 的 `__ocVocab.attr`（JS 侧消费，
-    /// ocir-schema-gen 生成）——新增属性只改这张表。
     macro_rules! protocol_attrs {
         ($($name:ident => $key:literal),* $(,)?) => {
-            /// (名, data-* 键) 对照——JS 词表的生成事实源。
             pub const PROTOCOL_ATTRS: &[(&str, &str)] = &[$((stringify!($name), $key)),*];
             $(
                 pub const $name: &str = $key;

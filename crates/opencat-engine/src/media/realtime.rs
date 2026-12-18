@@ -1,20 +1,3 @@
-//! 实时视频解码线程，native 侧对齐 web 的 `video-decode-worker.ts`。
-//!
-//! web 的预览器把解码放在 worker 线程，并给每个素材保留一段以播放头为中心的
-//! 已解码帧窗口。主线程取帧先查窗口；查不到就**等**解码线程送来（web 的
-//! `waitForRealtimeFrame`），而不是自己也去解一遍。本模块是同一套语义的 native
-//! 实现：一个后台线程持有解码器，持续把窗口补满；主线程通过
-//! [`VideoRealtimeDecoder::prefetch`] 告诉它播放头在哪。
-//!
-//! 窗口按 `(素材, 请求时刻)` 索引——**键里不含解码尺寸**。尺寸只影响解码开销，
-//! 不影响「这一刻的帧是哪一个」；卡片缩放动画让尺寸每帧都变，把它放进键里会让
-//! 预取永远打空。窗口帧按自己解码时的尺寸交给调用方，绘制路径用解码缩放比映射
-//! src，所以尺寸不一致不会画错。
-//!
-//! 解码按素材**分片**到多个线程。一个合成帧里可能同时可见多个视频（GlassIntro
-//! 的切场最多 3 个），单线程串行时各素材的解码耗时相加：实测 3 个素材约 38ms，
-//! 越过 33ms 的帧预算，窗口于是逐帧漏空，主线程跟着一起等。分片后耗时取最长的
-//! 一个而不是相加。
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -26,43 +9,22 @@ use opencat_core::media::VideoColorMatrix;
 
 use super::video::{MediaContext, VideoPreviewQuality};
 
-/// 播放头**之前**保留的帧数（web: `REALTIME_CACHE_BEHIND_FRAMES`）。
 const BEHIND_FRAMES: usize = 3;
 
-/// 播放头**之后**的帧数上限（web: `REALTIME_CACHE_HIGH_WATER_FRAMES`）。
 const AHEAD_FRAMES: usize = 24;
 
-/// 播放头跳变超过这个秒数就丢弃旧帧、从新位置重建（web: `REALTIME_SEEK_RESET_MIN_US`）。
 const SEEK_RESET_SECS: f64 = 1.5;
 
-/// 同上，单位是微秒。
 const SEEK_RESET_US: i64 = (SEEK_RESET_SECS * 1_000_000.0) as i64;
 
-/// 主线程等一帧的上限（web: `REALTIME_PRIME_TIMEOUT_MS`）。等不到就自己解，
-/// 所以超时只影响速度，不影响正确性。
 const PRIME_TIMEOUT: Duration = Duration::from_millis(1200);
 
-/// 单素材窗口的字节上限。
-///
-/// web 的帧是 GPU 上的 `VideoFrame`，24 帧不占多少内存。native 的帧是裸 RGBA，
-/// 1080p 一帧 8MB，所以必须再封一个字节上限。超限只**停止泵**，不驱逐——驱逐
-/// 最旧的帧会把离播放头最近的帧丢掉，正好丢反。
 const WINDOW_BUDGET_BYTES: usize = 48 << 20;
 
-/// 第一阶段为单个素材连解的上限。跳变时可能要连解几十帧才追到播放头；这个上限
-/// 只防病态情况，正常由「追上了」提前退出。
 const MAX_CATCH_UP_FRAMES: usize = 64;
 
-/// 解码分片数上限。
-///
-/// 分片让不同素材的解码并行，代价是每个解码器内部已经按帧并行
-/// （`set_threading(Frame, nproc)`），分片之间会抢核。实测 3 个素材并行相对串行
-/// 只有约 1.4×，而不是 3×——所以分片数不必多，够覆盖同时可见的素材即可。
 const MAX_DECODE_SHARDS: usize = 1;
 
-/// 离线并行渲染的窗口参数。预览用上面的常量；预解池的 behind 必须盖住
-/// 轮转钉扎的在途帧号差（worker 最多落后派发前沿 ~3*workers 帧），字节
-/// 预算相应放宽——窗口帧是裸 RGBA，1080p 一帧 8MB。
 struct WindowParams {
     behind_frames: usize,
     ahead_frames: usize,
@@ -79,7 +41,6 @@ impl Default for WindowParams {
     }
 }
 
-/// 窗口命中时交给调用方的帧。
 pub struct CachedVideoFrame {
     pub data: Arc<Vec<u8>>,
     pub width: u32,
@@ -87,8 +48,6 @@ pub struct CachedVideoFrame {
 }
 
 struct WindowFrame {
-    /// **请求时刻**，不是解码出来的帧的真实 pts。主线程按同一个时刻查询，
-    /// 所以命中是精确的。
     pts_us: i64,
     width: u32,
     height: u32,
@@ -97,17 +56,13 @@ struct WindowFrame {
 
 #[derive(Default)]
 struct AssetWindow {
-    /// 按 `pts_us` 升序。
     frames: VecDeque<WindowFrame>,
     bytes: usize,
-    /// 播放头所在的素材时刻。
     target_us: i64,
-    /// 泵的下一个解码时刻。
     next_us: i64,
 }
 
 impl AssetWindow {
-    /// 窗口里有没有落在 `time_us` 半个帧间隔内的帧。
     fn covers(&self, time_us: i64, tolerance_us: i64) -> bool {
         self.frames
             .iter()
@@ -117,16 +72,13 @@ impl AssetWindow {
 
 struct WindowSet {
     assets: HashMap<PathBuf, AssetWindow>,
-    /// 泵向前推进的步长 = 合成帧时长。
     frame_dur_us: i64,
-    /// 命中容差，取半个帧间隔：足以吸收浮点漂移，又绝不会跨到相邻帧。
     tolerance_us: i64,
     params: WindowParams,
 }
 
 struct Shared {
     window: Mutex<WindowSet>,
-    /// 窗口新增一帧时通知正在等帧的主线程。
     ready: Condvar,
 }
 
@@ -137,38 +89,25 @@ enum Command {
         target_size: Option<(u32, u32)>,
         color_matrix: Option<VideoColorMatrix>,
     },
-    /// 预热：打开素材、探测元数据、解一帧丢掉。
     Warmup { path: PathBuf },
 }
 
-/// 一个素材的最新提示。线程据此知道播放头在哪、该按多大解。
 struct Hint {
     time_secs: f64,
     target_size: Option<(u32, u32)>,
 }
 
-/// 一个解码分片：一个线程 + 它自己那份每素材帧窗口。
-///
-/// `MediaContext` 持有 FFmpeg 上下文，不是 `Send`，所以每个分片只能在线程内构造
-/// 自己的一份，不能共享。
 struct Shard {
     shared: Arc<Shared>,
     tx: Sender<Command>,
 }
 
-/// 后台解码线程组 + 每素材的帧窗口。由 [`MediaContext::enable_realtime_decode`]
-/// 挂到 [`MediaContext`] 上。
-///
-/// 素材按「先到先分」轮流落到各分片：同一帧里一起出现的素材通常是一起被声明的，
-/// 轮转能保证它们落到不同分片。分片归属一旦定下就不再变，`wait_for` 才能按同一
-/// 张表找回同一个分片。
 pub struct VideoRealtimeDecoder {
     shards: Vec<Shard>,
     assignments: Mutex<HashMap<PathBuf, usize>>,
 }
 
 impl VideoRealtimeDecoder {
-    /// 起解码线程组。`fps` 是合成帧率，决定泵向前推进的步长。
     pub fn spawn(fps: u32, quality: VideoPreviewQuality) -> Self {
         let count = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -182,7 +121,6 @@ impl VideoRealtimeDecoder {
         }
     }
 
-    /// `path` 落在哪个分片。首次见到该素材时按轮转分配。
     fn shard_for(&self, path: &Path) -> Option<&Shard> {
         let mut assignments = self.assignments.lock().ok()?;
         let index = match assignments.get(path) {
@@ -196,15 +134,12 @@ impl VideoRealtimeDecoder {
         self.shards.get(index)
     }
 
-    /// 预热一个素材：打开、探测、解一帧丢掉。开播前调用，让第一次真正取帧时
-    /// 解码器已经就位。
     pub fn warmup(&self, path: &Path) {
         if let Some(shard) = self.shard_for(path) {
             shard.warmup(path);
         }
     }
 
-    /// 告诉解码线程播放头现在在哪。线程随后把该素材的窗口补到播放头前方。
     pub fn prefetch(
         &self,
         path: &Path,
@@ -217,18 +152,12 @@ impl VideoRealtimeDecoder {
         }
     }
 
-    /// 等解码线程把 `(path, time_secs)` 这一帧放进窗口。
-    ///
-    /// 主线程**不应该**在窗口未命中时自己解码：两个解码器读同一个文件会互相拖慢
-    /// （实测预热期合成耗时从 30ms 涨到 400ms 以上）。等不到就返回 `None`，调用方
-    /// 再走同步解码兜底。
     pub fn wait_for(&self, path: &Path, time_secs: f64) -> Option<CachedVideoFrame> {
         self.shard_for(path)?.wait_for(path, time_secs)
     }
 }
 
 impl Shard {
-    /// 起一个解码线程。`index` 只用于线程名，便于在 profiler 里区分分片。
     fn spawn(fps: u32, quality: VideoPreviewQuality, index: usize) -> Self {
         Self::spawn_with(fps, quality, index, WindowParams::default())
     }
@@ -244,8 +173,6 @@ impl Shard {
             window: Mutex::new(WindowSet {
                 assets: HashMap::new(),
                 frame_dur_us,
-                // 容差取半个帧间隔：最近帧总在半个帧间隔内，所以容差绝不会把请求
-                // 甩给相邻的那一帧。
                 tolerance_us: frame_dur_us / 2,
                 params,
             }),
@@ -254,12 +181,9 @@ impl Shard {
         let (tx, rx) = std::sync::mpsc::channel::<Command>();
 
         let worker_shared = Arc::clone(&shared);
-        // 线程持有 `rx`，发送端全部丢弃时 `recv` 返回 `Err`，循环退出。
         let _thread = std::thread::Builder::new()
             .name(format!("opencat-video-decode-{index}"))
             .spawn(move || {
-                // `MediaContext` 里有 FFmpeg 上下文，不是 `Send`，只能在线程内构造。
-                // 关掉它自己的帧 LRU：窗口就是这里的缓存，再叠一层只会多占内存。
                 let mut ctx = MediaContext::with_video_frame_cache(0);
                 ctx.set_composition_fps(fps);
                 ctx.set_video_preview_quality(quality);
@@ -268,18 +192,10 @@ impl Shard {
                 let mut hint_order: Vec<PathBuf> = Vec::new();
                 while let Ok(command) = rx.recv() {
                     apply_command(&mut ctx, &mut hints, &mut hint_order, command);
-                    // 排队的提示全部收下，后到的覆盖先到的：主线程已经走到下一帧了，
-                    // 过期的播放头位置没有意义。
                     while let Ok(command) = rx.try_recv() {
                         apply_command(&mut ctx, &mut hints, &mut hint_order, command);
                     }
 
-                    // 第一阶段：把播放头所在的那一帧解出来。
-                    //
-                    // 顺序按提示先后——主线程发完提示就按同一顺序取帧，第一个取不到
-                    // 整帧就卡住。这一步不能混在下面的轮转里：轮转每个素材一轮只解一
-                    // 帧，播放头跳变要连解几十帧才追得上，而其它素材每轮都可能在 seek，
-                    // 轮到主线程要的那一帧时早已超过等待上限。
                     for path in &hint_order {
                         let Some(hint) = hints.get(path) else {
                             continue;
@@ -300,11 +216,6 @@ impl Shard {
                         }
                     }
 
-                    // 第二阶段：轮转把每个素材的窗口往前填满。
-                    //
-                    // 这里不能「处理完这一批提示就回去等命令」——主线程在等某一帧时
-                    // 不会发新提示，而播放头跳帧留下的缺口要连解好几帧才补得上。等
-                    // 命令就会让主线程白等到超时。
                     loop {
                         let mut worked = false;
                         for (path, hint) in &hints {
@@ -316,8 +227,6 @@ impl Shard {
                                 hint.target_size,
                             );
                         }
-                        // 每轮都收一次新提示：补满所有窗口可能要解上百帧，期间播放头
-                        // 早往前走了。只在轮与轮之间收，迟到不超过一轮。
                         while let Ok(command) = rx.try_recv() {
                             apply_command(&mut ctx, &mut hints, &mut hint_order, command);
                         }
@@ -332,15 +241,12 @@ impl Shard {
         Self { shared, tx }
     }
 
-    /// 预热一个素材：打开、探测、解一帧丢掉。开播前调用，让第一次真正取帧时
-    /// 解码器已经就位。
     fn warmup(&self, path: &Path) {
         let _ = self.tx.send(Command::Warmup {
             path: path.to_path_buf(),
         });
     }
 
-    /// 告诉解码线程播放头现在在哪。线程随后把该素材的窗口补到播放头前方。
     fn prefetch(
         &self,
         path: &Path,
@@ -348,13 +254,9 @@ impl Shard {
         target_size: Option<(u32, u32)>,
         color_matrix: Option<VideoColorMatrix>,
     ) {
-        // 先建会话再投递：`wait_for` 用「有没有会话」区分「线程还没解到」和
-        // 「线程根本不知道这个素材」。后者要立刻返回，让调用方自己解，不然第一次
-        // 出现视频时主线程会白等一个超时。
         if let Ok(mut set) = self.shared.window.lock() {
             set.assets.entry(path.to_path_buf()).or_default();
         }
-        // 线程已退出时忽略：主线程会走同步解码，不影响正确性。
         let _ = self.tx.send(Command::Prefetch {
             path: path.to_path_buf(),
             time_secs,
@@ -363,16 +265,10 @@ impl Shard {
         });
     }
 
-    /// 等解码线程把 `(path, time_secs)` 这一帧放进窗口。
-    ///
-    /// 主线程**不应该**在窗口未命中时自己解码：两个解码器读同一个文件会互相拖慢
-    /// （实测预热期合成耗时从 30ms 涨到 400ms 以上）。等不到就返回 `None`，调用方
-    /// 再走同步解码兜底。
     fn wait_for(&self, path: &Path, time_secs: f64) -> Option<CachedVideoFrame> {
         let time_us = (time_secs * 1_000_000.0).round() as i64;
         let deadline = Instant::now() + PRIME_TIMEOUT;
         let mut set = self.shared.window.lock().ok()?;
-        // 没有会话：解码线程还不知道这个素材，等下去只会等到超时。
         set.assets.get(path)?;
         loop {
             if let Some(frame) = set.lookup(path, time_us) {
@@ -399,7 +295,6 @@ impl WindowSet {
         })
     }
 
-    /// 丢掉播放头后方超出窗口的帧。
     fn trim(&mut self, path: &Path) {
         let Some(asset) = self.assets.get_mut(path) else {
             return;
@@ -415,7 +310,6 @@ impl WindowSet {
     }
 }
 
-/// 收下一条提示。色彩矩阵是逐素材的，写进解码上下文；播放头位置进 `hints`。
 fn apply_command(
     ctx: &mut MediaContext,
     hints: &mut HashMap<PathBuf, Hint>,
@@ -424,8 +318,6 @@ fn apply_command(
 ) {
     match command {
         Command::Warmup { path } => {
-            // 第一次解一个 1080p 素材要 ~300ms，探测（`find_stream_info`）占大头。
-            // 这一帧的结果丢弃——预热只要解码器就位。
             let _ = ctx.frame_rgba_at_time_sized(&path, 0.0, None);
         }
         Command::Prefetch {
@@ -437,7 +329,6 @@ fn apply_command(
             if let Some(matrix) = color_matrix {
                 ctx.set_video_color_matrix(&path, matrix);
             }
-            // 记下提示先后：同一帧里主线程也按这个顺序取帧。
             hint_order.retain(|p| p != &path);
             hint_order.push(path.clone());
             hints.insert(
@@ -451,7 +342,6 @@ fn apply_command(
     }
 }
 
-/// 窗口里有没有播放头所在的那一帧。
 fn is_covered(shared: &Arc<Shared>, path: &Path, time_secs: f64) -> bool {
     let time_us = (time_secs * 1_000_000.0).round() as i64;
     let Ok(set) = shared.window.lock() else {
@@ -462,9 +352,6 @@ fn is_covered(shared: &Arc<Shared>, path: &Path, time_secs: f64) -> bool {
         .is_some_and(|asset| asset.covers(time_us, set.tolerance_us))
 }
 
-/// 给 `path` 的窗口补一帧，返回是否真的解了。
-///
-/// 解码不持锁：一次解码可达数十毫秒，持锁会让主线程的查询一起排队。
 fn pump_one(
     ctx: &mut MediaContext,
     shared: &Arc<Shared>,
@@ -486,7 +373,6 @@ fn pump_one(
         let filled = {
             let asset = set.assets.entry(path.to_path_buf()).or_default();
 
-            // 播放头跳变（快进/后退）超过阈值：旧帧全部作废，从新位置重建。
             if !asset.frames.is_empty() && (target_us - asset.target_us).abs() > SEEK_RESET_US {
                 asset.frames.clear();
                 asset.bytes = 0;
@@ -498,13 +384,10 @@ fn pump_one(
             }
 
             let covered = asset.covers(target_us, tolerance_us);
-            // 播放头在窗口之前，或在前方很远：直接跳过去。前方的小距离靠顺序解码
-            // 追上——seek 比顺序解码贵得多，逐帧跳过时每次都 seek 会拖垮预览。
             if !covered && (asset.next_us > target_us || target_us - asset.next_us > SEEK_RESET_US)
             {
                 asset.next_us = target_us;
             }
-            // 已有的帧不重复解，只往前走。
             while asset.covers(asset.next_us, tolerance_us) {
                 asset.next_us += frame_dur_us;
             }
@@ -514,8 +397,6 @@ fn pump_one(
                 .iter()
                 .filter(|f| f.pts_us >= target_us)
                 .count();
-            // 窗口满了只该停止「往前多解」，不该停止「追上播放头」：播放头那一帧
-            // 还没解出来时停手，主线程就永远等不到它，只能等到超时。
             covered && (ahead >= ahead_frames || asset.bytes >= budget_bytes)
         };
         set.trim(path);
@@ -526,8 +407,6 @@ fn pump_one(
         (at_us, frame_dur_us)
     };
 
-    // 解码失败（损坏文件、解码器耗尽等）时保留窗口现状：主线程会走同步路径并把
-    // 真正的错误报给调用方。
     let Ok((bitmap, _)) =
         ctx.frame_rgba_at_time_sized(path, at_us as f64 / 1_000_000.0, target_size)
     else {

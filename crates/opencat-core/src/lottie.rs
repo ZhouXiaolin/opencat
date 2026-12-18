@@ -1,14 +1,6 @@
-//! Lottie metadata types — hosts parse JSON and return `LottieMeta` to prepare.
-//!
-//! Per issue #40: Lottie JSON parsing has moved to hosts. Core retains only
-//! the metadata struct and the purely-derived `resolve_lottie_frame` mapping.
 
 use crate::probe::catalog::VideoInfoMeta;
 
-/// Intrinsic timing/size and external dependency names from a Bodymovin root.
-///
-/// Hosts parse the primary JSON, return this metadata to prepare, and keep the
-/// JSON/asset bytes on the host. Core never sees Lottie bytes in the prepare path.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LottieMeta {
     pub width: u32,
@@ -16,7 +8,6 @@ pub struct LottieMeta {
     pub fps: f32,
     pub in_frame: f32,
     pub out_frame: f32,
-    /// External asset basenames (e.g. `image_0.png`). Data-URI embeds are omitted.
     pub dependencies: Vec<String>,
 }
 
@@ -25,13 +16,11 @@ impl LottieMeta {
         ((self.out_frame - self.in_frame).max(1.0)).round() as u32
     }
 
-    /// Playable length in seconds (for [`crate::media::VideoFrameRequest`] clamp/loop).
     pub fn duration_secs(&self) -> f64 {
         self.duration_frames() as f64 / self.fps.max(1.0) as f64
     }
 }
 
-/// Map composition time + video-style timing to a Skottie frame index.
 pub fn resolve_lottie_frame(
     request: &crate::media::VideoFrameRequest,
     meta: &LottieMeta,

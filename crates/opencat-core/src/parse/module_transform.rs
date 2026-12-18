@@ -1,8 +1,3 @@
-//! ESM dist → 引擎模块脚本（oxc 前端）。
-//!
-//! 作者侧 JSX/Remotion 源码先由 Vite 等打包器编译成 HTML/JS dist；这里只
-//! 处理 dist 里的 ESM `import`/`export`，不解析 JSX，也不提供作者级组件或
-//! 钩子运行时。
 
 use anyhow::{Result, bail};
 use oxc_allocator::{Allocator, Box as ArenaBox, GetAllocator, TakeIn, Vec as ArenaVec};
@@ -21,15 +16,12 @@ use oxc_parser::Parser;
 use oxc_semantic::ScopeFlags;
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 
-/// 降级产物：`code` 直接进 JS 域；`requires` 交给宿主按模块图解析；
-/// `has_tla` = 主体含顶层 await（宿主据此做传递式异步化）。
 pub struct Transformed {
     pub code: String,
     pub requires: Vec<String>,
     pub has_tla: bool,
 }
 
-/// ESM → `__ocRequire` / `module.exports`。
 pub fn transform(source: &str) -> Result<Transformed> {
     let allocator = Allocator::new();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();

@@ -1,7 +1,3 @@
-//! Asset → physical path table.
-//!
-//! Maps `AssetId` to a file-system path. The engine owns this so its media
-//! decode / audio paths can resolve cached bytes without going through core.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -42,8 +38,6 @@ impl AssetPathStore {
     }
 }
 
-/// 生成 cache 文件路径。统一 `.bin` 扩展名 —— 运行时不依赖扩展名，
-/// 格式由文件内容（image/video container header）决定。
 pub fn cache_file_path(cache_dir: &Path, id: &AssetId) -> PathBuf {
     cache_dir.join(format!("{:016x}.bin", stable_hash(&id.key)))
 }

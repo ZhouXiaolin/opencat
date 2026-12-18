@@ -7,7 +7,6 @@ pub use crate::parse::primitives::VideoSource;
 use crate::parse::primitives::{AudioSource, ImageSource, LottieSource};
 use crate::svg_asset::SvgDocument;
 
-/// One unique Lottie source locator — bundle identity is source-based.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LottieRequest {
     pub source: LottieSource,
@@ -19,25 +18,16 @@ pub struct ResourceRequests {
     pub videos: HashSet<VideoSource>,
     pub audios: HashSet<AudioSource>,
     pub lotties: HashSet<LottieRequest>,
-    /// File-backed `<svg src>` documents (inline svg carries its markup).
     pub svgs: HashSet<PathBuf>,
 }
 
-/// Probe / prepare result: validated resource metadata keyed by canonical
-/// [`AssetId`]. This is the pure metadata container used during rendering.
 #[derive(Default, Clone, Debug)]
 pub struct PreparedResourceCatalog {
     pub images: HashMap<AssetId, ImageMeta>,
     pub videos: HashMap<AssetId, VideoInfoMeta>,
     pub audios: HashSet<AssetId>,
     pub lotties: HashMap<AssetId, LottieMeta>,
-    /// Host-supplied SVG documents (markup + external `<image href>` bytes).
     pub svgs: HashMap<AssetId, SvgDocument>,
-    /// Pipeline-internal alias -> canonical `AssetId` bindings. Aliases are
-    /// resolved to canonical IDs before any `DrawOp`/`FrameMediaPlan` leaves
-    /// the pipeline, so hosts never observe an alias. The catalog itself does
-    /// not serve metadata under an alias key from this map; lookups resolve the
-    /// alias first.
     pub aliases: HashMap<AssetId, AssetId>,
 }
 
@@ -47,17 +37,11 @@ pub struct ImageMeta {
     pub height: u32,
 }
 
-/// Probe/prepare video metadata. Duration is microsecond-based so engine and
-/// web share one time unit with [`VideoInfoMeta`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoInfoMeta {
     pub width: u32,
     pub height: u32,
     pub duration_micros: Option<crate::time::DurationMicros>,
-    /// Author-asserted YUV→RGB matrix for this asset (`data-color-matrix`);
-    /// `None` = host decodes from stream metadata. Capture tools commonly
-    /// encode BT.601 while tagging BT.709, so an author override is the only
-    /// reliable way to match the conversion to the asset's real encoding.
     pub color_matrix: Option<crate::media::VideoColorMatrix>,
 }
 
@@ -69,12 +53,10 @@ impl VideoInfoMeta {
 }
 
 impl PreparedResourceCatalog {
-    /// Host-supplied SVG document by canonical id.
     pub fn svg(&self, id: &AssetId) -> Option<&SvgDocument> {
         self.svgs.get(id)
     }
 
-    /// Resolve an image source to its canonical AssetId.
     pub fn resolve_image(&self, src: &ImageSource) -> anyhow::Result<AssetId> {
         match crate::ir::asset_id::asset_id_for_image(src) {
             Some(id) => Ok(id),
@@ -82,8 +64,6 @@ impl PreparedResourceCatalog {
         }
     }
 
-    /// Register image dimensions under a path-based id. Used by hosts during
-    /// resource probing (before prepare).
     pub fn register_dimensions(&mut self, locator: &str, width: u32, height: u32) -> AssetId {
         let id = AssetId::new(ResourceKind::Image, locator.to_owned());
         self.images
@@ -92,8 +72,6 @@ impl PreparedResourceCatalog {
         id
     }
 
-    /// Register video metadata under a path-based id. Used by hosts during
-    /// resource probing (before prepare).
     pub fn register_video_dimensions(
         &mut self,
         locator: &str,
@@ -112,28 +90,19 @@ impl PreparedResourceCatalog {
         id
     }
 
-    /// Record an author-asserted YUV→RGB matrix override for a video asset
-    /// (from the markup's `data-color-matrix`). Resolved during rendering so
-    /// the host decoder converts with the asset's real encoding.
     pub fn set_video_color_matrix(&mut self, id: &AssetId, matrix: crate::media::VideoColorMatrix) {
         if let Some(meta) = self.videos.get_mut(id) {
             meta.color_matrix = Some(matrix);
         }
     }
 
-    /// Register an audio asset id by locator string. Used by hosts during
-    /// resource probing (before prepare).
     pub fn register_audio(&mut self, locator: &str) -> AssetId {
         let id = AssetId::new(ResourceKind::Audio, locator.to_owned());
         self.audios.insert(id.clone());
         id
     }
 
-    /// Bind a pipeline-internal alias to a canonical asset. The alias is
-    /// resolved during rendering by [`resolve_alias`].
     pub fn alias(&mut self, alias: AssetId, target: &AssetId) -> anyhow::Result<()> {
-        // An alias must point at a declared, canonical asset. An unknown
-        // target is a render error rather than a silent no-op.
         let kind = self
             .canonical_kind(target)
             .ok_or_else(|| anyhow::anyhow!("alias target {target:?} is not a declared asset"))?;
@@ -158,7 +127,6 @@ impl PreparedResourceCatalog {
         Ok(())
     }
 
-    /// Look up image or video pixel dimensions by AssetId.
     pub fn dimensions(&self, id: &AssetId) -> (u32, u32) {
         self.images
             .get(id)
@@ -167,35 +135,27 @@ impl PreparedResourceCatalog {
             .unwrap_or((0, 0))
     }
 
-    /// Look up video metadata by AssetId.
     pub fn video_info(&self, id: &AssetId) -> Option<VideoInfoMeta> {
         self.videos.get(id).copied()
     }
 
-    /// Resolve a Lottie source locator to its bundle AssetId.
     pub fn resolve_lottie(&self, src: &LottieSource) -> anyhow::Result<AssetId> {
         crate::ir::asset_id::asset_id_for_lottie(src)
             .ok_or_else(|| anyhow::anyhow!("unset lottie source"))
     }
 
-    /// Look up Lottie metadata by AssetId.
     pub fn lottie_meta(&self, id: &AssetId) -> Option<LottieMeta> {
         self.lotties.get(id).cloned()
     }
 
-    /// Resolve a pipeline-internal alias to its canonical AssetId.
     pub fn resolve_alias(&self, alias: &AssetId) -> Option<AssetId> {
         self.aliases.get(alias).cloned()
     }
 
-    /// Returns true when `id` is a known canonical asset or a registered alias.
     pub fn is_known_asset(&self, id: &AssetId) -> bool {
         self.canonical_kind(id).is_some() || self.aliases.contains_key(id)
     }
 
-    /// Classify a canonical `AssetId`, or `None` if it is not a declared
-    /// asset. Alias keys that were mirrored into a metadata map are not
-    /// canonical; resolve them via [`resolve_alias`] first.
     pub fn canonical_kind(&self, id: &AssetId) -> Option<CanonicalKind> {
         if self.images.contains_key(id) {
             Some(CanonicalKind::Image)
@@ -211,7 +171,6 @@ impl PreparedResourceCatalog {
     }
 }
 
-/// Which canonical asset map an `AssetId` belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanonicalKind {
     Image,

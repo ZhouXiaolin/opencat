@@ -26,13 +26,6 @@ fn display_rect_to_kurbo(r: DisplayRect) -> crate::canvas::Rect {
     )
 }
 
-/// The paint fills a text item's glyphs should be drawn with, bottom layer first.
-///
-/// Normally this is the single solid `text_color`. With `background-clip: text`
-/// the node's background layers become the glyph fill (gradient text), painted
-/// in declaration order so translucent layers composite the CSS way. A
-/// non-transparent `color` is appended on top, matching CSS (where it would
-/// cover the clipped background).
 pub(crate) fn text_fill_specs(
     item: &TextDisplayItem,
     lines: &[crate::text::TextLine],
@@ -44,9 +37,6 @@ pub(crate) fn text_fill_specs(
     };
     let bg_box = text_background_box(item, lines);
     let rect = display_rect_to_kurbo(bg_box);
-    // CSS 多层背景：第一层最靠近观察者（最上），先铺底层、文字实色最后压顶。
-    // 带 `background-position`/`size` 的层映射到被定位出来的那块 tile 上
-    // （与 `paint_background_box` 同口径；tile 外 Clamp 延展边缘色）。
     let mut fills: Vec<FillSpec> = layers
         .iter()
         .rev()
@@ -65,15 +55,6 @@ pub(crate) fn text_fill_specs(
     fills
 }
 
-/// The box a `background-clip: text` gradient is mapped over.
-///
-/// CSS anchors the background to the element's **content box**. Text elements
-/// here are usually shrink-to-fit (the reference marks are `inline-block`), so
-/// the content box is the text's advance width, not the element's laid-out
-/// width — mapping the gradient over the full element would squash the whole
-/// sweep into the leading glyphs. Falls back to the element box when no line
-/// was shaped. Layers inherited from a clip:text ancestor map over that
-/// ancestor's box (`text_fill_box`).
 fn text_background_box(item: &TextDisplayItem, lines: &[crate::text::TextLine]) -> DisplayRect {
     if let Some(rect) = item.text_fill_box {
         return rect;
@@ -96,9 +77,6 @@ fn text_background_box(item: &TextDisplayItem, lines: &[crate::text::TextLine]) 
     box_
 }
 
-/// Whether any glyph fill is a shader (gradient text). Shader fills are
-/// resolved in the current CTM, so those glyphs must not carry a per-glyph
-/// transform.
 fn text_fill_is_shader(item: &TextDisplayItem) -> bool {
     item.text_fill.is_some()
 }
@@ -131,9 +109,6 @@ fn map_glyph_command(cmd: &Command, s: f32, origin_x: f32, origin_y: f32) -> Pat
     }
 }
 
-/// Glyph outline with the placement transform folded in: `(p * s + origin)`,
-/// y negated (font space is y-up). Used for gradient text so the shader sees
-/// one stable coordinate system across all glyphs.
 fn build_glyph_path_placed(
     commands: &[Command],
     scale: f32,
@@ -152,9 +127,6 @@ fn build_glyph_path_placed(
     }
 }
 
-/// Center-stroke glyph paint for CSS `-webkit-text-stroke`. Webkit paints the
-/// stroke UNDER the fill (the caller emits stroke paints before fill paints),
-/// so the fill keeps full coverage and the visible outline is `width/2` wide.
 fn glyph_stroke_paint(stroke: &TextStroke) -> PaintSpec {
     PaintSpec {
         fill: FillSpec::Solid(super::color_token_to_rgba(&stroke.color)),
@@ -191,13 +163,6 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
         ctx.font_db,
     );
 
-    // One interned paint per fill layer (usually exactly one solid). Gradient
-    // text (`background-clip: text`) yields several, painted bottom-up.
-    // `-webkit-text-stroke` paints sit UNDER the fills (webkit paint order).
-    // Stroke width is a screen-px measure: the plain branch draws glyphs under
-    // `Scale(draw_scale)` (glyph-local upem space) so the width must be divided
-    // by draw_scale there; the gradient branch bakes placement into the path
-    // and draws under identity, keeping the screen width as-is.
     let stroke_paint = item.style.text_stroke.clone();
     let paint_ids = {
         let builder = &mut ctx.builder;
@@ -209,9 +174,6 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
 
     let builder = &mut ctx.builder;
 
-    // CSS `text-decoration-line: underline`：矩形挂行基线（post 表
-    // underlinePosition/Thickness，与 svg 文本路径同源语义），画在字形下。
-    // 颜色取首个 fill 层（浏览器默认 text-decoration-color: currentColor）。
     if item.style.underline
         && let Some(m) = raster.metrics
         && m.stroke_size > 0.0
@@ -256,11 +218,6 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
                         }
                         builder.intern_paint(spec)
                     });
-                    // A shader fill lives in the *current* CTM, so a per-glyph
-                    // translate/scale would move and resize the gradient for
-                    // every glyph (visible as banding). Gradient text therefore
-                    // bakes the glyph placement into the path and draws under
-                    // the text box's own identity coordinate system.
                     if text_fill_is_shader(item) {
                         let encoded =
                             build_glyph_path_placed(commands, unscale, draw_scale, abs_x, abs_y);
@@ -671,10 +628,6 @@ pub fn render_text_with_shadows(
     ctx: &mut RenderCtx,
     item: &TextDisplayItem,
 ) -> Result<(), RenderError> {
-    // CSS inline-box background (pill/badge chips on text elements): paint the
-    // node's background behind the glyphs before any shadow or glyph op. When
-    // `background-clip: text` is active the layers live in `text_fill` and no
-    // box is painted (CSS paints nothing behind the glyphs in that case).
     if item.text_fill.is_none() {
         super::paint_background_box(
             &mut ctx.builder,
@@ -702,16 +655,11 @@ pub fn render_text_with_shadows(
         ctx.builder.push(DrawOp::Restore);
     }
 
-    // CSS text-shadow: zero-blur shadows are hard offset copies. Rendering those
-    // through a drop-shadow image filter can disappear on some backends when
-    // sigma is exactly 0, which loses the glitch RGB edge.
     for shadow in &item.text_shadows {
         if shadow.blur_sigma.abs() <= f32::EPSILON {
             let mut shadow_item = item.clone();
             shadow_item.bounds = item.bounds.translate(shadow.offset_x, shadow.offset_y);
             shadow_item.style.color = shadow.color;
-            // The hard-shadow copy paints glyph shapes in the shadow color; the
-            // stroke would otherwise reappear in its own (wrong) color.
             shadow_item.style.text_stroke = None;
             shadow_item.drop_shadow.clear();
             shadow_item.text_shadows.clear();
@@ -724,21 +672,12 @@ pub fn render_text_with_shadows(
         }
     }
 
-    // Blurred text-shadows compound with CSS `filter` list semantics: each later
-    // shadow takes the previous shadow's output (shadow + content) as its input.
-    // Nested `SaveLayer`s express the chain — the inner `keep_content` shadow
-    // layer's output becomes the input of the next outer shadow filter. The
-    // innermost body draw is retained by every level, so no extra final body
-    // draw is needed.
     let blurred: Vec<&crate::style::TextShadow> = item
         .text_shadows
         .iter()
         .filter(|s| s.blur_sigma > f32::EPSILON)
         .collect();
     if !blurred.is_empty() {
-        // Per-level SaveLayer bounds must contain every deeper shadow's spread
-        // too (each level's output includes the deeper shadows), so use the
-        // suffix-max of the outsets.
         let suffix = suffix_max_outsets(&blurred);
         render_blurred_shadow_chain(ctx, item, &blurred, &suffix, 0)?;
     } else {
@@ -747,9 +686,6 @@ pub fn render_text_with_shadows(
     Ok(())
 }
 
-/// Per-level SaveLayer bounds outsets for a chained (nested) shadow stack: the
-/// outsets at index `i` are the component-wise max over `shadows[i..]`, because
-/// level `i`'s layer output contains every deeper shadow as well.
 fn suffix_max_outsets(shadows: &[&crate::style::TextShadow]) -> Vec<(f32, f32, f32, f32)> {
     let mut suffix: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(shadows.len());
     let mut acc: Option<(f32, f32, f32, f32)> = None;
@@ -765,9 +701,6 @@ fn suffix_max_outsets(shadows: &[&crate::style::TextShadow]) -> Vec<(f32, f32, f
     suffix
 }
 
-/// Recursively emit nested `SaveLayer`s for the blurred text-shadow chain.
-/// `level` indexes into `blurred`/`suffix_max`; the innermost level draws the
-/// text body itself.
 fn render_blurred_shadow_chain(
     ctx: &mut RenderCtx,
     item: &TextDisplayItem,
@@ -805,8 +738,6 @@ fn render_blurred_shadow_chain(
 }
 
 fn render_text_body(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), RenderError> {
-    // 行内流片段：逐片段单行绘制。片段行盒已按所在行的基线落位，单行排版
-    // 的基线就落在行盒顶 + 自身 ascent（layout::inline 同一度量）。
     if let Some(fragments) = &item.fragments
         && item.text_unit_overrides.is_none()
     {

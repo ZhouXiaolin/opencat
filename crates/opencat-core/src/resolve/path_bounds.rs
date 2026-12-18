@@ -1,24 +1,10 @@
-//! Core 唯一、确定性的 SVG path view-box / bounds 语义。
-//!
-//! 使用 kurbo 解析 SVG path data 并计算并集包围盒；engine / web 不再提供
-//! 可替换的 bounds 算法。返回值语义为 `[min_x, min_y, width, height]`。
-//!
-//! 明确行为：
-//! - 无路径（空切片或全部为空字符串）→ [`EMPTY_PATH_VIEW_BOX`]
-//! - 非法 path data → `Err`
-//! - 多 path → 并集包围盒
 
 use anyhow::{Result, anyhow};
 
 use kurbo::Shape;
 
-/// 无路径时的确定性 fallback view box。
 pub const EMPTY_PATH_VIEW_BOX: [f32; 4] = [0.0, 0.0, 100.0, 100.0];
 
-/// 计算给定 SVG path data 的并集包围盒，返回 `[min_x, min_y, width, height]`。
-///
-/// 空输入返回固定 fallback [`EMPTY_PATH_VIEW_BOX`]。
-/// 任一 path 解析失败则整体失败。
 pub fn compute_view_box(path_data: &[String]) -> Result<[f32; 4]> {
     let mut min_x = f64::MAX;
     let mut min_y = f64::MAX;

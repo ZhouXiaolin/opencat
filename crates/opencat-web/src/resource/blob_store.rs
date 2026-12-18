@@ -1,6 +1,3 @@
-//! In-memory blob storage for wasm: holds fetched asset bytes keyed by
-//! [`AssetId`]. JS pulls bytes back out via `get_blob_bytes` to feed
-//! CanvasKit / VideoDecoder / etc.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,8 +34,6 @@ impl BlobStore {
         self.blobs.is_empty()
     }
 
-    /// Iterate over `(asset_id, bytes)` pairs. Used by the host-owned open
-    /// flow to supply bytes to the next pipeline's BlobStore.
     pub fn iter(&self) -> impl Iterator<Item = (&AssetId, &Arc<[u8]>)> {
         self.blobs.iter()
     }

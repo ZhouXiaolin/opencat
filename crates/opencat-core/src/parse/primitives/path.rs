@@ -3,10 +3,6 @@ use crate::style::{NodeStyle, impl_node_style_api};
 #[derive(Clone)]
 pub struct Path {
     pub(crate) data: String,
-    /// Explicit SVG viewBox `[min_x, min_y, width, height]`. When set, the path
-    /// is fitted into the node box through this view box instead of the
-    /// per-path bounds, so several sibling paths can share one coordinate
-    /// space (the `view-box="minx,miny,w,h"` XML attribute).
     pub(crate) view_box: Option<[f32; 4]>,
     pub(crate) style: NodeStyle,
 }

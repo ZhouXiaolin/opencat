@@ -1,4 +1,3 @@
-//! Animation utilities — stateless helpers.
 
 pub fn random_from_seed(seed: f32) -> f32 {
     let bits = if seed.is_finite() {

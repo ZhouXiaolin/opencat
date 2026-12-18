@@ -28,8 +28,6 @@ use crate::media::decode::AudioTrack;
 pub struct Mp4Config {
     pub crf: u8,
     pub preset: String,
-    /// libx264 编码线程数；`None` = 渲染章程按腿与帧尺寸推导
-    /// （`OC_X264_THREADS` 可覆盖）。多线程并行渲染时每段钳小。
     pub threads: Option<u32>,
 }
 
@@ -43,17 +41,8 @@ impl Default for Mp4Config {
     }
 }
 
-/// Depth of the bounded channel feeding the encode thread. Large enough to
-/// keep the encoder busy while the render thread produces the next frame,
-/// small enough to bound the number of RGBA frames held in memory.
 const FRAME_QUEUE_DEPTH: usize = 3;
 
-/// Encode-thread body: consumes rendered RGBA frames from `frames` and runs
-/// the exact per-frame sequence the previous synchronous loop ran
-/// (copy → swscale → send_frame → drain packets), then EOF drain, audio mux
-/// and trailer. Runs concurrently with rendering, but the frame order and all
-/// encoder/muxer calls are identical to the serial loop, so the output file is
-/// byte-for-byte unchanged.
 #[allow(clippy::too_many_arguments)]
 fn encode_worker(
     mut output: format::context::Output,
@@ -259,17 +248,9 @@ pub fn encode_rgba_frames(
         stream.index()
     };
 
-    // The audio output context borrows the track for the whole mux; hand the
-    // encode thread its own clone so it can own the data ('static spawn).
     let audio_track_owned = audio_track.map(AudioTrack::clone);
     let output_path = output_path.to_path_buf();
 
-    // Producer/consumer: rendering stays on this thread (the JS/Skia render
-    // pipeline is not Send), while swscale + x264 + muxing run on a dedicated
-    // thread fed by a bounded channel. The channel applies back-pressure so at
-    // most FRAME_QUEUE_DEPTH rendered frames queue up while the encoder works
-    // through earlier ones — encode overlaps render instead of serializing
-    // behind it.
     let (frame_tx, frame_rx) =
         sync_channel::<Vec<u8>>(crate::render::target::feed_depth("OC_FEED_ENCODE_Q", FRAME_QUEUE_DEPTH));
 
@@ -294,14 +275,6 @@ pub fn encode_rgba_frames(
             )
         })?;
 
-    // Producer loop: identical per-frame render calls, in the same order, as
-    // the previous serial loop.
-    //
-    // The provider may return `None` when it reads back through a deferred
-    // (PBO) path: its `render` call for frame N issues the transfer and hands
-    // over frame N-1's pixels, so the first call yields nothing. We then render
-    // one extra frame and drain the pending one, keeping the emitted sequence
-    // exactly `frame_count` frames in order.
     let mut provider_error = None;
     let mut emitted = 0u32;
     let mut next_index = 0u32;
@@ -317,8 +290,6 @@ pub fn encode_rgba_frames(
         };
         next_index += 1;
         if let Some(rgba) = rgba {
-            // Blocks while the encoder is FRAME_QUEUE_DEPTH frames behind;
-            // fails only when the encode thread already exited on error.
             let ts = send_timing.then(std::time::Instant::now);
             if frame_tx.send(rgba).is_err() {
                 break;
@@ -339,16 +310,12 @@ pub fn encode_rgba_frames(
         .map_err(|panic| anyhow!("mp4 encode thread panicked: {panic:?}"))
         .and_then(std::convert::identity);
 
-    // A render error takes precedence: the encode thread's "channel closed"
-    // error is only the consequence of the producer stopping early.
     match provider_error {
         Some(err) => Err(err),
         None => encode_result,
     }
 }
 
-/// 分块并行渲染的拼接：各段是同一编码参数的纯视频（段首即 IDR），按序
-/// 平移时间戳写进同一路视频流（不重编码）；音轨在这里统一编码。
 pub fn concat_video_segments(
     segments: &[PathBuf],
     output_path: impl AsRef<Path>,
@@ -377,7 +344,6 @@ pub fn concat_video_segments(
             .ok_or_else(|| anyhow!("segment {} has no video stream", first.display()))?;
         let mut stream = output.add_stream(ffmpeg::encoder::find(codec::Id::None))?;
         stream.set_parameters(source.parameters());
-        // 容器间的 codec tag 不通用，交给 mp4 muxer 重选。
         unsafe {
             (*stream.parameters().as_mut_ptr()).codec_tag = 0;
         }
@@ -396,7 +362,6 @@ pub fn concat_video_segments(
     };
     output.write_header()?;
 
-    // muxer 可能在写头时改流时间基，帧长按写头后的取。
     let out_time_base = output
         .stream(video_index)
         .ok_or_else(|| anyhow!("output video stream missing"))?

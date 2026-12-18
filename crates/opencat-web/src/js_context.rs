@@ -1,10 +1,3 @@
-//! 浏览器原生 JS 引擎后端：`JsContext` 的具体实现。
-//!
-//! Isolation note (issue #20): core owns one [`opencat_core::script::ScriptRealm`]
-//! per pipeline and never rebinds dispatchers across runners. The web host holds
-//! a single active pipeline (`WebRenderer`); replacing a design constructs a new
-//! `WebJsContext`. Correctness does not depend on rebinding a shared
-//! `globalThis` between drivers — drivers share one realm via per-driver globals.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -72,13 +65,6 @@ impl JsContext for WebJsContext {
     }
 
     fn eval(&self, code: &str) -> anyhow::Result<()> {
-        // The facade bundle is an ES module, so its realm is strict and a
-        // direct `js_sys::eval` inherits that strictness. Pages contribute
-        // classic scripts: a UMD header's `window.window = ...` assignment
-        // must silently no-op (Replaceable accessor, sloppy mode) instead of
-        // throwing. An indirect eval (`(0,eval)`) evaluates the code in
-        // global scope with the code's own strictness — the same semantics
-        // the native V8 leg and a real `<script>` tag give it.
         let run = js_sys::Function::new_no_args("(0,eval)(arguments[0])");
         run.call1(&JsValue::UNDEFINED, &JsValue::from_str(code))
             .map_err(|e| anyhow::anyhow!("script eval: {}", js_err_to_string(&e)))?;
@@ -128,11 +114,6 @@ impl JsContext for WebJsContext {
         );
 
         let global = js_sys::global();
-        // Host capability: this realm's `location` is the real browser
-        // navigation face — assigning `location.href` navigates the page.
-        // html_std routes the G13 document-URL fill through the synthetic
-        // `document.location` face instead of the global (see
-        // `__ocHtmlSetLocationFace`).
         let _ = js_sys::Reflect::set(
             &global,
             &JsValue::from_str("__ocHtmlLocationIsNav"),
@@ -147,15 +128,8 @@ impl JsContext for WebJsContext {
 
         *self._dispatcher_handle.borrow_mut() = Some(closure);
 
-        // Binary fast paths: typed arrays bypass the JSON dispatcher (the
-        // engine registers the same two globals in
-        // `crates/opencat-engine/src/js_context.rs`).
         let mut natives = self._natives_handles.borrow_mut();
 
-        // The runtime calls these positionally
-        // (`__opencatPutImageData(nodeId, key, pixels, x, y, w, h)`), matching
-        // the native V8 fast path; pack them back into one array so the
-        // existing index-based readers stay shared with the JSON side.
         native_seven!(global, natives, self.store.clone(), "__opencatPutImageData", put_image_data);
 
         native_seven!(
@@ -181,14 +155,6 @@ impl JsContext for WebJsContext {
             >);
         register_native!(global, natives, "__opencatSurfaceReadInto", read);
 
-        // `__opencatRasterCanvas(id, w, h, out)` — the stub canvas realm reads
-        // pixels (getImageData / probes) from canvases whose draw calls were
-        // recorded into the MutationStore. Compile the commands into an
-        // offscreen DrawOpFrame, pack it as an OCIR envelope, and hand it to
-        // the TS replay hook (`globalThis.__ocRasterCanvasReplay`) which
-        // draws it through the shared CanvasKit interpreter and returns
-        // premultiplied RGBA. Same pixel contract as the engine's
-        // `raster_canvas` (RGBA8888/Premul), no generated-table mutation.
         let raster_store = self.store.clone();
         let raster = Closure::wrap(Box::new(
             move |a: JsValue, b: JsValue, c: JsValue, d: JsValue| -> JsValue {
@@ -202,10 +168,6 @@ impl JsContext for WebJsContext {
             as Box<dyn FnMut(JsValue, JsValue, JsValue, JsValue) -> JsValue>);
         register_native!(global, natives, "__opencatRasterCanvas", raster);
 
-        // @omp natives（engine v8.rs 同语义）。prep = bundle 编译缓存（true
-        // = 骨架可跑）；take = 循环派发——变参（`ir, ...args, skeleton`）经
-        // JS 薄壳收进单数组转发给定参闭包，行为面与 V8 positional native
-        // 一致：任何失败回落 false = 降级，原循环照跑。
         let prep = Closure::wrap(Box::new(|ir: JsValue| -> JsValue {
             omp_prep_native(&ir)
         }) as Box<dyn Fn(JsValue) -> JsValue>);
@@ -222,9 +184,6 @@ impl JsContext for WebJsContext {
         );
         let _ = js_sys::Reflect::set(&global, &JsValue::from_str("__ocOmpTake"), &fwd);
 
-        // `__ocCanvasFillOvalBatch(id, rects, colors, n)` — context2d 批量
-        // 椭圆填充的二进制通道（engine quickjs.rs/v8.rs 同名 native 的
-        // wasm 侧对位）。TypedArray 直收，落流与逐点同序同参。
         let oval_store = self.store.clone();
         let ovals = Closure::wrap(Box::new(
             move |a: JsValue, b: JsValue, c: JsValue, d: JsValue| -> JsValue {
@@ -252,9 +211,6 @@ impl JsContext for WebJsContext {
     }
 
     fn rebind_dispatcher(&self) -> anyhow::Result<()> {
-        // No-op: ScriptRealm installs one dispatcher for the lifetime of this
-        // context. Multi-driver scheduling no longer relies on rebinding a
-        // shared process global between runners (issue #20).
         Ok(())
     }
 
@@ -264,7 +220,6 @@ impl JsContext for WebJsContext {
     }
 }
 
-// -- binary natives (arguments arrive as one JS array) --
 
 fn arg(args: &JsValue, i: u32) -> JsValue {
     js_sys::Reflect::get_u32(args.unchecked_ref(), i).unwrap_or(JsValue::UNDEFINED)
@@ -282,10 +237,6 @@ fn bytes_arg(args: &JsValue, i: u32) -> Option<js_sys::Uint8Array> {
     arg(args, i).dyn_into::<js_sys::Uint8Array>().ok()
 }
 
-/// `__opencatPutImageData(nodeId, key, pixels, x, y, w, h)`.
-///
-/// Registers the buffer as a frame-scoped generated image; the id is derived
-/// from `key` so a reused pipeline sees the same id for the same key.
 fn put_image_data(store: &Rc<RefCell<MutationStore>>, args: &JsValue) {
     let node_id = str_arg(args, 0);
     let key = str_arg(args, 1);
@@ -302,8 +253,6 @@ fn put_image_data(store: &Rc<RefCell<MutationStore>>, args: &JsValue) {
         num_arg(args, 6),
     );
     let id = opencat_core::ir::GeneratedImageId::from_key(&key);
-    // Same semantics as the native fast path: putImageData is a direct pixel
-    // write (Src ImageRect), not a generated image registration.
     store.borrow_mut().record_frame_put_image(
         &node_id,
         id,
@@ -315,12 +264,6 @@ fn put_image_data(store: &Rc<RefCell<MutationStore>>, args: &JsValue) {
     );
 }
 
-/// `__opencatRecordNativeCanvas(nodeId, key, pixels, x, y, w, h)`.
-///
-/// Web native-GL mode: the browser executed the composition's real WebGL2
-/// calls, and the frame-end hook read the drawing buffer back. Register it
-/// through the normal generated-image channel (the draw op sits on the canvas
-/// node, so the element's stacking/opacity still applies).
 fn record_native_canvas(store: &Rc<RefCell<MutationStore>>, args: &JsValue) {
     let node_id = str_arg(args, 0);
     let key = str_arg(args, 1);
@@ -348,7 +291,6 @@ fn record_native_canvas(store: &Rc<RefCell<MutationStore>>, args: &JsValue) {
     );
 }
 
-/// `__opencatSurfaceReadInto(id, x, y, w, h, out)` — fill `out` in place.
 fn surface_read_into(args: &JsValue) {
     let id = str_arg(args, 0);
     let (x, y, w, h) = (
@@ -372,10 +314,6 @@ fn surface_read_into(args: &JsValue) {
     }
 }
 
-/// `__opencatRasterCanvas(id, x, y, w, h, out)` — fill `out` with the
-/// recorded canvas commands' pixels (premultiplied RGBA), returning the byte
-/// length. An empty (never-drawn) canvas stays all-transparent: browsers
-/// return zeros there, and the out array is already zero-initialized.
 fn raster_canvas(store: &Rc<RefCell<MutationStore>>, args: &JsValue) -> JsValue {
     use opencat_core::ir::draw_encoding::{encode_draw_sections, pack_ir_envelope};
     use opencat_core::ir::draw_frame::DrawFrameScratch;
@@ -406,8 +344,6 @@ fn raster_canvas(store: &Rc<RefCell<MutationStore>>, args: &JsValue) -> JsValue 
         return JsValue::from(0);
     }
     if empty {
-        // All-transparent canvas (out is zero-initialized — nothing to fill).
-        // 诊断：屏幕 CanvasTexture 靠这里回放 2D 命令——空命令=透明黑贴图。
         web_sys::console::error_1(&JsValue::from_str(&format!(
             "rasterCanvas: no/empty commands for '{id}' ({w}x{h})"
         )));
@@ -453,8 +389,6 @@ fn raster_canvas(store: &Rc<RefCell<MutationStore>>, args: &JsValue) -> JsValue 
         &js_bytes,
     ) {
         Ok(promise_or_val) => {
-            // The hook is synchronous (CPU raster surface); a stray promise
-            // would mean the host broke its contract — surface the mismatch.
             let rgba = promise_or_val.dyn_into::<js_sys::Uint8Array>().ok();
             let Some(rgba) = rgba else {
                 web_sys::console::error_1(&JsValue::from_str(
@@ -476,7 +410,6 @@ fn raster_canvas(store: &Rc<RefCell<MutationStore>>, args: &JsValue) -> JsValue 
     }
 }
 
-// -- helpers --
 
 fn js_err_to_string(v: &JsValue) -> String {
     v.as_string().unwrap_or_else(|| format!("{:?}", v))
@@ -501,7 +434,6 @@ fn js_array_to_json(v: &JsValue) -> anyhow::Result<Vec<JsonValue>> {
     }
 }
 
-// -- @omp natives（engine v8.rs 同语义的 js_sys 版） --
 
 fn js_value_to_json(v: &JsValue) -> anyhow::Result<JsonValue> {
     let s = js_sys::JSON::stringify(v)
@@ -511,8 +443,6 @@ fn js_value_to_json(v: &JsValue) -> anyhow::Result<JsonValue> {
     Ok(serde_json::from_str(&s)?)
 }
 
-/// `__ocOmpPrep(ir)` — core omp_prep（bundle 编译缓存）。true = 骨架可跑；
-/// false = 编译失败（条目毒化），原循环照跑。
 fn omp_prep_native(ir_js: &JsValue) -> JsValue {
     let ok = js_value_to_json(ir_js)
         .map(|ir| opencat_core::script::omp::omp_prep(&ir))
@@ -520,8 +450,6 @@ fn omp_prep_native(ir_js: &JsValue) -> JsValue {
     JsValue::from_bool(ok)
 }
 
-/// 数字按 `JSON.stringify` 文本口径落值（engine `json_number` 同码）：
-/// 非有限 → null；整数值 |n|<1e21 落整数，其余浮点。
 fn json_number(n: f64) -> JsonValue {
     if !n.is_finite() {
         return JsonValue::Null;
@@ -537,8 +465,6 @@ fn json_number(n: f64) -> JsonValue {
     JsonValue::from(n)
 }
 
-/// TypedArray 节点 → (kind, 字节快照)。九种具名 TA 逐一 instanceof；
-/// 非 TA = None。
 fn ta_kind_bytes(v: &JsValue) -> Option<(SharedKind, Vec<u8>)> {
     macro_rules! try_ta {
         ($t:ident, $k:expr) => {
@@ -566,16 +492,10 @@ fn ta_kind_bytes(v: &JsValue) -> Option<(SharedKind, Vec<u8>)> {
 
 enum Walk {
     Val(JsonValue),
-    /// stringify 省略的面：对象成员的 function/undefined 值（键省略）。
     Omit,
-    /// walker 不复刻的特例（toJSON / Date / 环 / 深度）→ 整子树回落
-    /// stringify 老路（环 → stringify 抛 → null，与旧路径同值）。
     Fallback,
 }
 
-/// plain 实参树 walker（engine `omp_plain_walk` 同语义）：TypedArray 转
-/// 描述符 + 字节快照，其余按 stringify 语义递归。`visited` = identity 栈
-/// （`Object.is` 精确比较，比 engine 的 identity hash 无假阳性）。
 fn omp_walk(
     v: &JsValue,
     shared: &mut Vec<SharedBuf>,
@@ -627,7 +547,6 @@ fn omp_walk(
         for i in 0..arr.length() {
             match omp_walk(&arr.get(i), shared, visited, depth + 1) {
                 Walk::Val(j) => items.push(j),
-                // 空洞与函数元素 → null（stringify 同）。
                 Walk::Omit => items.push(JsonValue::Null),
                 Walk::Fallback => {
                     visited.pop();
@@ -638,7 +557,6 @@ fn omp_walk(
         visited.pop();
         return Walk::Val(JsonValue::Array(items));
     }
-    // plain object：own enumerable string 键（Object.keys = stringify 键集）。
     let obj = js_sys::Object::from(v.clone());
     let keys = js_sys::Object::keys(&obj);
     let mut map = serde_json::Map::new();
@@ -665,9 +583,6 @@ fn omp_walk(
     Walk::Val(JsonValue::Object(map))
 }
 
-/// `__ocOmpTake(ir, ...args, skeleton)`（变参经转发壳收进单数组）。
-/// v8.rs omp_take 同流程：槽分类采集 → core omp_take（WebOmpTeam）→
-/// 行序写回 → reds 返回。任何失败 = false（降级，原循环照跑）。
 fn omp_take_native(store: &Rc<RefCell<MutationStore>>, args_js: &JsValue) -> JsValue {
     let fallback = JsValue::from_bool(false);
     let all = js_sys::Array::from(args_js);
@@ -690,8 +605,6 @@ fn omp_take_native(store: &Rc<RefCell<MutationStore>>, args_js: &JsValue) -> JsV
         |name: &str, kind: &str| captures.and_then(|c| c.get(name)).and_then(|v| v.as_str()) == Some(kind);
     let n_args = arg_names.len();
 
-    // 槽分类采集：prng → null（骨架已预采）；array → 令牌（len 随令牌走）；
-    // ctx → `{"__ocNodeId", "state"}`；plain → walker（TA 二进制旁路）。
     let mut rest: Vec<JsonValue> = Vec::with_capacity(n_args);
     let mut shared: Vec<SharedBuf> = Vec::new();
     for (k, name) in arg_names.iter().enumerate() {
@@ -752,7 +665,6 @@ fn omp_take_native(store: &Rc<RefCell<MutationStore>>, args_js: &JsValue) -> JsV
         }
     }
 
-    // 末位 = 采集骨架（Float64Array；无采集时是 null）。
     let mut prng: Vec<f64> = Vec::new();
     if let Ok(fa) = get(n_args as u32 + 1).dyn_into::<js_sys::Float64Array>() {
         prng = fa.to_vec();
@@ -775,10 +687,6 @@ fn omp_take_native(store: &Rc<RefCell<MutationStore>>, args_js: &JsValue) -> JsV
         Err(_) => false,
     };
 
-    // take=true 时按行序把 Set/Acc 四元组应用到真数组。统一 API 路径
-    // （Reflect get/set）：f64 精确读写；整型 TA 由浏览器 [[Set]] 原生
-    // 转换（U8Clamped 的 ToUint8Clamp 同 ES 规范）；JS Array 与 engine
-    // 同校验（acc 读洞 = false）。
     if taken {
         for w in &writes {
             let target = get(w.arg as u32 + 1);
@@ -804,7 +712,6 @@ fn omp_take_native(store: &Rc<RefCell<MutationStore>>, args_js: &JsValue) -> JsV
         }
     }
 
-    // reduction 面：返回折叠值数组（守卫赋 `__ocOmpRed`）；无 red 走布尔。
     if taken && !reds.is_empty() {
         let arr = js_sys::Array::new();
         for r in &reds {

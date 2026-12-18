@@ -1,9 +1,3 @@
-//! Typed time contract shared by composition timeline, video/audio media plans,
-//! and host decode requests.
-//!
-//! Design language still authors durations/offsets in seconds; core normalizes
-//! those into the units below before any host-facing media contract leaves the
-//! pipeline. Hosts only convert to platform APIs at the last call site.
 
 pub mod convert;
 mod types;

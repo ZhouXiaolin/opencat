@@ -47,8 +47,6 @@ static BUCKET_OPS: [AtomicU64; 8] = [
 ];
 static OVAL_POINTS: AtomicU64 = AtomicU64::new(0);
 
-// image 桶细分：op 种类 × ImageRef 变体的耗时/计数/直方图（OC_FRAME_TIMING=1
-// 时随 log_raster_op_stats 输出 [raster-img]/[raster-img-hist] 两行）。
 const IK_IMAGE: usize = 0;
 const IK_IMGRECT: usize = 1;
 const IK_FILLPAT: usize = 2;
@@ -141,7 +139,6 @@ fn op_bucket(op: &DrawOp) -> usize {
     }
 }
 
-// state 桶细分（OC_FRAME_TIMING=1 时随 [raster-state] 输出，纯诊断）。
 const S_SAVE: usize = 0;
 const S_RESTORE: usize = 1;
 const S_RTC: usize = 2;
@@ -621,7 +618,6 @@ pub fn log_raster_op_stats() {
     }
 }
 
-/// feImage 检测：filter 链里有 feImage primitive（需子树预渲染）。
 fn filter_chain_has_image(spec: &opencat_core::canvas::paint::ImageFilterSpec) -> bool {
     use opencat_core::canvas::paint::{FilterPrimKind, ImageFilterSpec};
     match spec {
@@ -634,10 +630,6 @@ fn filter_chain_has_image(spec: &opencat_core::canvas::paint::ImageFilterSpec) -
     }
 }
 
-/// feImage 的子树离屏光栅化：引用内容按文档 user space 像素化进
-/// region 大小的图（平移 -region.xy，不套组 CTM——filter 树坐标即
-/// user space，后续 1:1 放回 region 原点）。同 mask 子树 replay：期间
-/// 屏蔽组 mask 的 DstIn 副作用、组 alpha 归一。
 fn render_filter_images(
     exec: &mut EngineDrawExecutor,
     draw: &DrawOpFrame,
@@ -660,7 +652,6 @@ fn render_filter_images(
             for p in &chain.primitives {
                 if let FilterPrimKind::Image { subtree } = &p.kind {
                     if !jobs.iter().any(|(s, _, _)| s == subtree) {
-                        // subregion 缺省时退化为 region 本身（平移 0）。
                         let sub = p.crop.unwrap_or(region);
                         jobs.push((
                             *subtree,
@@ -686,10 +677,6 @@ fn render_filter_images(
         };
         {
             let c = surface.canvas();
-            // 内容画到 subregion 起点（resvg apply_image 的放置：内容点 p →
-            // sub.xy + scale·p；无旋转组下 scale 与 CTM 相消为 1）。旋转组的
-            // scale 分量近似实测更差（resvg 的放置在设备空间，user space 里
-            // 单乘 scale 不等价），先不模拟。
             c.translate((sub.left - region.left, sub.top - region.top));
             let saved_alpha = exec.current_alpha;
             exec.current_alpha = 1.0;
@@ -707,9 +694,6 @@ fn render_filter_images(
 }
 
 fn apply_global_alpha(paint: &mut Paint, alpha: f32) {
-    // Shader-painted paths take their coverage from the shader: canvas keeps
-    // `globalAlpha` in the paint alpha and leaves the solid color untouched
-    // (it stays at whatever the last solid style set — often alpha 0).
     let a = if paint.shader().is_some() {
         alpha
     } else {
@@ -718,17 +702,7 @@ fn apply_global_alpha(paint: &mut Paint, alpha: f32) {
     paint.set_alpha((a * 255.0).round() as u8);
 }
 
-// ---------------------------------------------------------------------------
-// svg 结构原语的 Skia 原生实现（pattern / mask）：usvg 解析、DrawOp 协议、
-// skia 单一执行端，无第三方光栅化器。
-// ---------------------------------------------------------------------------
 
-/// `DrawOp::FillPattern`/`StrokePattern`：tile 子树按设备密度（tile 尺寸 ×
-/// (CTM ∘ patternTransform) 的 scale 分量；`rasterize_at` 给定时钉死在指定位
-/// 图分辨率——浏览器 canvas 的位图语义）在 skia 离屏重放成 tile 图，再以
-/// Repeat image shader 平铺出路径填充/描边。shader 局部矩阵即 SVG 的 pattern
-/// 坐标映射：texel → scale(1/sx,1/sy) → translate(tile.xy) → patternTransform
-/// → user space。返回 Ok(false) 表示 shader 不可得，调用方按跳过处理。
 #[allow(clippy::too_many_arguments)]
 fn fill_pattern_skia(
     canvas: &Canvas,
@@ -754,8 +728,6 @@ fn fill_pattern_skia(
     if !(sx > 0.0) || !(sy > 0.0) {
         return Ok(true);
     }
-    // 固定分辨率位图：有效密度 = 位图尺寸 / tile 用户尺寸（tile 图缩回用户
-    // 单位后再由 patternTransform/CTM 摆位放大）。
     let (sx, sy) = rasterize_at.map_or((sx, sy), |[rx, ry]| (rx / tile.width, ry / tile.height));
     let tile_w = (tile.width * sx).round() as i32;
     let tile_h = (tile.height * sy).round() as i32;
@@ -763,11 +735,6 @@ fn fill_pattern_skia(
         return Ok(true);
     }
 
-    // tile 内容按设备像素密度重放（内容内嵌的 DrawPath 同一执行链）。
-    // pattern 内容的 alpha 与引用处透明度无关（opacity 在 shader 上）。
-    // 离屏面优先 GPU 后端（挂接的合成 context）：快照即 GPU 纹理，shader
-    // 平铺回主面零拷贝；halftone 级逐点椭圆重放走 GPU。无 GPU context 时
-    // 退回 CPU raster，语义不变。
     let info = ImageInfo::new(
         (tile_w, tile_h),
         ColorType::RGBA8888,
@@ -835,9 +802,6 @@ fn fill_pattern_skia(
     shader_lm.pre_scale((1.0 / sx, 1.0 / sy), None);
     let Some(shader) = tile_image.to_shader(
         (TileMode::Repeat, TileMode::Repeat),
-        // 浏览器 pattern repeat 的采样是双线性：cubic 核会把高频瓦片纹理
-        // （custom-pattern 两案的斜线/点阵）抹成均匀色——A/B 实证案 p8
-        // 0.027→0.100/0.204，Linear 双侧一致。
         SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
         Some(&shader_lm),
     ) else {
@@ -873,12 +837,6 @@ fn fill_pattern_skia(
     Ok(true)
 }
 
-/// `DrawOp::MaskClip`：mask 内容子树在 skia 全帧离屏上重放（套当时的组
-/// CTM，AA clip 到 mask region），CPU 按 SVG spec 折算成单通道 coverage
-/// （luminance：premul 域直算 `0.2126R+0.7152G+0.0722B`——premul 的 rgb 已含
-/// ×alpha 项，与 spec 的 luma(unpremul)×alpha 相等；alpha：直取），region 外
-/// 为 0。coverage 入 `mask_stack`，所在层 Restore 前以 DstIn blend 罩回
-/// （`mask_apply_dst_in`）。
 #[allow(clippy::too_many_arguments)]
 fn mask_push_skia(
     canvas: &Canvas,
@@ -897,7 +855,6 @@ fn mask_push_skia(
     }
     let mut cov = vec![0_u8; (fw * fh) as usize];
 
-    // 退化 region（面积 0）：mask 全域不可见 = 全剪，全 0 coverage 即可。
     let corners = [
         Point::new(region.x, region.y),
         Point::new(region.x + region.width, region.y),
@@ -956,7 +913,6 @@ fn mask_push_skia(
         }
     }
 
-    // coverage 装进全帧 premul Image（rgb=0、a=coverage），Restore 前 DstIn。
     let mut buf = vec![0_u8; (fw * fh) as usize * 4];
     for (px, &c) in buf.chunks_exact_mut(4).zip(cov.iter()) {
         px[3] = c;
@@ -970,9 +926,6 @@ fn mask_push_skia(
     Ok(())
 }
 
-/// 层 Restore 前，把该层期间入栈的 mask coverage 以 DstIn blend 画回层上。
-/// 全程 canvas API 无像素拷贝。嵌套 mask：多张 coverage 依次 DstIn = 亮度
-/// 相乘，语义正确。
 fn mask_apply_dst_in(canvas: &Canvas, exec: &mut EngineDrawExecutor) {
     let Some(mark) = exec.layer_marks.pop() else {
         return;
@@ -1007,9 +960,6 @@ pub fn replay_frame(
         cache_hits: 0,
     };
 
-    // CSS `backdrop-filter` 两遍法：这版 Skia 的 `SaveLayerRec::backdrop`
-    // 嵌套在祖先层内会静默失效（BackdropProbes 单测），预录每个 backdrop 层
-    // 之前的 op，层内 `draw_picture` + filter 打底，绕开嵌套限制。
     let timed = raster_op_timing_enabled();
     if timed {
         let t0 = std::time::Instant::now();
@@ -1085,14 +1035,11 @@ fn build_backdrop_pictures(
     if sbdls.is_empty() {
         return Ok(Vec::new());
     }
-    // 预录期间计数器停用：前缀里若再遇到更早的 backdrop 层，走原始 Skia
-    // 路径（嵌套 backdrop 本就失效，不影响「层前内容」的近似）。
     exec.backdrop_building = true;
     let mut pictures = Vec::with_capacity(sbdls.len());
     for &(sbdl_idx, skip) in &sbdls {
         exec.backdrop_skip_before = skip;
         let mut recorder = PictureRecorder::new();
-        // cull 只参与 bounds 估计，op 可画出界：给一个覆盖任意合成的巨矩形。
         let rec_canvas = recorder.begin_recording(Rect::new(-1.0e6, -1.0e6, 1.0e6, 1.0e6), false);
         let recorded = replay_range(
             exec,
@@ -1266,12 +1213,6 @@ fn picture_shader_for_range(
     range: DrawOpRange,
     fallback_bounds: Rect,
 ) -> Result<Option<Shader>, DrawError> {
-    // RuntimeEffect picture children are sampled in the destination shader
-    // space (`dst`/`xy`), not in a tight local content box. If we pass only
-    // the recorded ops' minimal bounds here, Skia will clamp sampling to that
-    // narrow strip and the rest of the destination will smear the edge pixel.
-    // Keep the picture shader aligned to at least the destination bounds while
-    // still expanding to include any recorded content that spills outside it.
     let bounds = range_bounds(draw, range)
         .map(|recorded| rect_union(recorded, fallback_bounds))
         .unwrap_or(fallback_bounds);
@@ -1321,12 +1262,6 @@ fn picture_shader_for_subtree(
     Ok(Some(shader))
 }
 
-/// True when `src` maps onto `dst` pixel-for-pixel under the canvas' current
-/// total matrix: no scaling, no sub-pixel offset. Such a draw is a straight
-/// copy, so a reconstruction filter can only blur it.
-///
-/// `src` is `None` for `drawImageRect`'s whole-image form, which Skia treats as
-/// `(0, 0, image_w, image_h)`.
 fn is_identity_blit(canvas: &Canvas, src_size: (f32, f32), src: Option<&Rect>, dst: &Rect) -> bool {
     let (sx0, sy0, sx1, sy1) = match src {
         Some(r) => (r.left, r.top, r.right, r.bottom),
@@ -1346,12 +1281,6 @@ fn is_identity_blit(canvas: &Canvas, src_size: (f32, f32), src: Option<&Rect>, d
         && integral(p0.y)
 }
 
-/// Net scale in device space: device pixels per source pixel, after the canvas'
-/// current total matrix. Layout sizes lie when an ancestor transform scales the
-/// canvas, so sampling decisions must use this value, not `dst`'s layout size.
-///
-/// `src` is `None` for `drawImageRect`'s whole-image form, which Skia treats as
-/// `(0, 0, image_w, image_h)`.
 fn device_scale(canvas: &Canvas, src_size: (f32, f32), src: Option<&Rect>, dst: &Rect) -> f32 {
     let (sx0, sy0, sx1, sy1) = match src {
         Some(r) => (r.left, r.top, r.right, r.bottom),
@@ -1387,8 +1316,6 @@ fn gradient_stops(
             draw.f32_pool[o + 3].round() as u8,
         ));
     }
-    // Canvas gradients interpolate in premultiplied space (CSS /
-    // canvas spec semantics — see paint.rs ShaderSpec::LinearGradient).
     (
         colors.iter().map(|c| skia_safe::Color4f::from(*c)).collect(),
         positions,
@@ -1421,9 +1348,6 @@ fn replay_op(
             Ok(())
         }
         DrawOp::Restore => {
-            // svg `<mask>`：层内容完成后、弹层前，把该层期间入栈的 coverage
-            // 以 DstIn blend 罩回（全程 canvas API 无像素拷贝）。多余的
-            // Restore 不弹记录。
             if exec.mask_replay == 0 {
                 mask_apply_dst_in(canvas, exec);
             }
@@ -1490,13 +1414,8 @@ fn replay_op(
             }
             match paint {
                 Some(pid) => {
-                    // The layer alpha must compose with the paint (it used to
-                    // be dropped whenever a paint was present, which made
-                    // filtered layers render fully opaque).
                     let spec = &draw.paints[pid.0 as usize];
                     let mut sk_paint = paint_from_spec(spec);
-                    // feImage：引用子树先离屏光栅化成图（paint_from_spec 内部构建
-                    // filter 时图还没就位，这里显式重建并覆盖）。
                     if spec
                         .image_filter
                         .as_ref()
@@ -1516,10 +1435,6 @@ fn replay_op(
                     if *alpha < 1.0 {
                         apply_global_alpha(&mut sk_paint, *alpha);
                     }
-                    // CSS `backdrop-filter` semantics (op flag `backdrop`):
-                    // the image filter applies to what is already on the
-                    // canvas, and must not ALSO filter the layer's own
-                    // content.
                     let backdrop_imf = if *backdrop {
                         spec.image_filter
                             .as_ref()
@@ -1568,9 +1483,6 @@ fn replay_op(
                 canvas.save_layer_alpha(sk_rect, 255);
                 return Ok(());
             }
-            // CSS `backdrop-filter`: the image filter processes what is
-            // already drawn beneath the layer bounds; the layer's own content
-            // composites unfiltered on top.
             let sk_rect = bounds.map(|r| Rect::new(r.x, r.y, r.x + r.width, r.y + r.height));
             let Some(pid) = paint else {
                 canvas.save_layer_alpha(sk_rect, 255);
@@ -1579,16 +1491,8 @@ fn replay_op(
             let spec = &draw.paints[pid.0 as usize];
             let backdrop = spec.image_filter.as_ref().and_then(build_skia_image_filter);
             let mut sk_paint = paint_from_spec(spec);
-            // Detach the filter from the content paint — it belongs to
-            // the backdrop slot, not the layer contents.
             sk_paint.set_image_filter(None);
 
-            // Two-pass: this Skia silently drops `SaveLayerRec::backdrop`
-            // when the layer nests inside another layer (BackdropProbes).
-            // Draw the pre-recorded prefix as the layer base instead —
-            // `draw_picture` with an image filter rasterizes the whole
-            // picture offscreen, filters it, then composites, which matches
-            // "blur what is already beneath" exactly.
             let slot = exec.backdrop_next;
             let use_snapshot = !exec.backdrop_building
                 && backdrop.is_some()
@@ -1598,15 +1502,10 @@ fn replay_op(
             }
             if use_snapshot {
                 let picture = &exec.backdrop_pictures[slot];
-                // 层不设 bounds：box-shadow 需要越界绘制。backdrop 的显示
-                // 范围由 `bounds`（元素 border box）单独裁剪——CSS 语义里
-                // 毛玻璃只出现在元素自身区域内。
                 let rec = skia_safe::canvas::SaveLayerRec::default().paint(&sk_paint);
                 canvas.save_layer(&rec);
                 canvas.save();
                 if let Some(ref r) = sk_rect {
-                    // CSS 裁剪 backdrop-filter 到圆角 border box：任一角有
-                    // 半径就用 RRect，否则退回方角 clip。
                     let rect = Rect::new(r.left, r.top, r.right, r.bottom);
                     if radius.iter().any(|rad| *rad > 0.0) {
                         let rrect = RRect::new_rect_radii(
@@ -1623,8 +1522,6 @@ fn replay_op(
                         canvas.clip_rect(rect, skia_safe::ClipOp::Intersect, false);
                     }
                 }
-                // picture 记录了录制时的矩阵（从 identity 开始的前缀），回放
-                // 必须回到同一坐标系，否则前缀内容被当前 CTM 二次变换。
                 canvas.set_matrix(&skia_safe::M44::default());
                 let mut base = Paint::default();
                 base.set_image_filter(backdrop);
@@ -1688,8 +1585,6 @@ fn replay_op(
         DrawOp::SetFillStyle { color } => {
             let c = skia_safe::Color::from_argb(color.a, color.r, color.g, color.b);
             exec.current_fill_paint.set_color(c);
-            // A solid style switch replaces any gradient paint (browser
-            // fillStyle/strokeStyle assignment semantics).
             exec.current_fill_paint
                 .set_shader(None::<skia_safe::Shader>);
             Ok(())
@@ -1820,9 +1715,6 @@ fn replay_op(
             Ok(())
         }
         DrawOp::FillPath => {
-            // Canvas2D 语义：fill() 不消耗当前路径，后续 stroke() 仍描同一条。
-            // g-canvas 的 Path 元素正是 beginPath→path→fill()→stroke() 的写法，
-            // 若在这里 take() 掉，紧随其后的 StrokePath 就落到空路径上。
             if let Some(pb) = &exec.current_path {
                 let path = pb.snapshot();
                 if !path.is_empty() {
@@ -1838,11 +1730,6 @@ fn replay_op(
             colors,
             count,
         } => {
-            // 批量椭圆展开：逐点「设填充色 + 椭圆路径 + 填充」，与逐条
-            // SetFillStyle+BeginPath+AddOval+FillPath 位图一致。逐条每点
-            // 的 SetFillStyle 会清 shader 并覆盖色（含 alpha），FillPath
-            // 再乘 globalAlpha——这里对齐：清一次 shader，每点 set_color
-            // 后 alpha = 点 alpha × globalAlpha（apply_global_alpha 同式）。
             let mut paint = exec.current_fill_paint.clone();
             paint.set_shader(None::<skia_safe::Shader>);
             let global = exec.current_alpha;
@@ -2091,7 +1978,6 @@ fn replay_op(
             opacity,
             rasterize_at,
         } => {
-            // svg `<pattern>`：tile 子树离屏 → Repeat image shader 平铺填充。
             let encoded = &draw.paths[path.0 as usize];
             fill_pattern_skia(
                 canvas,
@@ -2116,7 +2002,6 @@ fn replay_op(
             opacity,
             stroke,
         } => {
-            // svg `<pattern>` 描边：同 FillPattern，平铺结果沿描边样式。
             let encoded = &draw.paths[path.0 as usize];
             fill_pattern_skia(
                 canvas,
@@ -2138,7 +2023,6 @@ fn replay_op(
             kind,
             region,
         } => {
-            // svg `<mask>`：coverage 折算入栈；所在层 Restore 前以 DstIn 罩回。
             mask_push_skia(canvas, exec, draw, media, *subtree, *kind, region)
         }
         DrawOp::Image {
@@ -2189,10 +2073,6 @@ fn replay_op(
             }
             if let Some(idx) = media.image_index.get(image) {
                 let sk_image = &media.images[*idx];
-                // 预缩小解码后 canvas.drawImage 的"自然尺寸"语义补偿：解码图
-                // 是声明尺寸的 1/scale 倍，补足 dst 再画，保持像素尺寸不变。
-                // 同一资产既走 ImageRect（贡献预缩目标）又走 drawImage 时，
-                // 两条路径都继续以声明尺寸呈现。
                 let (sx, sy) = media.image_scales.get(*idx).copied().unwrap_or((1.0, 1.0));
                 if (sx - 1.0).abs() > 1e-6 || (sy - 1.0).abs() > 1e-6 {
                     let dst = Rect::new(
@@ -2247,9 +2127,6 @@ fn replay_op(
         } => {
             if let Some(idx) = media.image_index.get(image) {
                 let sk_image = &media.images[*idx];
-                // 预缩小解码：src 以声明（原图）坐标给出，按解码缩放比映射到
-                // 解码像素坐标。scale=1（native/lazy）时不变；src 与图像尺寸
-                // 同比缩放，下方采样判定所依据的比值不受影响。
                 let (sx, sy) = media.image_scales.get(*idx).copied().unwrap_or((1.0, 1.0));
                 let src_rect = src.map(|r| {
                     Rect::new(
@@ -2263,14 +2140,6 @@ fn replay_op(
                 let src_arg = src_rect
                     .as_ref()
                     .map(|r| (r, skia_safe::canvas::SrcRectConstraint::Fast));
-                // r6: ImageRect 重采样质量。实测（examples/codex-five.xml 的 fig 1.2×
-                // 放大 vs 参考视频）：Chrome 对 CSS 缩放的 video 元素用高质量 cubic
-                // 重建，Mitchell(B=1/3,C=1/3) 把 fig 躯干窗 p8 从 10.0% 压到 3.9%、
-                // p32 从 1.12% 压到 0.01%（catmull_rom 5.8%，nearest/旧默认 10%）。
-                // 因此 VideoFrame（声明式 <video>，媒体路径）默认 = Mitchell cubic；
-                // Static（JS canvas drawImageRect 的像素精确语义）保持 Skia 默认。
-                // OPENCAT_IMG_SAMPLING=catmull|nearest|linear|legacy 仅供调试回退
-                // （作用于 VideoFrame 路径）。
                 let sampling = match opencat_core::env::value("OPENCAT_IMG_SAMPLING").as_deref() {
                     Some("catmull") => SamplingOptions {
                         use_cubic: true,
@@ -2281,25 +2150,12 @@ fn replay_op(
                     Some("linear") => SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
                     _ => match image {
                         ImageRef::VideoFrame { .. } => {
-                            // Mitchell cubic is a *smoothing* reconstruction: on a
-                            // 1:1 integer-aligned blit it only removes detail (a
-                            // full-frame `object-cover` video at native size lost
-                            // ~30% of its grain, p8 0.69 against the decoded
-                            // source). Chrome's cubic reconstruction only applies
-                            // to genuinely scaled video, so keep cubic for scaling
-                            // and skip resampling when the draw is a straight copy.
                             let src_size = (sk_image.width() as f32, sk_image.height() as f32);
                             if is_identity_blit(canvas, src_size, src_rect.as_ref(), &dst_rect) {
                                 SamplingOptions::new(FilterMode::Nearest, MipmapMode::None)
                             } else if device_scale(canvas, src_size, src_rect.as_ref(), &dst_rect)
                                 <= 1.0 + 1e-3
                             {
-                                // 设备空间没有放大（含缩小，以及亚像素平移的 1:1）：
-                                // 用线性。cubic 核宽固定，缩小采样时既慢又混叠；
-                                // 亚像素平移的 1:1 用线性即可平滑过渡。实测
-                                // hyperframes-launch 帧 300/400（设备空间 1:1、
-                                // 布局侧 1.42x wrapper）linear 的 p8 比 Mitchell
-                                // 低约 0.003，且快约 2.6 倍。
                                 SamplingOptions::new(FilterMode::Linear, MipmapMode::None)
                             } else {
                                 SamplingOptions {
@@ -2310,25 +2166,12 @@ fn replay_op(
                             }
                         }
                         ImageRef::Encoded { .. } => {
-                            // svg `<image>` 高质量重采样：放大走 Mitchell cubic、
-                            // 不落 mipmap。1:1 blit 时 cubic 退化为精确拷贝，与
-                            // VideoFrame 同款走 Nearest。设备空间 1:1 但带亚像素
-                            // 平移时用 cubic 会把每个像素抹成 4 像素宽的核（画布
-                            // pattern 的瓦片就是这种 1:1 亚像素贴图，实测暗端被抬
-                            // 高 15+，图案整体「变软」），与浏览器 linear 采样也
-                            // 不一致，故与 Static 分支同口径改用 Linear。
                             let src_size = (sk_image.width() as f32, sk_image.height() as f32);
                             if is_identity_blit(canvas, src_size, src_rect.as_ref(), &dst_rect) {
                                 SamplingOptions::new(FilterMode::Nearest, MipmapMode::None)
                             } else if device_scale(canvas, src_size, src_rect.as_ref(), &dst_rect)
                                 <= 1.0 + 1e-3
                             {
-                                // 1:1 亚像素平移与缩小都走 Linear（画布 pattern
-                                // 瓦片就是这种贴图，cubic 核会把暗端抬高 15+）；
-                                // 缩小换 Mitchell 会把高频 pattern 纹理抹糊——
-                                // 浏览器（Edge）downscale 出的点阵纹理清晰与
-                                // Linear 一致而与 Mitchell 相悖（custom-pattern
-                                // 两案 A/B 实证：Mitchell 案 p8 0.027→0.100）。
                                 SamplingOptions::new(FilterMode::Linear, MipmapMode::None)
                             } else {
                                 SamplingOptions {
@@ -2393,11 +2236,6 @@ fn replay_op(
                     match child_ref {
                         RuntimeEffectChildRef::Image(img_ref) => {
                             if let Some(idx) = media.image_index.get(img_ref) {
-                                // 约定（skill canvaskit §Effect lambda）：image
-                                // child 的 tile 空间原点 = effect dst 本地原点，
-                                // 与 `uv = xy - rect.xy` 对齐 —— 用本地矩阵平移
-                                // dst.xy，使 child.eval(uv) 取到"该矩形自己的"
-                                // 像素（与 lambda CPU 后端 ChildImage 采样一致）。
                                 let mut local = skia_safe::Matrix::new_identity();
                                 local.set_translate((-dst.x, -dst.y));
                                 if let Some(shader) = skia_safe::shaders::image(
@@ -2463,8 +2301,6 @@ fn replay_op(
         }
 
         DrawOp::ReplayRange { range } => {
-            // 子树有自己的 op 空间：backdrop 槽位指针存取，防止子树内的
-            // （当前不会下发的）backdrop 层错位消费顶层 plan。
             let saved = exec.backdrop_next;
             let r = replay_range(exec, canvas, draw, media, *range);
             exec.backdrop_next = saved;
@@ -2504,7 +2340,6 @@ fn replay_op(
             }
             #[cfg(not(target_os = "linux"))]
             {
-                // No native Skottie renderer (feature off); skip the op.
                 let _ = (bundle_id, frame, dst);
             }
             Ok(())

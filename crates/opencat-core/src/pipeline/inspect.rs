@@ -1,9 +1,3 @@
-//! Layout inspection from the real core pipeline resolve/layout pass.
-//!
-//! Inspection must not re-open a second resolve/layout session with its own
-//! catalog or script runtime. Callers obtain [`FrameElementRect`]s from a
-//! [`super::DefaultPipeline`] (or any host that already prepared catalog/fonts
-//! and opened a pipeline) so rects share state with [`RenderFrame`].
 
 use std::collections::HashMap;
 
@@ -16,7 +10,6 @@ use crate::parse::time::TimelineSegment;
 use crate::resolve::tree::{ElementKind, ElementNode};
 use crate::style::NodeStyle;
 
-/// One laid-out element in draw order for the evaluated frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameElementRect {
     pub id: String,
@@ -43,13 +36,6 @@ struct SourceNodeMeta {
     script_source: Option<String>,
 }
 
-/// Collect layout rects from the resolved element tree and its layout tree.
-///
-/// `source_root` is the composition root for the same frame (for diagnostic
-/// metadata such as media sources and script source). Rect geometry and
-/// draw order come only from `element_root` / `layout_tree`.
-///
-/// Crate-private: hosts call [`super::DefaultPipeline::inspect_frame`].
 pub(crate) fn collect_frame_element_rects(
     source_root: &Node,
     element_root: &ElementNode,

@@ -31,9 +31,7 @@ use super::shadow_filter::{draw_box_shadow, draw_inset_shadow, draw_item_drop_sh
 #[cfg(feature = "profile")]
 use tracing::{Level, event, span};
 
-// ── Paint conversion ─────────────────────────────────────────────────
 
-/// Convert `ColorToken` to `[f32; 4]` with channels in 0.0–1.0.
 pub fn color_token_to_rgba(ct: &ColorToken) -> [f32; 4] {
     let (r, g, b, a) = ct.rgba();
     [
@@ -44,9 +42,6 @@ pub fn color_token_to_rgba(ct: &ColorToken) -> [f32; 4] {
     ]
 }
 
-/// Convert `BackgroundFill` to `PaintSpec` (fill-only, no stroke) for a node
-/// whose painted box is `rect` (device coordinates). Gradients are mapped onto
-/// `rect`, so the rect size/position participates in the (interned) paint spec.
 pub fn background_fill_to_paint_spec(
     fill: &BackgroundFill,
     rect: Rect,
@@ -65,7 +60,6 @@ pub fn background_fill_to_paint_spec(
     }
 }
 
-/// Convert `BackgroundFill` to `FillSpec` for a node box `rect`.
 pub fn background_fill_to_fill_spec(fill: &BackgroundFill, rect: Rect) -> FillSpec {
     match fill {
         BackgroundFill::Solid { color } => FillSpec::Solid(color_token_to_rgba(color)),
@@ -90,8 +84,6 @@ pub fn background_fill_to_fill_spec(fill: &BackgroundFill, rect: Rect) -> FillSp
             let shader = arbitrary_gradient_to_shader_spec(gradient, rect);
             FillSpec::Shader(shader)
         }
-        // 位图层不是 paint：盒背景走 `draw_background_image`，其余消费端
-        // （`background-clip:text` 字形填充等）按空层处理。
         BackgroundFill::Image { .. } => FillSpec::Solid([0.0; 4]),
     }
 }
@@ -348,8 +340,6 @@ pub fn draw_node_border(
     border_style: Option<BorderStyle>,
     blur_sigma: Option<f32>,
 ) {
-    // 分边颜色缺省时回落到统一色；统一色也没写时（只有 `border-top-color`
-    // 一条长写）用第一条已声明的边色补齐，等价于 CSS 的 currentColor 近似。
     let base = border_color.map(|c| color_token_to_rgba(&c));
     let sides = border_side_colors.map(|c| c.map(|c| color_token_to_rgba(&c)).or(base));
     let Some(seed) = sides[0].or(sides[1]).or(sides[2]).or(sides[3]) else {
@@ -370,7 +360,6 @@ pub fn draw_node_border(
 
     let stroke_style = border_style.unwrap_or_default();
 
-    // 四条边同色且 Solid 走整圈填充（抗锯齿质量最好）；否则只能逐边描。
     if side_colors == [side_colors[0]; 4] && matches!(stroke_style, BorderStyle::Solid) {
         draw_border_fill_ring(
             builder,
@@ -652,8 +641,6 @@ fn draw_per_side_borders(
         });
     };
 
-    // 圆角两侧各占 45°（CSS 的斜接缝落在 45° 方向）。两色相同时仍画整段
-    // 90°，免得两段圆弧的接缝在抗锯齿下显出一条细线。
     let draw_corner = |builder: &mut DrawOpBuilder,
                        cx: f32,
                        cy: f32,
@@ -676,7 +663,6 @@ fn draw_per_side_borders(
         }
     };
 
-    // 角邻居下标：0=上 1=右 2=下 3=左。
     if (tlx > 0.0 || tly > 0.0) && top_w > 0.0 && top_w == left_w {
         draw_corner(builder, left + tlx, top + tly, tlx, tly, top_w, 180.0, 3, 0);
     }
@@ -711,10 +697,6 @@ fn draw_per_side_borders(
     }
 }
 
-/// Paint a node's background layers onto its box (CSS order: the first layer
-/// is closest to the viewer, so paint it last), honouring the corner radius.
-/// Shared by `render_rect` and the inline-box background painted behind text
-/// glyphs (`TextDisplayItem::background`).
 pub(crate) fn paint_background_box(
     builder: &mut DrawOpBuilder,
     catalog: &PreparedResourceCatalog,
@@ -734,7 +716,6 @@ pub(crate) fn paint_background_box(
             draw_background_image(builder, catalog, image, bounds, border_radius, blend_mode);
             continue;
         }
-        // 带 `background-position`/`size` 的层只画被定位出来的那一块。
         let tile = layer_tile_rect(background, rect).unwrap_or(rect);
         let paint_spec = background_fill_to_paint_spec(background, tile, blend_mode);
         let paint_id = builder.intern_paint(paint_spec);
@@ -749,13 +730,8 @@ pub(crate) fn paint_background_box(
     }
 }
 
-/// 位图层瓦片数上限：极小图 auto 尺寸平铺整盒会炸出海量绘制命令
-/// （应走图像 shader，当前语料不涉及），超限整层跳过。
 const MAX_BACKGROUND_TILES: usize = 4096;
 
-/// 位图背景层：按 `background-size/position/repeat` 求瓦片后逐块 `ImageRect`，
-/// 裁到盒子（含圆角）。资产不在目录里（运行期才出现的定位串）时跳过——宿主
-/// 拿不到字节，同浏览器加载失败的空层。
 fn draw_background_image(
     builder: &mut DrawOpBuilder,
     catalog: &PreparedResourceCatalog,
@@ -773,7 +749,6 @@ fn draw_background_image(
         return;
     }
     let (iw, ih) = (iw as f32, ih as f32);
-    // CSS Backgrounds 3 §3.9：cover/contain 等比缩放；显式尺寸单轴 auto 按宽高比补。
     let (w, h) = match image.size {
         BackgroundImageSize::Auto => (iw, ih),
         BackgroundImageSize::Cover => {
@@ -806,7 +781,6 @@ fn draw_background_image(
     let [pos_x, pos_y] = image.position;
     let anchor_x = bounds.x + (bw - w) * pos_x[0] + pos_x[1];
     let anchor_y = bounds.y + (bh - h) * pos_y[0] + pos_y[1];
-    // 平铺轴从锚点向两侧铺满盒子；不平铺轴只放锚点那一块。
     let span = |anchor: f32, tile: f32, start: f32, extent: f32, repeat: bool| {
         if !repeat {
             return (anchor, 1usize);
@@ -870,10 +844,6 @@ pub fn render_rect(ctx: &mut RenderCtx, item: &RectDisplayItem) -> Result<(), Re
     builder.push(DrawOp::Save);
     clip_bounds(builder, bounds, &style.border_radius);
 
-    // `backdrop-blur` is emitted once, at the composite/apply level
-    // (`dispatch::save_composite_layer`, driven by `DisplayNode::backdrop_blur_sigma`).
-    // Re-emitting it here would blur the backdrop twice for every element that
-    // also paints a background, so this item-level pass deliberately does not.
 
     paint_background_box(
         builder,
@@ -913,11 +883,8 @@ pub fn render_rect_with_shadows(
     Ok(())
 }
 
-// ── Draw script ──────────────────────────────────────────────────────
 
-/// Sentinel: the stored DrawOp carries PaintId(u32::MAX) meaning "resolve to fill paint".
 pub(crate) const SENTINEL_FILL: u32 = u32::MAX;
-/// Sentinel: the stored DrawOp carries PaintId(u32::MAX - 1) meaning "resolve to stroke paint".
 pub(crate) const SENTINEL_STROKE: u32 = u32::MAX - 1;
 
 pub(crate) struct LocalPaintState {
@@ -930,22 +897,13 @@ pub(crate) struct LocalPaintState {
     pub(crate) line_dash_phase: f32,
     pub(crate) global_alpha: f32,
     pub(crate) anti_alias: bool,
-    /// Canvas 2D `globalCompositeOperation` (sticky until overwritten).
     pub(crate) blend_mode: BlendMode,
-    /// Canvas 2D `ctx.filter: blur(R)` sigma (sticky; 0 = none). Translated
-    /// in core into a per-draw `SaveLayer(Blur)` wrapper — never emitted.
     pub(crate) filter_sigma: f32,
-    /// Canvas 2D shadow state (sticky until overwritten). Translated here,
-    /// in core, into a `SaveLayer` + `DropShadow` wrapper — never emitted.
     pub(crate) shadow: Option<CanvasShadow>,
-    /// 画布当前变换（相对画布坐标系 = 命令流起点）与 save 栈。`ctx.filter`
-    /// 的长度在画布坐标系解释、不随 CTM 缩放（Chromium CompositedDraw：
-    /// identity 下 saveLayer 再恢复 CTM 画图元），包裹层据此补偿。
     pub(crate) ctm: kurbo::Affine,
     pub(crate) ctm_stack: Vec<kurbo::Affine>,
 }
 
-/// Canvas 2D shadow (`shadowColor` / `shadowBlur` / `shadowOffsetX/Y`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CanvasShadow {
     pub(crate) color: ColorU8,
@@ -1066,7 +1024,6 @@ pub(crate) fn rect4_xywh(x: f32, y: f32, w: f32, h: f32) -> Rect4 {
     }
 }
 
-/// `<svg src>` / `<svg inline>`：加载（缓存）树并展开为 DrawOp 段（PLAN §4）。
 pub fn render_svg(ctx: &mut RenderCtx, item: &SvgDisplayItem) -> Result<(), RenderError> {
     let tree = match &item.inline {
         Some(markup) => crate::render::svg::load_tree_markup(markup),
@@ -1133,9 +1090,6 @@ pub fn render_svg_path(ctx: &mut RenderCtx, item: &SvgPathDisplayItem) -> Result
             mask_filter: None,
             path_effect: None,
         };
-        // Dash 是「实线段 + 空白段」两值（CSS 语义）：单值写法两边相等，
-        // 画成等距虚线；两段式是 DrawSVG 的「描边逐渐出现」——实线段是已
-        // 画出的长度。dash=0 时什么都不画，正是描边动画的起点。
         if let Some(dash) = item.paint.stroke_dasharray
             && dash.gap > 0.0
         {
@@ -1199,7 +1153,6 @@ pub fn render_svg_path(ctx: &mut RenderCtx, item: &SvgPathDisplayItem) -> Result
     Ok(())
 }
 
-// ── Timeline ─────────────────────────────────────────────────────────
 
 pub(crate) fn fitted_rect(src_width: f32, src_height: f32, dst: &Rect, cover: bool) -> Rect {
     let iw = src_width as f64;
@@ -1437,7 +1390,6 @@ pub fn render_bitmap(ctx: &mut RenderCtx, item: &BitmapDisplayItem) -> Result<()
     clip_bounds(builder, item.bounds, &style.border_radius);
 
     if !style.background.is_empty() {
-        // CSS 多层背景：第一层最靠近观察者，从末层画起（底色在末层）。
         for bg in style.background.iter().rev() {
             let paint = background_fill_to_paint_spec(bg, dst, BlendMode::SrcOver);
             let paint_id = builder.intern_paint(paint);
@@ -1491,7 +1443,6 @@ pub fn render_lottie(
     clip_bounds(builder, item.bounds, &style.border_radius);
 
     if !style.background.is_empty() {
-        // CSS 多层背景：第一层最靠近观察者，从末层画起（底色在末层）。
         for bg in style.background.iter().rev() {
             let paint = background_fill_to_paint_spec(bg, dst, BlendMode::SrcOver);
             let paint_id = builder.intern_paint(paint);

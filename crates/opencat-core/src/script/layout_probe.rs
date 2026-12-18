@@ -47,7 +47,7 @@ struct CrossEntry {
     varying: bool,
     mutations: StyleMutations,
     element: crate::resolve::tree::ElementNode,
-    parents: HashMap<String, String>,
+    parents: std::sync::Arc<HashMap<String, String>>,
     html_build: Option<std::sync::Weak<crate::parse::document::HtmlBuildCtx>>,
 }
 
@@ -354,13 +354,13 @@ fn build_dirty(
 
 fn index_by_id<'a>(
     element: &'a crate::resolve::tree::ElementNode,
-    map: &mut HashMap<String, Vec<&'a crate::resolve::tree::ElementNode>>,
+    map: &mut HashMap<&'a str, Vec<&'a crate::resolve::tree::ElementNode>>,
     keys: &std::collections::HashSet<String>,
     dirty: &mut std::collections::HashSet<String>,
 ) {
     let id = element.style.id.as_str();
     if !id.is_empty() {
-        map.entry(id.to_string()).or_default().push(element);
+        map.entry(id).or_default().push(element);
     }
     if keys.contains(id) {
         subtree_ids(element, dirty);
@@ -668,7 +668,7 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
     let rebuilt = if !guards_ok {
         let snapshot = mutations.clone();
         let element = resolve_scope(scope, mutations, None)?;
-        let parents = build_element_parents(&element);
+        let parents = std::sync::Arc::new(build_element_parents(&element));
         Some((element, snapshot, parents))
     } else {
         let e = entry.unwrap();
@@ -691,16 +691,17 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
                 if fallback {
                     let snapshot = mutations.clone();
                     let element = resolve_scope(scope, mutations, None)?;
-                    let parents = build_element_parents(&element);
+                    let parents = std::sync::Arc::new(build_element_parents(&element));
                     Some((element, snapshot, parents))
                 } else {
                     let keyset: std::collections::HashSet<String> =
                         keys.iter().cloned().collect();
                     let mut dirty = build_dirty(&e.parents, keys);
                     let snapshot = mutations.clone();
-                    let mut by_id: HashMap<String, Vec<&crate::resolve::tree::ElementNode>> =
+                    let mut by_id: HashMap<&str, Vec<&crate::resolve::tree::ElementNode>> =
                         HashMap::new();
                     index_by_id(&e.element, &mut by_id, &keyset, &mut dirty);
+                    let prev_structure = e.element.fingerprints.structure_subtree;
                     let element = resolve_scope(
                         scope,
                         mutations,
@@ -709,7 +710,11 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
                             dirty: &mut dirty,
                         }),
                     )?;
-                    let parents = build_element_parents(&element);
+                    let parents = if element.fingerprints.structure_subtree == prev_structure {
+                        e.parents.clone()
+                    } else {
+                        std::sync::Arc::new(build_element_parents(&element))
+                    };
                     Some((element, snapshot, parents))
                 }
             }

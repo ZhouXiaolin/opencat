@@ -73,13 +73,13 @@ export function dumpEncodedFrameOps(encoded: EncodedDrawFrame, limit = 400): str
         break;
       }
       case OP.R_RECT: {
-        const v = f32(p, 8);
+        const v = f32(p, 12);
         detail = `rr=[${fx(v.slice(0, 4))}] r=[${fx(v.slice(4))}] paint=${p.u32()}`;
         break;
       }
       case OP.D_RRECT: {
-        const outer = f32(p, 8);
-        const inner = f32(p, 8);
+        const outer = f32(p, 12);
+        const inner = f32(p, 12);
         detail = `outer=[${fx(outer)}] inner=[${fx(inner)}] paint=${p.u32()}`;
         break;
       }

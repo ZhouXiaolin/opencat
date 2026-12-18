@@ -528,7 +528,7 @@ export function renderEncodedDrawFrame(
           break;
         case OP.R_RECT: {
           const rect = readRect4(p);
-          const radii = p.f32Array(4);
+          const radii = p.f32Array(8);
           targetCanvas.drawRRect(ckRRect(rect, radii), buildPaintById(CK, frame, p.u32(), dispose));
           break;
         }

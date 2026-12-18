@@ -683,11 +683,11 @@ macro_rules! for_each_binding {
             $rec . record_draw_op($id, DrawOp::DRRect {
                 outer: DRRectSpec {
                     rect: Rect4 { x: outer_x, y: outer_y, width: outer_width, height: outer_height },
-                    radii: Radii4 { top_left: outer_radius, top_right: outer_radius, bottom_right: outer_radius, bottom_left: outer_radius },
+                    radii: Radii4::uniform(outer_radius),
                 },
                 inner: DRRectSpec {
                     rect: Rect4 { x: inner_x, y: inner_y, width: inner_width, height: inner_height },
-                    radii: Radii4 { top_left: inner_radius, top_right: inner_radius, bottom_right: inner_radius, bottom_left: inner_radius },
+                    radii: Radii4::uniform(inner_radius),
                 },
                 paint: PaintId(u32::MAX),
             });
@@ -700,11 +700,11 @@ macro_rules! for_each_binding {
             $rec . record_draw_op($id, DrawOp::DRRect {
                 outer: DRRectSpec {
                     rect: Rect4 { x: outer_x, y: outer_y, width: outer_width, height: outer_height },
-                    radii: Radii4 { top_left: outer_radius, top_right: outer_radius, bottom_right: outer_radius, bottom_left: outer_radius },
+                    radii: Radii4::uniform(outer_radius),
                 },
                 inner: DRRectSpec {
                     rect: Rect4 { x: inner_x, y: inner_y, width: inner_width, height: inner_height },
-                    radii: Radii4 { top_left: inner_radius, top_right: inner_radius, bottom_right: inner_radius, bottom_left: inner_radius },
+                    radii: Radii4::uniform(inner_radius),
                 },
                 paint: PaintId(u32::MAX - 1),
             });

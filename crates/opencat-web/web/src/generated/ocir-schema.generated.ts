@@ -12,7 +12,7 @@
 export const IR_MAGIC: [number, number, number, number] = [0x4f, 0x43, 0x49, 0x52];
 
 /// Wire protocol version (must match [super::draw_encoding::IR_VERSION]).
-export const IR_VERSION: number = 10;
+export const IR_VERSION: number = 11;
 
 // ---------------------------------------------------------------------------
 // Compressed OCIR transport container (issue #46, part 1)
@@ -132,7 +132,7 @@ export type Opcode = (typeof OP)[keyof typeof OP];
 /// `[opcode: u8][OPCODE_PAYLOAD_LEN[opcode] payload bytes]` with no
 /// length field and no padding. Indexed by opcode (0..=MAX_OPCODE).
 /// Keep in sync with `opcode::OPCODE_PAYLOAD_LEN` in core.
-export const OPCODE_PAYLOAD_LEN: readonly number[] = [0, 25, 0, 4, 8, 8, 12, 8, 36, 4, 4, 4, 4, 4, 12, 0, 4, 1, 0, 0, 0, 0, 2, 16, 4, 20, 36, 68, 20, 16, 29, 20, 16, 8, 25, 50, 32, 8, 12, 24, 8, 8, 16, 24, 0, 16, 20, 16, 24, 41, 61, 16, 62, 21, 25, 33, 1, 0, 0];
+export const OPCODE_PAYLOAD_LEN: readonly number[] = [0, 25, 0, 4, 8, 8, 12, 8, 36, 4, 4, 4, 4, 4, 12, 0, 4, 1, 0, 0, 0, 0, 2, 16, 4, 20, 52, 100, 20, 16, 29, 20, 16, 8, 25, 50, 32, 8, 12, 24, 8, 8, 16, 24, 0, 16, 20, 16, 24, 41, 61, 16, 62, 21, 25, 33, 1, 0, 0];
 
 /// Payload field layout per opcode, in wire order — authority:
          /// `opcode::OP_FIELDS` in core. The web decoder reads fields in this
@@ -166,8 +166,8 @@ export const OPCODE_FIELDS: readonly (readonly { name: string; bytes: number }[]
     [{ name: "color", bytes: 16 }], // 23
     [{ name: "paint", bytes: 4 }], // 24
     [{ name: "rect", bytes: 16 }, { name: "paint", bytes: 4 }], // 25
-    [{ name: "rect", bytes: 16 }, { name: "radii", bytes: 16 }, { name: "paint", bytes: 4 }], // 26
-    [{ name: "outer", bytes: 32 }, { name: "inner", bytes: 32 }, { name: "paint", bytes: 4 }], // 27
+    [{ name: "rect", bytes: 16 }, { name: "radii", bytes: 32 }, { name: "paint", bytes: 4 }], // 26
+    [{ name: "outer", bytes: 48 }, { name: "inner", bytes: 48 }, { name: "paint", bytes: 4 }], // 27
     [{ name: "rect", bytes: 16 }, { name: "paint", bytes: 4 }], // 28
     [{ name: "cx", bytes: 4 }, { name: "cy", bytes: 4 }, { name: "radius", bytes: 4 }, { name: "paint", bytes: 4 }], // 29
     [{ name: "rect", bytes: 16 }, { name: "start", bytes: 4 }, { name: "sweep", bytes: 4 }, { name: "use_center", bytes: 1 }, { name: "paint", bytes: 4 }], // 30

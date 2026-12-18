@@ -65,7 +65,7 @@ pub const IR_MAGIC: [u8; 4] = *b"OCIR";
 ///
 /// v9 (GPU 协议面): SECTION_GPU_STREAMS (13) — WebGL2 命令流段，承载
 /// `getContext('webgl2')` 录制面的位编码命令（见 `ir::gpu_stream`）。
-pub const IR_VERSION: u32 = 10;
+pub const IR_VERSION: u32 = 11;
 
 /// Section identifiers in the OCIR directory.
 pub mod section {
@@ -240,8 +240,8 @@ pub mod opcode {
         &[f("color", 16)],                                // 23 CLEAR
         &[f("paint", 4)],                                 // 24 PAINT
         &[f("rect", 16), f("paint", 4)],                  // 25 RECT
-        &[f("rect", 16), f("radii", 16), f("paint", 4)],  // 26 R_RECT
-        &[f("outer", 32), f("inner", 32), f("paint", 4)], // 27 D_RRECT
+        &[f("rect", 16), f("radii", 32), f("paint", 4)],  // 26 R_RECT
+        &[f("outer", 48), f("inner", 48), f("paint", 4)], // 27 D_RRECT
         &[f("rect", 16), f("paint", 4)],                  // 28 OVAL
         &[f("cx", 4), f("cy", 4), f("radius", 4), f("paint", 4)], // 29 CIRCLE
         &[
@@ -793,16 +793,20 @@ fn write_rect4(buf: &mut Vec<u8>, r: Rect4) {
     write_f32(buf, r.height);
 }
 
-/// Write a Radii4 into the buffer as 4 x f32 (top_left, top_right, bottom_right, bottom_left).
+/// Write a Radii4 into the buffer as 8 x f32, per corner (x, y) interleaved.
 #[inline]
 fn write_radii4(buf: &mut Vec<u8>, r: Radii4) {
     write_f32(buf, r.top_left);
+    write_f32(buf, r.top_left_y);
     write_f32(buf, r.top_right);
+    write_f32(buf, r.top_right_y);
     write_f32(buf, r.bottom_right);
+    write_f32(buf, r.bottom_right_y);
     write_f32(buf, r.bottom_left);
+    write_f32(buf, r.bottom_left_y);
 }
 
-/// Write a DRRectSpec into the buffer: rect (4xf32) + radii (4xf32) = 32 bytes.
+/// Write a DRRectSpec into the buffer: rect (4xf32) + radii (8xf32) = 48 bytes.
 #[inline]
 fn write_drrect_spec(buf: &mut Vec<u8>, s: DRRectSpec) {
     write_rect4(buf, s.rect);
@@ -1988,8 +1992,8 @@ macro_rules! ocir_field_bytes {
     (u8) => { 1u16 };
     (bool) => { 1u16 };
     (rect) => { 16u16 };
-    (radii) => { 16u16 };
-    (drrect) => { 32u16 };
+    (radii) => { 32u16 };
+    (drrect) => { 48u16 };
     (coloru8) => { 4u16 };
     (colorf32) => { 16u16 };
 }

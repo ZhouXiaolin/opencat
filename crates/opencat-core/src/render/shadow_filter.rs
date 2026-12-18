@@ -374,7 +374,7 @@ pub fn draw_box_shadow(
         backdrop: false,
     });
 
-    if radii.iter().any(|&r| r > 0.0) {
+    if radii.iter().any(|&(x, y)| x > 0.0 || y > 0.0) {
         push_draw_rrect(builder, rect, radii, paint_id);
     } else {
         builder.push(DrawOp::Rect {
@@ -396,7 +396,7 @@ pub fn draw_box_shadow(
     });
     let box_rect = kurbo_rect(bounds);
     let box_radii = effective_corner_radius(&box_rect, border_radius);
-    if box_radii.iter().any(|&r| r > 0.0) {
+    if box_radii.iter().any(|&(x, y)| x > 0.0 || y > 0.0) {
         push_draw_rrect(builder, box_rect, box_radii, clear_paint);
     } else {
         builder.push(DrawOp::Rect {
@@ -438,7 +438,7 @@ pub fn draw_inset_shadow(
         builder.push(DrawOp::DRRect {
             outer: DRRectSpec {
                 rect: rect_to_rect4(outer),
-                radii: radii_to_radii4([0.0; 4]),
+                radii: radii_to_radii4([(0.0, 0.0); 4]),
             },
             inner: DRRectSpec {
                 rect: rect_to_rect4(hole_rect),

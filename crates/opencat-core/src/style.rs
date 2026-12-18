@@ -546,6 +546,14 @@ pub struct BorderRadius {
     pub top_right: f32,
     pub bottom_right: f32,
     pub bottom_left: f32,
+    #[serde(default)]
+    pub top_left_y: Option<f32>,
+    #[serde(default)]
+    pub top_right_y: Option<f32>,
+    #[serde(default)]
+    pub bottom_right_y: Option<f32>,
+    #[serde(default)]
+    pub bottom_left_y: Option<f32>,
 }
 
 impl BorderRadius {
@@ -555,7 +563,36 @@ impl BorderRadius {
             top_right: r,
             bottom_right: r,
             bottom_left: r,
+            top_left_y: None,
+            top_right_y: None,
+            bottom_right_y: None,
+            bottom_left_y: None,
         }
+    }
+
+    pub fn xys(&self) -> [(f32, f32); 4] {
+        [
+            (
+                self.top_left,
+                self.top_left_y.unwrap_or(self.top_left),
+            ),
+            (
+                self.top_right,
+                self.top_right_y.unwrap_or(self.top_right),
+            ),
+            (
+                self.bottom_right,
+                self.bottom_right_y.unwrap_or(self.bottom_right),
+            ),
+            (
+                self.bottom_left,
+                self.bottom_left_y.unwrap_or(self.bottom_left),
+            ),
+        ]
+    }
+
+    pub fn is_circular(&self) -> bool {
+        self.xys().iter().all(|&(x, y)| x == y)
     }
 }
 
@@ -565,6 +602,10 @@ impl std::hash::Hash for BorderRadius {
         self.top_right.to_bits().hash(state);
         self.bottom_right.to_bits().hash(state);
         self.bottom_left.to_bits().hash(state);
+        self.top_left_y.map(f32::to_bits).hash(state);
+        self.top_right_y.map(f32::to_bits).hash(state);
+        self.bottom_right_y.map(f32::to_bits).hash(state);
+        self.bottom_left_y.map(f32::to_bits).hash(state);
     }
 }
 

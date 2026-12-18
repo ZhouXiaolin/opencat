@@ -189,6 +189,82 @@ fn num_from_value(value: &serde_json::Value) -> Option<f32> {
     }
 }
 
+fn num_from_str(text: &str) -> Option<f32> {
+    let text = text.trim();
+    let bare = text.strip_suffix("px").unwrap_or(text).trim();
+    bare.parse::<f32>().ok()
+}
+
+fn radius_token_px(token: &str, dim: Option<f64>) -> Option<f32> {
+    let token = token.trim();
+    if let Some(pct) = token.strip_suffix('%') {
+        let p: f32 = pct.trim().parse().ok()?;
+        Some(p / 100.0 * (dim? as f32))
+    } else {
+        num_from_str(token)
+    }
+}
+
+fn expand_radius_quad(vals: &[f32]) -> Option<[f32; 4]> {
+    match vals.len() {
+        1 => Some([vals[0]; 4]),
+        2 => Some([vals[0], vals[1], vals[0], vals[1]]),
+        3 => Some([vals[0], vals[1], vals[2], vals[1]]),
+        4 => Some([vals[0], vals[1], vals[2], vals[3]]),
+        _ => None,
+    }
+}
+
+fn radius_shorthand_pairs(
+    value: &serde_json::Value,
+    dims: (Option<f64>, Option<f64>),
+) -> Option<[(f32, f32); 4]> {
+    let text = value.as_str()?.trim();
+    let (x_part, y_part) = match text.split_once('/') {
+        Some((x, y)) => (x, Some(y)),
+        None => (text, None),
+    };
+    let parse_list = |part: &str, dim: Option<f64>| -> Option<Vec<f32>> {
+        part.split_whitespace()
+            .map(|token| radius_token_px(token, dim))
+            .collect()
+    };
+    let xs = expand_radius_quad(&parse_list(x_part, dims.0)?)?;
+    let ys = match y_part {
+        Some(y) => expand_radius_quad(&parse_list(y, dims.1)?)?,
+        None => xs,
+    };
+    Some(std::array::from_fn(|i| (xs[i], ys[i])))
+}
+
+fn radius_longhand(
+    value: &serde_json::Value,
+    dims: (Option<f64>, Option<f64>),
+) -> (Option<f32>, Option<f32>) {
+    match value {
+        serde_json::Value::Number(n) => (n.as_f64().map(|v| v as f32), None),
+        serde_json::Value::String(text) => {
+            let text = text.trim();
+            if let Some(pct) = text.strip_suffix('%') {
+                match pct.trim().parse::<f32>() {
+                    Ok(p) => match (dims.0, dims.1) {
+                        (Some(w), Some(h)) => {
+                            let x = p / 100.0 * w as f32;
+                            let y = p / 100.0 * h as f32;
+                            (Some(x), (x != y).then_some(y))
+                        }
+                        _ => (None, None),
+                    },
+                    Err(_) => (None, None),
+                }
+            } else {
+                (num_from_str(text), None)
+            }
+        }
+        _ => (None, None),
+    }
+}
+
 /// CSS `font-family` 的脚本写值取首个可解析族名（逗号分隔的族栈按浏览器
 /// 顺序试，后续族不在字体库时由排版层逐族回退）。
 fn font_family_from_value(value: &serde_json::Value) -> Option<String> {
@@ -480,6 +556,17 @@ impl StyleStore {
         crate::css::origin_px_to_fractions(value, dim("width"), dim("height"))
     }
 
+    fn radius_dims(&self, id: &str) -> (Option<f64>, Option<f64>) {
+        let dim = |key: &str| {
+            self.initial_styles
+                .get(id)
+                .and_then(|props| props.get(key))
+                .and_then(serde_json::Value::as_f64)
+                .filter(|v| *v > 0.0)
+        };
+        (dim("width"), dim("height"))
+    }
+
     /// Read the current value: mutation first, then base-style, then None.
     /// Returns JSON: f32 as Number, color as String, path as String.
     fn read_style_value(&self, id: &str, property: &str) -> Option<serde_json::Value> {
@@ -497,11 +584,17 @@ impl StyleStore {
                 "strokeWidth" => mutations.stroke_width.map(|f| json!(f)),
                 "borderRadius" => mutations.border_radius.map(|f| json!(f)),
                 corner if crate::script::mutations::CORNER_RADIUS_KEYS.contains(&corner) => {
-                    crate::script::mutations::CORNER_RADIUS_KEYS
+                    let slot = crate::script::mutations::CORNER_RADIUS_KEYS
                         .iter()
                         .position(|key| *key == corner)
-                        .and_then(|slot| mutations.corner_radii[slot].or(mutations.border_radius))
-                        .map(|f| json!(f))
+                        .unwrap_or_default();
+                    match mutations.corner_radius_text[slot].as_deref() {
+                        Some(text) => Some(json!(text)),
+                        None => mutations
+                            .corner_radii[slot]
+                            .or(mutations.border_radius)
+                            .map(|f| json!(f)),
+                    }
                 }
                 "borderWidth" => mutations.border_width.map(|f| json!(f)),
                 "borderTopWidth" => mutations
@@ -666,6 +759,13 @@ impl StyleStore {
                 Some(self.origin_px_to_fractions(id, text))
             }
             _ => None,
+        };
+        let radius_dims = if property == "borderRadius"
+            || crate::script::mutations::CORNER_RADIUS_KEYS.contains(&property)
+        {
+            self.radius_dims(id)
+        } else {
+            (None, None)
         };
         let entry =
             std::sync::Arc::make_mut(self.styles.entry(id.to_string()).or_default());
@@ -929,13 +1029,29 @@ impl StyleStore {
             }
             "borderRadius" => {
                 entry.border_radius = num_from_value(&value);
+                if entry.border_radius.is_none() {
+                    if let Some(pairs) = radius_shorthand_pairs(&value, radius_dims) {
+                        for slot in 0..4 {
+                            entry.corner_radii[slot] = Some(pairs[slot].0);
+                            entry.corner_radii_y[slot] =
+                                (pairs[slot].0 != pairs[slot].1).then_some(pairs[slot].1);
+                        }
+                    }
+                }
             }
             corner if crate::script::mutations::CORNER_RADIUS_KEYS.contains(&corner) => {
                 let slot = crate::script::mutations::CORNER_RADIUS_KEYS
                     .iter()
                     .position(|key| *key == corner)
                     .unwrap_or_default();
-                entry.corner_radii[slot] = num_from_value(&value);
+                entry.corner_radius_text[slot] = value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string);
+                let (x, y) = radius_longhand(&value, radius_dims);
+                entry.corner_radii[slot] = x;
+                entry.corner_radii_y[slot] = y;
             }
             "borderWidth" => {
                 entry.border_width = num_from_value(&value);

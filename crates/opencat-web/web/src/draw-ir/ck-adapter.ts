@@ -902,7 +902,7 @@ export function readRect4(payload: Payload): Rect4 {
 }
 
 export function readDRRect(payload: Payload): { rect: Rect4; radii: number[] } {
-  return { rect: readRect4(payload), radii: payload.f32Array(4) };
+  return { rect: readRect4(payload), radii: payload.f32Array(8) };
 }
 
 export function ckRect(CK: CanvasKit, rect: Rect4): Rect {
@@ -916,13 +916,13 @@ export function ckRRect(rect: Rect4, radii: number[]): Float32Array {
     rect.x + rect.width,
     rect.y + rect.height,
     radii[0] ?? 0,
-    radii[0] ?? 0,
-    radii[1] ?? 0,
     radii[1] ?? 0,
     radii[2] ?? 0,
-    radii[2] ?? 0,
     radii[3] ?? 0,
-    radii[3] ?? 0,
+    radii[4] ?? 0,
+    radii[5] ?? 0,
+    radii[6] ?? 0,
+    radii[7] ?? 0,
   );
 }
 

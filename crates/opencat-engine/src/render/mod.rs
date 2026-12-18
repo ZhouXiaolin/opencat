@@ -725,14 +725,19 @@ pub fn render_from_source_with_base(
                     loader: pipeline.loader(),
                     label: i,
                 })?;
-                if let Some((l, px)) = pump.after_execute(i, false, rgba) {
+                let emitted = if target.pixels_are_deferred() {
+                    pump.after_execute(i, false, rgba)
+                } else {
+                    rgba.map(|px| (i, px))
+                };
+                if let Some((l, px)) = emitted {
                     let img = image::RgbaImage::from_raw(info.width, info.height, px)
                         .ok_or_else(|| anyhow!("failed to build PNG image from RGBA frame"))?;
                     let filename = output_path.join(format!("frame_{:04}.png", l));
                     img.save(&filename)?;
                 }
             }
-            if pump.pending().is_some() {
+            if target.pixels_are_deferred() && pump.pending().is_some() {
                 if let Some(px) = target.drain()? {
                     if let Some((l, px)) = pump.after_drain(px) {
                         let img = image::RgbaImage::from_raw(info.width, info.height, px)
@@ -960,13 +965,19 @@ pub fn render_single_frame_from_source_with_base(
         loader: pipeline.loader(),
         label: frame_index,
     });
-    if let Err(e) = exec_result {
-        eprintln!("render_frame_blocking 失败: {e:#}");
-        return Err(e);
-    }
-    let rgba = target
-        .drain()?
-        .ok_or_else(|| anyhow!("单帧渲染无像素（首帧读回缺失）"))?;
+    let exec_px = match exec_result {
+        Ok(px) => px,
+        Err(e) => {
+            eprintln!("render_frame_blocking 失败: {e:#}");
+            return Err(e);
+        }
+    };
+    let rgba = match exec_px {
+        Some(px) => px,
+        None => target
+            .drain()?
+            .ok_or_else(|| anyhow!("单帧渲染无像素（首帧读回缺失）"))?,
+    };
 
     Ok((rgba, info.width, info.height))
 }

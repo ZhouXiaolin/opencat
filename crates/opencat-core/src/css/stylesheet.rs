@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use super::cascade::{SelectorSplit, split_selector};
 use lightningcss::properties::Property;
 use lightningcss::properties::custom::{Token, TokenList, TokenOrValue};
 use lightningcss::rules::{CssRule, supports::SupportsCondition};
@@ -45,6 +46,7 @@ pub struct FlatRule {
     /// `@layer` 序号；[`UNLAYERED`] 表示未分层。
     pub layer: usize,
     pub selectors: Vec<Selector<'static>>,
+    pub splits: Vec<SelectorSplit>,
     pub declarations: Vec<Property<'static>>,
     pub important: Vec<Property<'static>>,
 }
@@ -96,6 +98,10 @@ impl CssStylesheet {
                             order: self.rules.len(),
                             layer,
                             selectors: selectors.clone(),
+                            splits: selectors
+                                .iter()
+                                .map(|sel| split_selector(sel))
+                                .collect(),
                             declarations: style.declarations.declarations.clone(),
                             important: style.declarations.important_declarations.clone(),
                         });
@@ -110,6 +116,10 @@ impl CssStylesheet {
                         order: self.rules.len(),
                         layer,
                         selectors: parent.to_vec(),
+                        splits: parent
+                            .iter()
+                            .map(|sel| split_selector(sel))
+                            .collect(),
                         declarations: block.declarations.declarations.clone(),
                         important: block.declarations.important_declarations.clone(),
                     });

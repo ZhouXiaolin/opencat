@@ -106,10 +106,14 @@ fn match_rules_inner(
     let classes: ahash::HashSet<&str> = class_name.split_whitespace().collect();
     let mut out: Vec<AppliedDeclaration> = Vec::new();
     for rule in &sheet.rules {
-        if rule
+        if !rule
             .selectors
             .iter()
-            .all(|sel| selector_has_marker(sel) != want_marker || !selector_matches(sel, &classes, element_id, tag, ctx))
+            .zip(&rule.splits)
+            .any(|(sel, split)| {
+                selector_has_marker(sel) == want_marker
+                    && selector_matches(split, &classes, element_id, tag, ctx)
+            })
         {
             continue;
         }
@@ -213,12 +217,12 @@ fn subject_info<'a>(
 
 /// 把 selector 的 match order 切成 compound 序列与连接组合器序列。
 /// `iter_raw_match_order` 右到左：compounds[0] 是 subject。
-fn split_selector<'a>(
-    selector: &'a Selector<'static>,
-) -> Option<(Vec<Vec<&'a Component<'static>>>, Vec<Combinator>)> {
-    let mut compounds: Vec<Vec<&'a Component<'static>>> = Vec::new();
+pub(crate) type SelectorSplit = (Vec<Vec<Component<'static>>>, Vec<Combinator>);
+
+pub(crate) fn split_selector(selector: &Selector<'static>) -> SelectorSplit {
+    let mut compounds: Vec<Vec<Component<'static>>> = Vec::new();
     let mut combinators: Vec<Combinator> = Vec::new();
-    let mut current: Vec<&'a Component<'static>> = Vec::new();
+    let mut current: Vec<Component<'static>> = Vec::new();
     for comp in selector.iter_raw_match_order() {
         match comp {
             // 伪元素派生的内部组合器（::before 等在解析层已被丢弃）不算。
@@ -231,23 +235,21 @@ fn split_selector<'a>(
                 compounds.push(std::mem::take(&mut current));
                 combinators.push(*c);
             }
-            other => current.push(other),
+            other => current.push((*other).clone()),
         }
     }
     compounds.push(current);
-    Some((compounds, combinators))
+    (compounds, combinators)
 }
 
 fn selector_matches(
-    selector: &Selector<'static>,
+    split: &SelectorSplit,
     classes: &ahash::HashSet<&str>,
     element_id: &str,
     tag: &str,
     ctx: &SelectorContext<'_>,
 ) -> bool {
-    let Some((compounds, combinators)) = split_selector(selector) else {
-        return false;
-    };
+    let (compounds, combinators) = split;
     let subject = subject_info(
         tag,
         element_id,
@@ -256,7 +258,7 @@ fn selector_matches(
         ctx.subject_attrs,
         ctx.ancestors.is_empty(),
     );
-    match_chain(&compounds, &combinators, 0, 0, &subject, ctx)
+    match_chain(compounds, combinators, 0, 0, &subject, ctx)
 }
 
 macro_rules! sibling_subject_info {
@@ -277,7 +279,7 @@ macro_rules! sibling_subject_info {
 /// 子组合器严格走父层；兄弟组合器只在 subject 层生效（祖先级兄弟链不
 /// 追踪——语料近似，见 DESIGN.md）。
 fn match_chain(
-    compounds: &[Vec<&Component<'static>>],
+    compounds: &[Vec<Component<'static>>],
     combinators: &[Combinator],
     idx: usize,
     depth: usize,
@@ -340,7 +342,7 @@ fn nth_ctx(ctx: &SelectorContext<'_>) -> NthContext {
 }
 
 fn compound_matches_parts(
-    parts: &[&Component<'static>],
+    parts: &[Component<'static>],
     info: &SubjectInfo<'_>,
     nth: Option<&NthContext>,
     ctx: &SelectorContext<'_>,
@@ -411,9 +413,7 @@ fn list_item_matches(
     info: &SubjectInfo<'_>,
     ctx: &SelectorContext<'_>,
 ) -> bool {
-    let Some((compounds, combinators)) = split_selector(selector) else {
-        return false;
-    };
+    let (compounds, combinators) = split_selector(selector);
     if compounds.len() > 1 {
         return sequence_matches(&compounds, &combinators, info, ctx);
     }
@@ -422,7 +422,7 @@ fn list_item_matches(
 }
 
 fn sequence_matches(
-    compounds: &[Vec<&Component<'static>>],
+    compounds: &[Vec<Component<'static>>],
     combinators: &[Combinator],
     info: &SubjectInfo<'_>,
     ctx: &SelectorContext<'_>,
@@ -541,9 +541,7 @@ fn has_relative_matches(selector: &Selector<'static>, ctx: &SelectorContext<'_>)
     let Some(table) = ctx.has_nodes else {
         return false;
     };
-    let Some((mut compounds, mut combinators)) = split_selector(selector) else {
-        return false;
-    };
+    let (mut compounds, mut combinators) = split_selector(selector);
     let mut lead = Combinator::Descendant;
     if combinators.len() == compounds.len() - 1
         && matches!(
@@ -585,7 +583,7 @@ fn has_relative_matches(selector: &Selector<'static>, ctx: &SelectorContext<'_>)
 }
 
 fn has_chain_at(
-    compounds: &[Vec<&Component<'static>>],
+    compounds: &[Vec<Component<'static>>],
     combinators: &[Combinator],
     idx: usize,
     at: usize,
@@ -762,7 +760,7 @@ fn attr_value_matches(
 }
 
 fn compound_matches_node(
-    parts: &[&Component<'static>],
+    parts: &[Component<'static>],
     node: &SelectorNode<'_>,
     is_root: bool,
     ctx: &SelectorContext<'_>,

@@ -522,6 +522,8 @@ impl GpuStreamExecutor {
             bytes,
             ranges,
             trace,
+            discard,
+            draw_fb_is_output: true,
             target: stream.target_id.clone(),
             probe: self.probe.as_ref().map(|_| StreamBuckets::default()),
         };
@@ -948,6 +950,8 @@ struct Replay<'a> {
     bytes: &'a [u8],
     ranges: &'a [opencat_core::ir::draw_types::TableRange],
     trace: bool,
+    discard: bool,
+    draw_fb_is_output: bool,
     target: String,
     probe: Option<StreamBuckets>,
 }
@@ -1484,6 +1488,11 @@ impl<'a> Replay<'a> {
                             }))
                         };
                         gl.bind_framebuffer(target as u32, fbo);
+                        if target as u32 == glow::FRAMEBUFFER
+                            || target as u32 == glow::DRAW_FRAMEBUFFER
+                        {
+                            self.draw_fb_is_output = handle == NULL_HANDLE;
+                        }
                     }
                     gl_opcode::FRAMEBUFFER_TEXTURE_2D => {
                         let target = rd_u16(self.ops, &mut p);
@@ -1821,7 +1830,9 @@ impl<'a> Replay<'a> {
                         let first = rd_i32(self.ops, &mut p);
                         let count = rd_i32(self.ops, &mut p);
                         let primcount = rd_i32(self.ops, &mut p);
-                        gl.draw_arrays_instanced(mode as u32, first, count, primcount);
+                        if !(self.discard && self.draw_fb_is_output) {
+                            gl.draw_arrays_instanced(mode as u32, first, count, primcount);
+                        }
                     }
                     gl_opcode::DRAW_ELEMENTS_INSTANCED => {
                         let mode = rd_u16(self.ops, &mut p);
@@ -1829,13 +1840,15 @@ impl<'a> Replay<'a> {
                         let ty = rd_u16(self.ops, &mut p);
                         let offset = rd_i32(self.ops, &mut p);
                         let primcount = rd_i32(self.ops, &mut p);
-                        gl.draw_elements_instanced(
-                            mode as u32,
-                            count,
-                            ty as u32,
-                            offset,
-                            primcount,
-                        );
+                        if !(self.discard && self.draw_fb_is_output) {
+                            gl.draw_elements_instanced(
+                                mode as u32,
+                                count,
+                                ty as u32,
+                                offset,
+                                primcount,
+                            );
+                        }
                     }
                     gl_opcode::VERTEX_ATTRIB_NFV => {
                         let index = rd_u32(self.ops, &mut p);
@@ -1973,7 +1986,9 @@ impl<'a> Replay<'a> {
                             );
                             continue;
                         }
-                        gl.draw_arrays(mode as u32, first, count);
+                        if !(self.discard && self.draw_fb_is_output) {
+                            gl.draw_arrays(mode as u32, first, count);
+                        }
                     }
                     gl_opcode::FRAMEBUFFER_RENDERBUFFER => {
                         let target = rd_u16(self.ops, &mut p);
@@ -2158,7 +2173,9 @@ impl<'a> Replay<'a> {
                         let count = rd_i32(self.ops, &mut p);
                         let ty = rd_u16(self.ops, &mut p);
                         let offset = rd_i32(self.ops, &mut p);
-                        gl.draw_elements(mode as u32, count, ty as u32, offset);
+                        if !(self.discard && self.draw_fb_is_output) {
+                            gl.draw_elements(mode as u32, count, ty as u32, offset);
+                        }
                     }
                     other => bail!("gpu stream: 未知 opcode {other} @ {start}"),
                 }

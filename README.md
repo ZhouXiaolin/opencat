@@ -1,0 +1,217 @@
+# OpenCat
+
+OpenCat 是一个面向 HyperFrames 等 HTML 视频框架的兼容运行时。它直接运行项目，并把项目渲染为确定性 MP4。
+
+OpenCat 直接读取 HTML 入口或前端构建产物。它实现项目依赖的 HTML、CSS、JavaScript、时间线、媒体与图形接口。现有项目不需要修改源码。
+
+项目提供两条执行路径：
+
+- **桌面引擎**：原生 Rust 进程。Skia 执行 2D 绘制，ANGLE 执行 WebGL2，wgpu 执行 WebGPU。
+- **浏览器引擎**：同一 core 编译为 wasm。CanvasKit 执行 2D 绘制，浏览器原生 WebGL2/WebGPU 执行图形指令，WebCodecs 完成媒体编解码。
+
+两条路径共享同一套解析、布局、脚本与帧契约。每一帧都是时间的纯函数 `f(t)`。
+
+## 项目目的
+
+### 兼容现有 HTML 视频项目
+
+OpenCat 的目标是成为 HyperFrames 类框架的兼容运行时。它接受框架使用的 HTML 入口和构建产物，并实现框架依赖的协议与扩展。当前兼容面覆盖 `hyperframes-launches` 语料使用的组合、轨道、时间窗、转场、音频、时间线、Canvas 与 WebGL2/WebGPU 接口。
+
+### 用离线执行替代逐帧截屏
+
+OpenCat 把浏览器中的交互式动画转换为离线的逐帧渲染管线。core 不依赖窗口、浏览器或平台 API。core 输出自足的绘制指令流，执行宿主负责资源加载、解码、绘制与编码。引擎可以在无界面进程中完整渲染视频。
+
+### 保持确定性
+
+帧输出只由帧号和输入资源决定。直接渲染、乱序渲染和重复渲染都得到同一结果。`@omp` 并行扩展同样保证并行输出与串行输出逐字节一致。
+
+### 复用同一套核心
+
+桌面引擎与浏览器引擎复用同一套 core。2D、WebGL2 和 WebGPU 都通过统一的 op stream 跨边界传输。op stream 的常量表由 Rust 单源生成，避免多端协议漂移。
+
+## 兼容范围
+
+| 层面 | 当前实现 |
+| --- | --- |
+| HTML 与 CSS | HTML5 解析、block/flex/grid 布局、CSS 求值、系统字体与断行 |
+| 脚本 | V8 脚本运行时、DOM/Canvas 垫片、GSAP 时间线、`@omp` 并行扩展 |
+| HyperFrames 协议 | 组合标识、`data-start`、`data-track-index`、`<transition>`、音频属性、`__timelines`、seek 扩展 |
+| 2D 绘制 | Skia 绘制流、Canvas 2D API、Lottie/Skottie |
+| 图形接口 | WebGL2 录制与重放、WebGPU 录制与重放、GLSL 反射 |
+| 媒体 | FFmpeg 解码、H.264/AAC 编码；浏览器端使用 WebCodecs |
+| 输出目标 | 离线 MP4/PNG 序列、桌面预览、浏览器端渲染 |
+
+## 架构
+
+```
+HTML + HyperFrames 工程
+          │
+          ▼
+    opencat-core
+    parse → layout → script → render
+          │
+          │ RenderFrame
+          │ 2D DrawOp + WebGL2/WebGPU op stream + media plan
+          │
+    ┌─────┴──────────────────────┐
+    ▼                            ▼
+opencat-engine              opencat-web
+桌面离线渲染                 浏览器渲染
+Skia + ANGLE + wgpu         CanvasKit + 原生 WebGL2/WebGPU
+CPU 软腿 / GPU 硬腿          wasm32 + WebCodecs
+    │                            │
+    ▼                            ▼
+RGBA 帧 / MP4               RGBA 帧 / MP4
+```
+
+主要 crate：
+
+| crate | 职责 |
+| --- | --- |
+| `opencat-core` | HTML 标准实现、HyperFrames 扩展、布局、脚本、时间线与逐帧 op stream。零 IO，零平台依赖 |
+| `opencat-engine` | 桌面渲染引擎。负责 FFmpeg、V8、Skia、ANGLE、wgpu、字体与窗口预览 |
+| `opencat` | CLI 与桌面预览入口 |
+| `opencat-web` | wasm 渲染目标与浏览器端执行器 |
+| `opencat-web-oracle` | 浏览器端对拍与 headless 渲染入口 |
+| `faac` | 内嵌 AAC 编码器 |
+
+详细设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 使用
+
+### 构建
+
+```sh
+git submodule update --init --recursive
+cargo build --release --bin opencat
+```
+
+Windows 的可执行文件为 `target\release\opencat.exe`。Linux 纯 CPU 镜像的构建步骤见 [Dockerfile](Dockerfile)。
+
+### 渲染
+
+```sh
+./target/release/opencat render examples/k3-promo/dist/index.html out/k3-promo.mp4 \
+  --base-dir examples/k3-promo/dist
+```
+
+命令格式：
+
+```text
+opencat render <input.html> [output.mp4] [--base-dir <dir>] [--frames <spec>] [--segment <start:end>]
+opencat view <input.html> [--base-dir <dir>] [--scale <factor>]
+```
+
+`render` 默认输出 H.264 MP4。输出路径以 `.png` 结尾时渲染单帧 PNG。`--frames` 指定帧号或帧区间，并输出 PNG 序列。`view` 打开桌面预览窗口。
+
+### 图形后端
+
+| 模式 | 环境变量 | 执行路径 |
+| --- | --- | --- |
+| GPU 硬腿 | `OC_GPU_PIPELINE=1 OC_ANGLE_GPU=1` | Skia 与 ANGLE/wgpu 走硬件 Vulkan |
+| CPU 软腿 | `OC_GPU_PIPELINE=0 OC_ANGLE_SWIFTSHADER=1` | Skia 走 CPU 光栅，WebGL2/WebGPU 走 SwiftShader |
+
+两种模式都通过 `OC_ANGLE_DIR` 指定 ANGLE 库目录。POSIX shell 示例：
+
+```sh
+OC_GPU_PIPELINE=1 OC_ANGLE_GPU=1 OC_ANGLE_DIR=<ANGLE目录> \
+  ./target/release/opencat render input.html out.mp4
+```
+
+## 性能与画质基准
+
+以下数据来自 2026-12-19 的四模式对比。完整方法、逐项目画质表与异常说明见 [docs/render-benchmark/README.md](docs/render-benchmark/README.md)。
+
+### 测试方法
+
+- 测试对象：`F:/hyperframes-launches` 下 24 个 HyperFrames 项目。
+- 测试片段：每个项目取 30 帧。输出为 H.264 MP4，视频 CRF 18。
+- 计时口径：逐项串行运行，记录完整进程墙钟时间。计时包含启动、编译或脚本准备、媒体解码、绘制与编码。
+- 画质口径：`MAE` 为 30 帧 RGB 像素平均绝对误差。`SSIM` 与 `PSNR` 由 FFmpeg 对完整片段计算。比较只读视频流。
+- 测试机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+- HyperFrames 版本：本机缓存 CLI v0.9.72。`HF-normal` 使用默认浏览器 GPU 自动探测。`HF-soft` 加 `--no-browser-gpu`。
+
+### 耗时汇总
+
+23 个 HyperFrames 两种模式均成功的项目：
+
+| 模式 | 成功数 | 总耗时 (s) | 平均 (s) | 中位 (s) | 总耗时加速比 | 逐项几何平均加速比 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HF-normal | 23 | 959.39 | 41.71 | 31.35 | 1.00x | 1.00x |
+| HF-soft | 23 | 891.16 | 38.75 | 28.63 | 1.08x | 1.10x |
+| OpenCat CPU（软腿） | 23 | 121.96 | 5.30 | 3.09 | 7.87x | 10.81x |
+| OpenCat GPU（硬腿） | 23 | 68.54 | 2.98 | 2.51 | 14.00x | 13.08x |
+
+OpenCat 在全部 24 个项目上成功。计入 `claude-paper-launch` 后，OpenCat CPU 总耗时为 125.02 s，OpenCat GPU 总耗时为 71.48 s。
+
+OpenCat GPU 相对 OpenCat CPU 的总耗时加速比为 1.78x。大型 WebGL 项目收益最大：`liquid-brand-refraction` 从 CPU 的 45.54 s 降到 GPU 的 4.97 s，加速 9.17x。小尺寸项目中，GPU 初始化成本可能抵消收益。例如 `heygen-01-ui-sting` 的 CPU 耗时为 0.91 s，GPU 耗时为 1.20 s。
+
+HF-normal 与 HF-soft 在 23 个成功项目上的输出逐字节相同，MD5 全部一致。
+
+### 逐项目耗时
+
+单位为秒。
+
+| 项目 | 规格 | HF-normal | HF-soft | OpenCat CPU | OpenCat GPU |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HF-heygen-stripe | 1920x1080@30 | 36.76 | 34.49 | 3.16 | 2.92 |
+| claude-design-send-hyperframes-launch | 1080x1080@30 | 35.43 | 28.63 | 3.09 | 2.51 |
+| claude-paper-launch | 1920x1080@30 | 失败 | 失败 | 3.06 | 2.94 |
+| cloud-render-launch | 1920x1080@30 | 30.77 | 29.26 | 1.91 | 1.93 |
+| codex-five-hour-limit-replica | 3840x2160@60 | 22.84 | 22.50 | 6.53 | 3.74 |
+| figma-launch | 1080x1080@30 | 85.48 | 69.76 | 6.81 | 6.17 |
+| frame-md-launch-storyboard | 1920x1080@30 | 52.07 | 52.73 | 4.51 | 3.88 |
+| heygen-01-ui-sting | 720x720@30 | 13.88 | 13.35 | 0.91 | 1.20 |
+| heygen-02-bouncy-ui | 1080x1080@30 | 12.72 | 12.70 | 0.89 | 1.29 |
+| heygen-03-message-sting | 720x720@30 | 15.25 | 14.54 | 0.86 | 1.15 |
+| heygen-04-generate-reel | 720x1280@30 | 20.18 | 17.96 | 1.26 | 1.40 |
+| heygen-hero | 720x720@30 | 26.20 | 26.36 | 1.23 | 1.29 |
+| hyperframes-launch | 1920x1080@30 | 44.36 | 37.02 | 5.56 | 4.60 |
+| inspector-launch | 1920x1080@30 | 171.28 | 165.35 | 5.45 | 3.60 |
+| k3-promo | 1920x1080@30 | 21.51 | 16.06 | 4.14 | 3.37 |
+| liquid-brand-refraction | 1920x1080@30 | 55.70 | 55.65 | 45.54 | 4.97 |
+| pr-to-video-launch | 1920x1080@30 | 34.65 | 32.06 | 2.22 | 2.00 |
+| sfx-music-launch | 1920x1080@30 | 31.24 | 26.59 | 2.40 | 2.25 |
+| spacex-launch | 1920x1080@30 | 28.25 | 22.83 | 2.63 | 2.35 |
+| texture-launch-video | 1920x1080@30 | 31.35 | 23.35 | 2.67 | 1.97 |
+| timeline-launch | 1920x1080@30 | 28.92 | 23.98 | 2.00 | 1.86 |
+| variables-launch | 1920x1080@30 | 66.78 | 72.36 | 6.26 | 5.32 |
+| vfx-heygen-combined | 1920x1080@30 | 54.95 | 55.60 | 7.81 | 5.20 |
+| website-to-hyperframes | 1920x1080@30 | 38.82 | 38.04 | 4.11 | 3.57 |
+
+### 画质汇总
+
+以 HF-normal 输出为基准。剔除 `claude-paper-launch` 与 `liquid-brand-refraction` 后，共 22 项：
+
+| 对比 | 项目数 | 平均 MAE | 平均 SSIM | 最低 SSIM | 平均 PSNR (dB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| OpenCat CPU vs HF-normal | 22 | 1.860 | 0.9856 | 0.9531 | 35.13 |
+| OpenCat GPU vs HF-normal | 22 | 1.894 | 0.9853 | 0.9530 | 35.02 |
+| OpenCat GPU vs OpenCat CPU（全部 24 项） | 24 | 0.525 | 0.9971 | 0.9885 | 47.33 |
+
+相对各项目 SWGL 参考视频。剔除 `liquid-brand-refraction` 后，共 22 项：
+
+| 模式 | 平均 MAE | 平均 SSIM | 平均 PSNR (dB) |
+| --- | ---: | ---: | ---: |
+| HF-normal | 2.207 | 0.9874 | 36.77 |
+| OpenCat CPU | 2.460 | 0.9837 | 33.48 |
+| OpenCat GPU | 2.490 | 0.9834 | 33.38 |
+
+结果说明：
+
+- OpenCat 两条腿相对 HF-normal 的平均 SSIM 约为 0.986。主要差异来自字体光栅化、抗锯齿、文本度量和子像素定位。
+- `claude-design-send-hyperframes-launch` 的 CPU 对 HF-normal MAE 为 3.460，SSIM 为 0.9531。此前已确认该项目存在时间线参考漂移。
+- `spacex-launch` 的 CPU 对 HF-normal MAE 为 4.874，SSIM 为 0.9672。此前已确认光标与 caret 相位偏移。
+- `claude-paper-launch` 缺少 `typenew.mp3`、`click.mp3`、`toggle.mp3`。HyperFrames 两种模式均因 `audio_processing_failed` 退出。OpenCat 跳过缺失音频并完成渲染。
+- `liquid-brand-refraction` 的 HyperFrames 日志报 Three.js 模块 404。其 HyperFrames 输出缺少 Three.js 内容。该项目耗时保留，画质对比单独标注并排除均值。
+- 本轮为 30 帧片段、单次测量。计时包含启动和媒体准备成本。全片渲染会分摊固定成本，加速比会低于本结果。
+
+## 文档与目录
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：分层、数据契约、渲染后端与设计不变量。
+- [docs/render-benchmark/README.md](docs/render-benchmark/README.md)：完整四模式耗时与画质测量报告。
+- `docs/html-align/`、`docs/g2-align/`、`docs/shaders-align/`：渲染对齐记录。
+- `examples/`：可渲染的 HyperFrames 与 WebGL 示例工程。
+- `packages/create-opencat/`：Vite + Tailwind 项目脚手架。构建后自动调用 `opencat render`。
+- `scripts/`：回归门禁、SSIM 对比与对齐脚本。
+- `tools/`：对齐工具与 ANGLE 运行时文件。

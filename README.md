@@ -210,7 +210,7 @@ HF-normal 与 HF-soft 在 23 个成功项目上的输出逐字节相同，MD5 �
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：分层、数据契约、渲染后端与设计不变量。
 - [docs/render-benchmark/README.md](docs/render-benchmark/README.md)：完整四模式耗时与画质测量报告。
-- `docs/html-align/`、`docs/g2-align/`、`docs/shaders-align/`：渲染对齐记录。
+- [docs/html-align/VULKAN-SWEEP-PROFILE-2026-11-15.md](docs/html-align/VULKAN-SWEEP-PROFILE-2026-11-15.md)：Vulkan 对齐性能记录。
 - `examples/`：可渲染的 HyperFrames 与 WebGL 示例工程。
 - `packages/create-opencat/`：Vite + Tailwind 项目脚手架。构建后自动调用 `opencat render`。
 - `scripts/`：回归门禁、SSIM 对比与对齐脚本。

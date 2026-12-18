@@ -190,34 +190,42 @@ fn css_font_faces(
         // 路径重读时拿到的是 TTF。提取期 db 直接吃解码后的字节。
         // 解码失败回退「跳过该 face」语义（浏览器容错：坏字体面不炸文档；
         // 硬失败会让此前靠兜底字体出片的工程整体变挂——hero 回归的教训）。
-        let decoded = opencat_core::fonts::decode_woff2_if_needed(bytes);
         let is_woff2 = url
             .split(['?', '#'])
             .next()
             .unwrap_or(url)
             .to_ascii_lowercase()
             .ends_with(".woff2");
-        let (rel, bytes) = if is_woff2 && decoded.starts_with(b"wOF2") {
-            eprintln!("html: @font-face `{}` woff2 解码失败，跳过", face.family);
-            continue;
-        } else if is_woff2 {
+        let (rel, bytes) = if is_woff2 {
             let dir = base_dir.join(".oc-cache").join("fonts");
             let name = format!(
                 "woff2-{}.ttf",
                 cache_file_name(url.split(['?', '#']).next().unwrap_or(url))
             );
-            let path = dir.join(&name);
-            if !path.exists() {
+            let cache_rel = PathBuf::from(".oc-cache/fonts").join(&name);
+            let cache_path = dir.join(&name);
+            let cached = std::fs::read(&cache_path)
+                .ok()
+                .filter(|b| !b.starts_with(b"wOF2"));
+            if let Some(cached) = cached {
+                (cache_rel, cached)
+            } else {
+                let decoded = opencat_core::fonts::decode_woff2_if_needed(bytes);
+                if decoded.starts_with(b"wOF2") {
+                    eprintln!("html: @font-face `{}` woff2 解码失败，跳过", face.family);
+                    continue;
+                }
                 if let Err(err) =
-                    std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &decoded))
+                    std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&cache_path, &decoded))
                 {
                     eprintln!("html: woff2 缓存写盘失败：{err:#}");
                 }
+                (cache_rel, decoded)
             }
-            (PathBuf::from(".oc-cache/fonts").join(name), decoded)
         } else {
-            // 非 woff2（或 woff2 已解）：decode_woff2_if_needed 对非 `wOF2`
+            // 非 woff2：decode_woff2_if_needed 对非 `wOF2`
             // magic 原样返回，decoded 即原始字节。
+            let decoded = opencat_core::fonts::decode_woff2_if_needed(bytes);
             (rel, decoded)
         };
         if out.iter().all(|(_, p, _)| *p != rel) {

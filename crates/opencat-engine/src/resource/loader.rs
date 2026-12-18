@@ -119,8 +119,12 @@ impl EngineLoader {
                 .with_context(|| format!("font `{}` bytes missing", face.id))?;
             let id = AssetId::new(ResourceKind::Font, font_asset_id(&face.source));
             let path = cache_file_path(&self.cache_dir, &id);
-            write_cache_atomic(&path, bytes)
-                .with_context(|| format!("write font cache {}", path.display()))?;
+            let cached_ok = std::fs::metadata(&path)
+                .is_ok_and(|m| m.len() == bytes.len() as u64);
+            if !cached_ok {
+                write_cache_atomic(&path, bytes)
+                    .with_context(|| format!("write font cache {}", path.display()))?;
+            }
             self.handles
                 .insert(id, EngineAssetHandle { cached_path: path });
         }

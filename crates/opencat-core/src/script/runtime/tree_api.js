@@ -1,30 +1,9 @@
-// Script-side DOM tree: node handles that read and write the overlay.
-//
-// The composition tree is declarative — HTML extraction decides structure. Plugins still
-// build nodes (SplitText's char/word/line wrappers) and move children, so the
-// host keeps an overlay: node identity is realm-scoped (a plugin's module-level
-// scratch element outlives one frame), structure is frame-scoped (scripts rerun
-// every frame and rebuild what they need).
-//
-// Three node shapes, all carrying their overlay id on a private symbol:
-//   - text node (nodeType 3) — created by `createTextNode` or synthesized for a
-//     declared `<text>`; text is its only state.
-//   - dynamic element — created by `createElement`; style writes go to the same
-//     store channel as declared nodes, so gsap tweens it normally.
-//   - declared element — its own style/attributes stay declarative (the
-//     `ctx.__domTarget` handle); only its CHILDREN come from the overlay.
 (function () {
     'use strict';
 
     var NODE_ID = typeof Symbol === 'function' ? Symbol('ocNodeId') : '__ocNodeId';
     var handleCache = Object.create(null);
 
-    // ── No-store fallback ───────────────────────────────────────────
-    // The HTML extract realm evaluates the document once to read the tree;
-    // it has no binding table. Module top level still registers plugins, and
-    // CSSPlugin builds scratch elements there (`_tempDiv` for unit probes).
-    // Those elements never join the composition, so a detached bag with a
-    // style proxy is enough — the same shape the overlay's created nodes have.
     if (typeof __dom_create_element !== 'function') {
         function detachedStyle() {
             var values = Object.create(null);
@@ -256,15 +235,6 @@
         return t === null || t === undefined ? 'DIV' : String(t).toUpperCase();
     }
 
-    // A script-built wrapper (SplitText's char/word/line element) has no
-    // declared position or size — its box comes from the text it holds. The
-    // range is resolved against the nearest declared text ancestor, so the box
-    // is the same shaping run the renderer uses, aggregated per byte range.
-    //
-    // This must answer truthfully. gsap's `_getMatrix` treats an element with
-    // an identity matrix, no `offsetParent` and a zero-width rect as
-    // not-laid-out, and re-parents it to `documentElement` to force layout —
-    // which reorders the split children.
     function boxOf(id) {
         var laid = (typeof __read_layout_box === 'function' && __read_layout_box(id)) || null;
         if (laid && (Number(laid.width) > 0 || Number(laid.height) > 0)) {
@@ -296,8 +266,6 @@
         };
     }
 
-    /// 选择器拆解：`tag`、`.class`、`#id` 的任意组合（覆盖 @antv/component
-    /// 的 style util 与 tooltip 用到的形态；伪类/后代组合一律当不匹配）。
     function selectorParts(selector) {
         var s = String(selector == null ? '' : selector).trim();
         if (!s) return null;
@@ -325,7 +293,6 @@
         return true;
     }
 
-    /// Children/tree members every overlay-backed node shares.
     function treeMembers(id, target) {
         function define(name, getter, setter) {
             Object.defineProperty(target, name, {
@@ -365,7 +332,6 @@
         return target;
     }
 
-    /// Children/tree methods every overlay-backed node shares.
     function treeMethods(id, target) {
         target.appendChild = function (child) { return moveChild(id, child, 'append'); };
         target.insertBefore = function (child, reference) { return moveChild(id, child, 'before', reference); };
@@ -392,8 +358,6 @@
             return false;
         };
         target.getBoundingClientRect = function () { return rectOf(id); };
-        // 只覆盖库实际用的选择器形态：`tag`、`.class`、`#id` 及组合
-        // （component 的 tooltip 拿 `'.g2-tooltip-list'` 找列表容器）。
         target.querySelectorAll = function (selector) {
             var parts = selectorParts(selector);
             var out = [];
@@ -432,10 +396,6 @@
             var b = boxOf(id);
             return { x: b.left, y: b.top, width: b.width, height: b.height };
         };
-        // Every node in a declarative composition is laid out — its box exists
-        // without anything being attached to a document. A falsy `offsetParent`
-        // tells gsap the opposite and sends it down its re-parent-to-force-
-        // layout path (see `boxOf`).
         Object.defineProperty(target, 'offsetWidth', { get: function () { return boxOf(id).width; }, configurable: true });
         Object.defineProperty(target, 'offsetHeight', { get: function () { return boxOf(id).height; }, configurable: true });
         Object.defineProperty(target, 'offsetParent', {
@@ -473,7 +433,6 @@
             get id() { return ''; },
             get data() { return textOf(id); },
             set data(value) { __dom_set_text(id, String(value)); },
-            // A created element holds text only, so markup round trips as text.
             get innerHTML() { return textOf(id); },
             set innerHTML(value) {
                 var text = String(value);
@@ -518,10 +477,6 @@
         return child;
     }
 
-    /// `innerHTML` 的标记分支：@antv/util 的 `createDOM` 靠它造 tooltip/图例
-    /// 的 HTML 覆盖层（detached div → innerHTML → 取 `childNodes[0]`）。这些
-    /// 节点没有声明位置、出片不出像素，但节点树必须立起来：库随后按
-    /// className 往里填 title/item。
     function fillInnerHtml(id, html) {
         var kids = childHandles(String(id));
         for (var k = 0; k < kids.length; k++) __dom_remove(nodeId(kids[k]));
@@ -556,12 +511,9 @@
     function nodeId(node) {
         if (node === null || node === undefined) return '';
         if (typeof node === 'string') return node;
-        // Declared handles (node_style.js) and overlay handles both stamp the id.
         return node.__ocNodeId || node[NODE_ID] || '';
     }
 
-    /// Handle for an overlay node id, cached per id for the realm lifetime
-    /// (identity is realm-scoped, so a handle stays valid across frames).
     function handleFor(id) {
         if (handleCache[id]) return handleCache[id];
         var nodeType = __dom_node_type(id);
@@ -571,9 +523,6 @@
         } else if (__dom_is_dynamic(id)) {
             handle = dynamicElement(id);
         } else {
-            // A declared node: node_style.js owns its style/attribute surface and
-            // already reads its children from the overlay, so reuse that handle
-            // rather than shadowing it with a second one.
             handle = globalThis.ctx.__domTarget(id, { allowUnknown: true });
             handleCache[id] = handle;
             return handle;

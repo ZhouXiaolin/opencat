@@ -1,15 +1,6 @@
-// Web loading shims — fetch / Blob / URL.createObjectURL / createImageBitmap.
-// three 的 FileLoader → GLTFLoader → ImageBitmapLoader 加载链全部走这几个
-// 浏览器 API;字节后端是引擎注入的 AssetStat / AssetReadInto /
-// ImageDecodeInto natives(见 engine js_context.rs),资产按文档相对路径
-// 解析,图像解码直写会话 surface。没有 native 的宿主(web 回放)整个不
-// 装,加载 API 保持缺省缺省态,上游走自己的错误分支。
 (function () {
     if (typeof __opencatAssetStat !== 'function') return;
 
-    // base64 编解码（Web 标准 atob/btoa）：离屏 canvas `toDataURL` 需要
-    // btoa，`Image.src` 的 data URL 分支需要 atob。realm 没有宿主内置，
-    // 这里手写实现（字节序 String.fromCharCode，块处理防栈溢出）。
     var B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
     var B64_LOOKUP = null;
     function makeLookup() {
@@ -59,7 +50,6 @@
                 chunk.push((n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff);
             }
             chunk.length = outLen;
-            // 逐块 fromCharCode（大输入一次性 apply 会栈溢出）。
             for (var i = 0; i < chunk.length; i += 0x8000) {
                 out += String.fromCharCode.apply(null, chunk.slice(i, i + 0x8000));
             }
@@ -70,7 +60,6 @@
 
     var blobRegistry = {};
     var blobSeq = 1;
-    // 已解码位图的尺寸表，键为内容键（见 createImageBitmap）。
     var bitmapInfo = {};
 
     function bytesOf(source) {
@@ -82,8 +71,6 @@
         return null;
     }
 
-    // 手动 UTF-8 解码（realm 没有 TextDecoder；只服务 FileLoader 的 text()
-    // 分支，GLTFLoader 主文件走 arrayBuffer）。
     function utf8Decode(bytes) {
         var out = '';
         var i = 0;
@@ -111,7 +98,6 @@
             var part = parts[i];
             var b = bytesOf(part);
             if (!b && typeof part === 'string') {
-                // 极简 UTF-8 编码：加载链只传字节，字符串分支保底。
                 var utf8 = [];
                 for (var k = 0; k < part.length; k++) utf8.push(part.charCodeAt(k) & 0xff);
                 b = new Uint8Array(utf8);
@@ -131,9 +117,6 @@
         this.ok = true;
         this.status = 200;
         this.statusText = 'OK';
-        // wasm-bindgen glue 在 instantiateStreaming 失败回退时读
-        // `response.headers.get('Content-Type')`；本地资产无真实头，恒给
-        // wasm MIME（bytes 长得像 wasm 时语义也对）。
         this.headers = new Headers({ 'Content-Type': 'application/wasm' });
     }
     ResponseShim.prototype.arrayBuffer = function () {
@@ -148,15 +131,10 @@
     ResponseShim.prototype.json = function () {
         return Promise.resolve(JSON.parse(utf8Decode(this.__ocBytes)));
     };
-    // wasm-bindgen glue 的 `module instanceof Response` 分支（glsl_wgsl_compiler
-    // 等 __wbg_load）需要全局 Response 构造器；不注册时 fetch 返回值被当
-    // ArrayBuffer 处理直接 TypeError。与 Request/Headers/Blob 同批注册。
     globalThis.Response = ResponseShim;
 
     globalThis.Blob = Blob;
 
-    // three FileLoader 的 fetch 中断语义:我们的 fetch 同步 resolve,中断
-    // 无处发生,最小形态即可(有 signal 字段 + abort() 存在性)。
     globalThis.AbortController = function AbortController() {
         this.signal = { aborted: false, onabort: null, reason: undefined };
         var signal = this.signal;
@@ -165,8 +143,6 @@
         };
     };
 
-    // Loader 基类做 `typeof AbortSignal.any === 'function'` 特性检测后合并
-    // signal——同步加载下中断无处发生,返回一个静态 signal 即可。
     globalThis.AbortSignal = function AbortSignal() {
         this.aborted = false;
         this.onabort = null;
@@ -184,8 +160,6 @@
         return s;
     };
 
-    // FileLoader r181 走 new Request(url, init) → fetch(request);headers
-    // 用 new Headers(init.headers) 构造。
     globalThis.Headers = function Headers(init) {
         this.map = {};
         if (init) {
@@ -227,9 +201,6 @@
     };
 
     if (!globalThis.URL) globalThis.URL = {};
-    // 返回值必须带真 `blob:` 前缀：three 的 LoaderUtils.resolveURL 对
-    // /^blob:/ 白名单放行，自定义前缀会被当相对路径拼上 resourcePath
-    //（`assets/oc-blob:1`），GLB 全部内嵌贴图 404。
     globalThis.URL.createObjectURL = function (blob) {
         var key = 'blob:oc/' + (blobSeq++);
         blobRegistry[key] = bytesOf(blob) || new Uint8Array(0);
@@ -239,14 +210,6 @@
         delete blobRegistry[key];
     };
 
-    // `new Worker(blobURL)`：同 realm 模拟（DRACOLoader 把「解码器包装 +
-    // worker 函数体」拼成 blob 起 worker）。源码在独立函数作用域里执行：
-    // `onmessage = …` 的隐式全局落到作用域变量，`self` / `postMessage` 指向
-    // worker 侧端点；`self` 以 globalThis 为原型（worker 按名取
-    // `self.Float32Array` 之类的构造器）。两向消息走微任务派发，投递序即
-    // 处理序；消息按结构化克隆语义复制（多个 worker 共收一份 init 配置时，
-    // Emscripten 会把运行时状态挂到配置对象上——共享引用即互相踩踏），
-    // transfer 列表里的 ArrayBuffer 按引用移交。
     function cloneMessage(value, transfer, seen) {
         if (value === null || typeof value !== 'object') return value;
         if (seen.has(value)) return seen.get(value);
@@ -307,13 +270,6 @@
     }
     globalThis.Worker = WorkerShim;
 
-    // WebAssembly 编译改同步：V8 的异步编译靠平台前台任务交付结果，渲染
-    // 循环只跑微任务检查点、不泵消息循环，大模块（draco 解码器）的
-    // instantiate Promise 永不 settle。同步编译后仍经 Promise 交付，帧内
-    // 确定完成；产物与异步路径相同。
-    // 编译产物按内容键缓存：页脚本逐帧重跑，同一模块（每个 Worker 一份
-    // 拷贝）每帧重编译，且永远停在基线层级。Module 不可变，按字节共享与
-    // 重编译等价。
     if (typeof WebAssembly === 'object') {
         var wasmModules = {};
         var compileModule = function (source) {
@@ -347,10 +303,6 @@
         };
     }
 
-    // `<img>` / `new Image()`：只支持引擎镜像的本地资产（批量对齐面把远程
-    // 图片镜像到 cwd 的 `assets/`，URL → 文件名表由入口注入 `__ocAssetMap`）。
-    // 加载是异步的（微任务）——g 系渲染器先赋 `src` 再挂 `onload`，同步派发
-    // 会丢回调。解码尺寸走 `__image_probe`，字节留给 `ctx.drawImage`。
     var IMAGE_OK = typeof __opencatAssetStat === 'function' && typeof __image_probe === 'function';
     function imageAssetPath(src) {
         var url = String(src);
@@ -403,8 +355,6 @@
         get: function () { return this.__ocSrc || ''; },
         set: function (value) {
             this.__ocSrc = String(value);
-            // data URL（heatmap 离屏 canvas 的 toDataURL 产物）：base64
-            // 解码后与文件资产同一条 __image_probe 通道，无需 asset store。
             var dataMatch = /^data:image\/[a-z+.-]+;base64,(.*)$/s.exec(this.__ocSrc);
             if (dataMatch) {
                 if (typeof atob !== 'function') {
@@ -440,8 +390,6 @@
             }
             var bytes = new Uint8Array(len);
             __opencatAssetReadInto(path, bytes);
-            // 绑定层只吃普通数组（Uint8Array 会被当成 map 解码），转换一次
-            // 后缓存，避免每帧 drawImage 重复展开。
             var plain = Array.from(bytes);
             var size = __image_probe(plain);
             if (!size || size.length < 2) {
@@ -457,8 +405,6 @@
         },
     });
     globalThis.Image = ImageElement;
-    // `img instanceof HTMLImageElement` 是图库的常规判断（canvas 出身的
-    // 图源要区分开）；接口面与 Image 同源即可。
     if (!globalThis.HTMLImageElement) globalThis.HTMLImageElement = ImageElement;
     if (globalThis.window) {
         globalThis.window.Image = ImageElement;
@@ -466,9 +412,6 @@
     }
 
 
-    // 解码进会话 surface，返回 surface 形态对象（width/height/getImageData/
-    // __opencatSurface）——与 CanvasTexture 的 image 输入同构，texImage2D 的
-    // 上传链共用一条桥。
     globalThis.createImageBitmap = function (source) {
         var bytes = bytesOf(source);
         if (!bytes) {
@@ -476,9 +419,6 @@
             if (typeof console !== 'undefined' && console.error) console.error(e0.message);
             return Promise.reject(e0);
         }
-        // 按内容寻址：页脚本每帧重放，GLTFLoader 每帧重新解出同一批贴图
-        // 字节。序号 id 会逐帧新建 surface（RGBA 常驻会话表，整片 OOM）；
-        // 内容键让同字节复用同一张已解码 surface，也省掉重复解码。
         var h1 = 0x811c9dc5, h2 = 5381;
         for (var i = 0; i < bytes.length; i++) {
             h1 = Math.imul(h1 ^ bytes[i], 0x01000193);

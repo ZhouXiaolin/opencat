@@ -1,8 +1,6 @@
 (function() {
     var animation = globalThis.__opencatAnimation.animation;
 
-    // CSS Filter color matrix implementations
-    // Based on: https://www.w3.org/TR/filter-effects-1/
 
     function brightnessMatrix(value) {
         var v = value;
@@ -92,8 +90,6 @@
         ];
     }
 
-    // Multiply two 4x5 matrices: result = a * b
-    // Note: order matters! a is applied first, then b
     function multiplyMatrices(a, b) {
         var result = new Array(20);
         for (var i = 0; i < 4; i++) {
@@ -170,7 +166,6 @@
         }
     }
 
-    // Get matrix builder for a filter name
     function getFilterMatrixBuilder(name) {
         name = normalizeFilterName(name);
         switch (name) {
@@ -185,8 +180,6 @@
         }
     }
 
-    // Parse filter string and build combined color matrix
-    // IMPORTANT: Filters are applied in the order they appear in the string
     function buildFilterMatrix(filterStr) {
         if (!filterStr || typeof filterStr !== 'string') {
             return identityMatrix();
@@ -203,14 +196,11 @@
 
             if (isNaN(numValue)) continue;
 
-            // Skip blur - it's handled separately
             if (name === 'blur') continue;
 
             var builder = getFilterMatrixBuilder(name);
             if (builder) {
                 var filterMatrix = builder(numValue);
-                // Apply this filter: new_matrix = filter * current_matrix
-                // This means the filter is applied AFTER the current accumulated effect
                 matrix = multiplyMatrices(filterMatrix, matrix);
             }
         }
@@ -218,7 +208,6 @@
         return matrix;
     }
 
-    // ── Core filter properties (not a plugin) ─────────────────────────
 
     animation.registerProperty('blur', {
         aliases: ['blurSigma'],
@@ -278,10 +267,8 @@
         }
     });
 
-    // Special 'filter' property that parses CSS filter string
     animation.registerProperty('filter', {
         defaultValue: '',
-        // Use custom interpolation function for filter strings
         interpolate: function(fromVal, toVal, progress) {
             return interpolateFilterStrings(fromVal, toVal, progress);
         },
@@ -401,7 +388,6 @@
         }
     }
 
-    // Export matrix functions for renderer use
     globalThis.__opencatAnimation.filterMatrix = {
         brightness: brightnessMatrix,
         contrast: contrastMatrix,

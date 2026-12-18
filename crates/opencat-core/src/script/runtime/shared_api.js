@@ -1,13 +1,7 @@
-// 共有扩展层：HyperFrames 与 opencat 都要用的组合协议机制。
-//
-// 标准 HTML DOM 语义由 `html_std_api.js` 解释；本层只定义两边共有的
-// `data-*` 词汇表与 `window.__timelines` 注册表机制。各框架私有的
-// 事件名与属性在各自的 api.js 文件中叠加。
 (function () {
     'use strict';
     if (globalThis.__ocShared) return;
 
-    // data-* 键名从生成词表取（manifest 第一段注入），本层不写协议字面量。
     var vocab = globalThis.__ocVocab;
     if (!vocab) throw new Error('protocol-vocab.generated.js must load before shared_api.js');
 
@@ -30,8 +24,6 @@
         if (payload[attr.HIDE_AFTER_END] !== undefined && payload[attr.HIDE_AFTER_END] !== null) {
             out[attr.HIDE_AFTER_END] = payload[attr.HIDE_AFTER_END];
         }
-        // 元素增益（语料 `<audio data-volume="0.30">`）：脚本建元从 __attrs
-        // 取，seed 物化的 payload 带 data-volume 键。
         var volume = attrs[attr.VOLUME] !== undefined
             ? parseFloat(attrs[attr.VOLUME])
             : payload[attr.VOLUME];
@@ -43,9 +35,6 @@
         windowObject.__timelines = windowObject.__timelines || {};
     }
 
-    // 通用事件行为：监听表 + 派发。标准 window 事件面（dom_api）与扩展事件
-    // 都走这一份实现，各处不再自维护表——注册/派发语义（快照迭代、单监听
-    // 异常不拖垮派发且留痕）单点收敛在这里。
     function createEventTarget(host) {
         var listeners = {};
         return {
@@ -67,8 +56,6 @@
                         try {
                             fn.call(host, ev);
                         } catch (e) {
-                            // 单监听失败不拖垮派发，但必须留下痕迹，避免逐帧
-                            // 重绘静默失效时无据可查。
                             try {
                                 (globalThis.__ocLogs = globalThis.__ocLogs || []).push(
                                     'event handler ' + ev.type + ' threw: ' + (e && e.stack || e)

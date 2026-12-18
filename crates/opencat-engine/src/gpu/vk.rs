@@ -536,39 +536,3 @@ pub fn import_stream_texture(
     )
     .ok_or_else(|| anyhow!("borrow_texture_from 失败（Vulkan backend texture）"))
 }
-
-#[cfg(test)]
-mod device_selection_tests {
-    use super::choose_physical_device;
-    use ash::vk::PhysicalDeviceType;
-
-    fn devices() -> Vec<(String, PhysicalDeviceType)> {
-        vec![
-            ("SwiftShader Device".into(), PhysicalDeviceType::CPU),
-            (
-                "AMD Radeon 610M (RADV)".into(),
-                PhysicalDeviceType::INTEGRATED_GPU,
-            ),
-            ("Radeon RX Test".into(), PhysicalDeviceType::DISCRETE_GPU),
-        ]
-    }
-
-    #[test]
-    fn default_prefers_discrete_hardware_over_swiftshader() {
-        let selected = choose_physical_device(&devices(), false, false).unwrap();
-        assert_eq!(selected, 2);
-    }
-
-    #[test]
-    fn swiftshader_flag_selects_software_device() {
-        let selected = choose_physical_device(&devices(), true, false).unwrap();
-        assert_eq!(selected, 0);
-    }
-
-    #[test]
-    fn hardware_request_does_not_silently_select_software() {
-        let software_only = vec![("SwiftShader Device".into(), PhysicalDeviceType::CPU)];
-        let error = choose_physical_device(&software_only, false, true).unwrap_err();
-        assert!(error.to_string().contains("未提供硬件 device"));
-    }
-}

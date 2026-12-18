@@ -1,5 +1,3 @@
-// Shared RPC envelope between the main-thread decoder client
-// and the video-decode worker.
 
 export type VideoPreviewQuality = 'scrubbing' | 'realtime' | 'exact';
 
@@ -9,7 +7,6 @@ export interface VideoSourceMeta {
   durationSecs: number | null;
 }
 
-// ── Requests (main → worker) ──
 
 export interface PrepareRequest {
   type: 'prepare';
@@ -46,7 +43,6 @@ export type WorkerRequest =
   | PrefetchFrameRequest
   | ReleaseRequest;
 
-// ── Responses (worker → main) ──
 
 export interface PrepareResponse {
   type: 'prepare';

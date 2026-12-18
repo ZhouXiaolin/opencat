@@ -1,7 +1,3 @@
-// Web Worker that owns web-demuxer packet tables and WebCodecs frame decode.
-// Realtime preview keeps a small sliding cache ahead of the playhead with one
-// persistent VideoDecoder session per asset. Exact/scrubbing requests still use
-// finite keyframe-based slices so export and seek accuracy stay deterministic.
 
 /// <reference lib="webworker" />
 /// <reference lib="dom" />
@@ -42,11 +38,6 @@ const OUTPUT_WAIT_TIMEOUT_MS = 2500;
 const DECODE_QUEUE_HIGH_WATER = 12;
 const CACHE_HIT_TOLERANCE_US = 50_000;
 const CACHE_BEHIND_TARGET_US = 250_000;
-// Keyframe-seek path cache cap per asset. Only random-access scrubbing lands
-// here now — exact export reuses the realtime session's bounded sliding
-// window. Keep this small: it once parked 90 native VideoFrames (SHM the
-// JS-heap probes can't see) per asset and OOM-killed the whole-movie export
-// at 1080p.
 const MAX_CACHED_FRAMES_PER_ASSET = 8;
 const DECODE_SLICE_LOOKAHEAD_CHUNKS = 16;
 const DECODE_YIELD_CHUNK_INTERVAL = 32;
@@ -272,11 +263,6 @@ async function handleGetFrame(req: GetFrameRequest): Promise<void> {
 
   const targetUs = requestTargetUs(st, req.timeSecs);
   if (req.quality !== 'scrubbing') {
-    // A backwards target forces the realtime session to rebuild and re-decode
-    // a whole GOP; with sibling assets decoding concurrently the rebuilt
-    // session can miss its prime deadline and skip decoder outputs (observed:
-    // PTS 766667 → 1200000 with nothing between). The keyframe-seek path is
-    // slow (~0.5 s) but reliable, and backwards reuse is rare.
     const session = st.realtime;
     const backwards = !!session && !session.closed
       && targetUs < session.targetUs - CACHE_HIT_TOLERANCE_US;
@@ -285,12 +271,6 @@ async function handleGetFrame(req: GetFrameRequest): Promise<void> {
       return;
     }
 
-    // Exact export marches forward through time, so the kept-alive realtime
-    // session is the right decode engine for it too: its bounded 24-frame
-    // window prefetches the upcoming frames (pump cost ~decoder throughput)
-    // where the keyframe-seek path re-decoded a whole x264 GOP (~0.5 s) every
-    // time its small cache ran dry. strict keeps frame matching exact — the
-    // render loop waits for the pump rather than accepting a stale frame.
     try {
       const frame = await getRealtimeFrameAtTime(st, targetUs, true);
       if (frame) {
@@ -375,12 +355,6 @@ function requestTargetUs(st: AssetState, timeSecs: number): number {
     : requestedUs;
 }
 
-// A target inside the stream tail band can never be produced exactly:
-// maxPtsUs is DTS-based and overshoots the last decodable PTS by up to the
-// B-frame reorder depth, so e.g. a plan asking for the frozen last frame
-// (target == maxPtsUs) has no exact frame to hit. Serve the nearest cached
-// frame (tail freeze) instead of burning a prime timeout on a wait that
-// always fails.
 function cloneTailCachedFrame(st: AssetState, targetUs: number): VideoFrame | null {
   const frameDur = st.realtime?.frameDurationUs ?? estimateFrameDurationUs(st);
   if (targetUs <= st.maxPtsUs - frameDur) return null;
@@ -415,16 +389,9 @@ async function getRealtimeFrameAtTime(
   trimRealtimeCache(st, targetUs);
   startRealtimePump(st, true);
 
-  // strict (exact export): the renderer can outrun the decoder (5 ms/frame
-  // render vs ~33 ms/frame soft decode), so once the lookahead window runs
-  // dry every miss must wait for the pump instead of falling back to a stale
-  // neighbour frame — a 1-2 frame time offset is visible garbage.
   if (strict || reset || !hadSession || session.outputCount === 0) {
     const primed = await waitForRealtimeFrame(st, targetUs, REALTIME_PRIME_TIMEOUT_MS);
     if (primed) return primed;
-    // null from a strict wait means the frame is unreproducible in this
-    // session (feed is forward-only) — restart from a keyframe, which is
-    // slower but always lands the exact frame.
     if (strict) {
       closeRealtimeSession(st);
       return getFrameAtTime(st, targetUs, 'exact');
@@ -446,8 +413,6 @@ function shouldResetRealtimeSession(st: AssetState, targetUs: number): boolean {
     session.frameDurationUs * REALTIME_CACHE_HIGH_WATER_FRAMES,
   );
   if (targetUs < session.keyTimeUs - CACHE_HIT_TOLERANCE_US) return true;
-  // The pump only ever feeds forward (nextChunkIdx is monotonic), so a
-  // backwards target can never be decoded by this session — restart it.
   if (targetUs < session.targetUs - CACHE_HIT_TOLERANCE_US) return true;
   return Math.abs(targetUs - session.targetUs) > resetDistanceUs;
 }
@@ -459,10 +424,6 @@ function ensureRealtimeSession(
   const needsReset = shouldResetRealtimeSession(st, targetUs);
   if (needsReset) {
     closeRealtimeSession(st);
-    // Keep st.frameCache: cached VideoFrames outlive the decoder session,
-    // and dropping them here re-decodes the whole slice after every
-    // keyframe-seek fallback (each exact miss would cost a full re-decode).
-    // trimRealtimeCache(targetUs) still bounds the cache window.
   }
 
   if (st.realtime && !st.realtime.closed) {
@@ -579,10 +540,6 @@ async function pumpRealtimeWindow(
     const aheadFrames = realtimeAheadFrameCount(st, session.targetUs);
     if (aheadFrames >= REALTIME_CACHE_HIGH_WATER_FRAMES) break;
 
-    // Feed cap: stop at targetUs+margin+lookahead instead of chasing the
-    // end of stream. Unbounded feeding with concurrent sibling decoders
-    // overloads the soft decoder — it stalls around frame ~23 and then
-    // resumes dozens of frames late (prime timeouts, skipped outputs).
     const keyIdx = keyChunkIndexAtTime(st.chunks, session.keyTimeUs);
     const feedCapIdx = keyIdx >= 0
       ? decodeSliceEndIndex(
@@ -629,11 +586,6 @@ async function waitForRealtimeFrame(
     await yieldToDecoder();
   }
   if (realtimeFedPastTarget(st, targetUs)) {
-    // The pump feeds forward only: once the decoder has consumed the whole
-    // target window without producing this frame (soft-decoder drops a
-    // reorder group under load, or the cache window trimmed it), this
-    // session can never serve it. Signal the caller to restart from a
-    // keyframe instead of returning a stale neighbour frame.
     return null;
   }
   return cloneCachedFrame(st, targetUs, Math.max(CACHE_HIT_TOLERANCE_US, estimateFrameDurationUs(st)));

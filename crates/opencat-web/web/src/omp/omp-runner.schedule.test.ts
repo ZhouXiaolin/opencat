@@ -1,26 +1,9 @@
-/**
- * Web OMP runner 调度合同定点验证（批次 D 专项，非常设门）：
- *
- * 用真实 Worker 池（Bun worker = 真线程 + 真 SAB futex）跑 runner，
- * 覆盖 static / dynamic(1) / dynamic(chunk) / 无子句 / num_threads 上限
- * / overflow fallback / rowerr fallback / 团队大小重建，逐帧输出与独立
- * 串行参考逐位比对，并经 console 面包屑观测实际池 worker 数不超
- * num_threads 请求。
- *
- * 协议合同对位 protocol.rs bundle IIFE：行产出 = [nSlots, nOvals] 头 +
- * slots 四元组 + ovals 七元组；每行精确消费 2 个 PRNG（stride=2）。
- * 行数学全用整数，规避跨 realm 浮点差异话题。
- */
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ompExecute } from './omp-runner';
 
-// ── Bun 环境替身：runner 的 worker 池用 Blob URL 起 realm（浏览器合同），
-// Bun 1.3 不支持（BuildMessage: Blob URL is missing）。替身 = 构造 Blob
-// 时同步捕获引导串 → 落地临时文件 → createObjectURL 返回文件路径
-// （Bun Worker 接受绝对路径）。只影响本测试进程。
 const RealBlob = Blob;
 class TestBlob extends RealBlob {
   src: string;
@@ -39,7 +22,6 @@ URL.createObjectURL = ((obj: Blob): string => {
 }) as typeof URL.createObjectURL;
 URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL;
 
-// ── console 面包屑捕获（runner 的唯一可观测面）──
 const logs: string[] = [];
 const origInfo = console.info.bind(console);
 console.info = (...args: unknown[]) => {
@@ -55,9 +37,6 @@ const workerCountFrom = (lines: string[], tag: string): number => {
   return Number(m![1]);
 };
 
-// ── 合成 bundle（protocol.rs IIFE 同合同）──
-// caps = (w, h, k)：h = 行数，k = 每行 oval 数（k 漂移 → 行段长度漂移，
-// 驱动 overflow fallback；k=9 且 y=5 → 行体抛错，驱动 errRow fallback）。
 const SRC = `(function () {
   let W = 0, H = 0, K = 1;
   let __ocPrngBuf = null, __ocPrngCur = 0;
@@ -88,7 +67,6 @@ function makePrng(): Float64Array {
   return prng;
 }
 
-/** 独立串行参考：主 realm 直接逐行跑同一 bundle（runner runSerial 同构）。 */
 function serialRef(k: number): Float64Array {
   const inst = new Function(`return ${SRC}`)();
   inst.__ocSetCaps(192, ROWS, k);
@@ -127,7 +105,6 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Sched = { staticFlag: boolean; chunk: number; numThreads: number | null };
 
-/** 一次串行量测帧（每 key 首帧）+ 轮询到池真正派发，返回各帧输出。 */
 async function driveToPool(key: string, k: number, sched: Sched, maxTries = 80): Promise<{ outs: Float64Array[]; lines: string[] }> {
   const mark = logs.length;
   const prng = makePrng();
@@ -236,8 +213,6 @@ describe('omp-runner 调度合同（批次 D 定点）', () => {
   });
 
   it('overflow fallback：行段超槽 → 当帧串行 + 扩表重建，输出不变', async () => {
-    // 帧 1 用 k=1 量测（rowStride 定为 13）；帧 2 起 k=3（行段 27 > 13）
-    // → worker 置 overflow → 当帧串行 + 重建；帧 3+ 走新池。
     const ref1 = serialRef(1);
     const ref3 = serialRef(3);
     const mark = logs.length;
@@ -245,7 +220,6 @@ describe('omp-runner 调度合同（批次 D 定点）', () => {
     const call = (k: number) =>
       ompExecute(SRC, 'sched/overflow', JSON.stringify([192, ROWS, k]), [], [], prng, false, 1, null);
     expectEq(call(1), ref1, 'overflow measure frame');
-    // 等池就绪并完成一次 k=1 派发（建立 announced 基线）。
     for (let i = 0; i < 80; i++) {
       const before = logs.length;
       const out = call(1);
@@ -258,8 +232,6 @@ describe('omp-runner 调度合同（批次 D 定点）', () => {
     const out2 = call(3); // 越顶帧 → overflow fallback 串行
     expectEq(out2, ref3, 'overflow fallback frame');
     expect(logsSince(mark).some((l) => l.includes('[ompw] fallback overflow=1'))).toBe(true);
-    // 恢复判据：重建池（rowStride=83 ≥ 27）真正派发的帧——新池的
-    // first dispatch 行 + 该帧无新 fallback。
     const afterFallback = logs.length;
     let recovered = false;
     for (let i = 0; i < 80; i++) {
@@ -274,8 +246,6 @@ describe('omp-runner 调度合同（批次 D 定点）', () => {
       await sleep(25);
     }
     expect(recovered).toBe(true);
-    // 重建池再派发：announced 每池一行 → fallback 后新池必然再打一行
-    // first dispatch（fallback 重建路径成功时不打 respawned 行）。
     expect(logs.slice(afterFallback).filter((l) => l.includes('[ompw] first dispatch')).length).toBeGreaterThanOrEqual(1);
   });
 
@@ -294,11 +264,8 @@ describe('omp-runner 调度合同（批次 D 定点）', () => {
       }
       await sleep(25);
     }
-    // k=9 帧：worker 行体抛错 → errRow → 串行重跑同抛（上层 core 毒化跑
-    // 原循环，输出由构造保证）。runner 合同 = 错误上抛，不静默半应用。
     expect(() => call(9)).toThrow('boom row');
     expect(logs.some((l) => l.includes('errRow=5'))).toBe(true);
-    // 恢复：单次错误不毒化，健康帧重建池后照常并行且输出一致。
     let recovered = false;
     for (let i = 0; i < 80; i++) {
       const before = logs.length;

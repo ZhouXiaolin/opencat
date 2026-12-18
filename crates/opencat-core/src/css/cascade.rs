@@ -103,6 +103,9 @@ fn match_rules_inner(
     ctx: &SelectorContext<'_>,
     want_marker: bool,
 ) -> Vec<AppliedDeclaration> {
+    if want_marker && !sheet.marker_any {
+        return Vec::new();
+    }
     let classes: ahash::HashSet<&str> = class_name.split_whitespace().collect();
     let mut out: Vec<AppliedDeclaration> = Vec::new();
     for rule in &sheet.rules {
@@ -112,6 +115,7 @@ fn match_rules_inner(
             .zip(&rule.splits)
             .any(|(sel, split)| {
                 selector_has_marker(sel) == want_marker
+                    && subject_split_possible(split, &classes, element_id, tag, ctx.tag_aliases)
                     && selector_matches(split, &classes, element_id, tag, ctx)
             })
         {
@@ -240,6 +244,44 @@ pub(crate) fn split_selector(selector: &Selector<'static>) -> SelectorSplit {
     }
     compounds.push(current);
     (compounds, combinators)
+}
+
+fn subject_split_possible(
+    split: &SelectorSplit,
+    classes: &ahash::HashSet<&str>,
+    element_id: &str,
+    tag: &str,
+    aliases: &[&str],
+) -> bool {
+    let Some(subject) = split.0.first() else {
+        return true;
+    };
+    for comp in subject {
+        match comp {
+            Component::LocalName(name) => {
+                let n: &str = name.lower_name.as_ref();
+                let hit = tag == n
+                    || (tag == "text" && n == "span")
+                    || (tag == "image" && n == "img")
+                    || aliases.contains(&n);
+                if !hit {
+                    return false;
+                }
+            }
+            Component::ID(id) => {
+                if element_id != id.0.as_ref() {
+                    return false;
+                }
+            }
+            Component::Class(name) => {
+                if !classes.contains(name.0.as_ref()) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 fn selector_matches(

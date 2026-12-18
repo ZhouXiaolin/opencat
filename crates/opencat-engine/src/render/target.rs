@@ -53,6 +53,9 @@ pub trait RenderTarget {
     fn consumes_gpu_streams(&self) -> bool {
         false
     }
+    fn pixels_are_deferred(&self) -> bool {
+        true
+    }
 }
 
 /// 工厂产物（`Box<dyn RenderTarget>`）直接当 target 用：StreamRunner 的
@@ -71,6 +74,9 @@ impl RenderTarget for Box<dyn RenderTarget> {
     }
     fn consumes_gpu_streams(&self) -> bool {
         (**self).consumes_gpu_streams()
+    }
+    fn pixels_are_deferred(&self) -> bool {
+        (**self).pixels_are_deferred()
     }
 }
 
@@ -155,7 +161,6 @@ pub struct CpuRenderTarget {
     media_ctx: MediaContext,
     surface_w: u32,
     surface_h: u32,
-    pending: Option<Vec<u8>>,
     px_recycle: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
 }
 
@@ -181,7 +186,6 @@ impl CpuRenderTarget {
             media_ctx,
             surface_w: width,
             surface_h: height,
-            pending: None,
             px_recycle: None,
         })
     }
@@ -251,11 +255,11 @@ impl RenderTarget for CpuRenderTarget {
                 t_end.as_secs_f64() * 1e3,
             );
         }
-        Ok(self.pending.replace(rgba))
+        Ok(Some(rgba))
     }
 
-    fn drain(&mut self) -> Result<Option<Vec<u8>>> {
-        Ok(self.pending.take())
+    fn pixels_are_deferred(&self) -> bool {
+        false
     }
 
     fn set_pixel_recycle(&mut self, rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>) {
@@ -535,6 +539,7 @@ impl StreamRunner {
                         if let Some(rx) = px_recycle {
                             target.set_pixel_recycle(Some(rx));
                         }
+                        let deferred = target.pixels_are_deferred();
                         let mut pump = FramePump::default();
                         let sum_timing = opencat_core::env::flag("OC_FRAME_TIMING");
                         let mut w_idle = 0.0f64;
@@ -567,11 +572,16 @@ impl StreamRunner {
                             };
                             match target.execute(job) {
                                 Ok(px) => {
-                                    if let Some((out_label, px)) = pump.after_execute(
-                                        label,
-                                        kind == FrameKind::Warmup,
-                                        px,
-                                    ) {
+                                    let emitted = if deferred {
+                                        pump.after_execute(
+                                            label,
+                                            kind == FrameKind::Warmup,
+                                            px,
+                                        )
+                                    } else {
+                                        px.map(|px| (label, px))
+                                    };
+                                    if let Some((out_label, px)) = emitted {
                                         let ts = sum_timing.then(std::time::Instant::now);
                                         let sent = tx_px.send((out_label, px));
                                         if let Some(ts) = ts {
@@ -583,7 +593,7 @@ impl StreamRunner {
                                         }
                                     }
                                     if kind == FrameKind::Last {
-                                        if pump.pending().is_some() {
+                                        if deferred && pump.pending().is_some() {
                                             if let Ok(Some(px)) = target.drain() {
                                                 if let Some((out_label, px)) = pump.after_drain(px) {
                                                     let _ = tx_px.send((out_label, px));
@@ -612,7 +622,8 @@ impl StreamRunner {
                         }
                         // 帧通道关闭（finish）而本 lane 未收过 Last：
                         // 序列末帧像素还在 pending 里，补发后退出。
-                        if pump.pending().is_some()
+                        if deferred
+                            && pump.pending().is_some()
                             && let Ok(Some(px)) = target.drain()
                             && let Some((out_label, px)) = pump.after_drain(px)
                         {

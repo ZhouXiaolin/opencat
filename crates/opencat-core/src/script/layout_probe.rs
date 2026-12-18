@@ -590,9 +590,10 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
                     e.element.style.id.as_str(),
                     &scope.source_ids,
                 ) {
-                    KeyReuse::Fallback => false,
+                    KeyReuse::Fallback | KeyReuse::Trace => {
+                        delta_paint_only(&e.mutations, &mutations, key)
+                    }
                     KeyReuse::ForeignNoise => true,
-                    KeyReuse::Trace => delta_paint_only(&e.mutations, &mutations, key),
                 }
             }),
         };
@@ -629,6 +630,7 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
                         e.element.style.id.as_str(),
                         &scope.source_ids,
                     ) == KeyReuse::Fallback
+                        && !delta_paint_only(&e.mutations, &mutations, key)
                     {
                         fallback = true;
                         break;

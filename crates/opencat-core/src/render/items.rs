@@ -14,8 +14,8 @@ use crate::media::VideoFrameRequest;
 use crate::probe::catalog::{PreparedResourceCatalog, VideoInfoMeta};
 use crate::render::builder::DrawOpBuilder;
 use crate::style::{
-    BackgroundFill, BackgroundImage, BackgroundImageSize, BorderRadius, BorderStyle, ColorToken,
-    ObjectFit, ObjectPosition, RadialExtent, RadialShape,
+    ArbitraryGradient, BackgroundFill, BackgroundImage, BackgroundImageSize, BorderRadius,
+    BorderStyle, ColorToken, ObjectFit, ObjectPosition, RadialExtent, RadialShape,
 };
 
 use super::RenderError;
@@ -716,7 +716,51 @@ pub(crate) fn paint_background_box(
             draw_background_image(builder, catalog, image, bounds, border_radius, blend_mode);
             continue;
         }
-        let tile = layer_tile_rect(background, rect).unwrap_or(rect);
+        let tile = layer_tile_rect(background, rect);
+        if let Some(tile) = tile {
+            let rep = match background {
+                BackgroundFill::ArbitraryGradient {
+                    gradient: ArbitraryGradient::LinearGradient { bg_repeat, .. },
+                } => bg_repeat.unwrap_or([true, true]),
+                _ => [true, true],
+            };
+            let (tw, th) = (tile.width() as f32, tile.height() as f32);
+            if (rep[0] || rep[1]) && tw > 0.0 && th > 0.0 {
+                let span = |anchor: f32, step: f32, start: f32, extent: f32, repeat: bool| {
+                    if !repeat {
+                        return (anchor, 1usize);
+                    }
+                    let first = anchor - ((anchor - start) / step).ceil() * step;
+                    let count = ((start + extent - first) / step).ceil().max(1.0) as usize;
+                    (first, count)
+                };
+                let (x0, nx) = span(tile.x0 as f32, tw, bounds.x, bounds.width, rep[0]);
+                let (y0, ny) = span(tile.y0 as f32, th, bounds.y, bounds.height, rep[1]);
+                if nx.saturating_mul(ny) <= MAX_BACKGROUND_TILES {
+                    builder.push(DrawOp::Save);
+                    clip_bounds(builder, bounds, border_radius);
+                    for row in 0..ny {
+                        for col in 0..nx {
+                            let t = kurbo_rect_xywh(
+                                x0 + col as f32 * tw,
+                                y0 + row as f32 * th,
+                                tw,
+                                th,
+                            );
+                            let paint_spec = background_fill_to_paint_spec(background, t, blend_mode);
+                            let paint_id = builder.intern_paint(paint_spec);
+                            builder.push(DrawOp::Rect {
+                                rect: rect_to_rect4(t),
+                                paint: paint_id,
+                            });
+                        }
+                    }
+                    builder.push(DrawOp::Restore);
+                    continue;
+                }
+            }
+        }
+        let tile = tile.unwrap_or(rect);
         let paint_spec = background_fill_to_paint_spec(background, tile, blend_mode);
         let paint_id = builder.intern_paint(paint_spec);
         if has_radius && tile == rect {

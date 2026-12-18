@@ -395,19 +395,33 @@ pub fn apply_property(
         }
         Property::BackgroundImage(images) => {
             for image in images {
-                if let Some(fill) = image_to_fill(image) {
+                if let Some(mut fill) = image_to_fill(image) {
+                    if let Some(parts) = style.bg_position {
+                        gradient_set_position(&mut fill, &parts);
+                    }
+                    if let Some(rep) = style.bg_repeat {
+                        gradient_set_repeat(&mut fill, rep);
+                    }
                     style.background_layers.push(fill);
                 }
             }
         }
         Property::BackgroundPosition(positions) => {
             if let Some(position) = positions.first() {
-                style.bg_position = Some(bg_position_parts(position));
+                let parts = bg_position_parts(position);
+                style.bg_position = Some(parts);
+                for layer in &mut style.background_layers {
+                    gradient_set_position(layer, &parts);
+                }
             }
         }
         Property::BackgroundRepeat(repeats) => {
             if let Some(repeat) = repeats.first() {
-                style.bg_repeat = Some(bg_repeat_axes(repeat));
+                let axes = bg_repeat_axes(repeat);
+                style.bg_repeat = Some(axes);
+                for layer in &mut style.background_layers {
+                    gradient_set_repeat(layer, axes);
+                }
             }
         }
         Property::BackgroundClip(v, _) => {
@@ -1605,6 +1619,7 @@ fn linear_to_fill(
             position: None,
             position_px: None,
             size_pct: None,
+            bg_repeat: None,
         },
     })
 }
@@ -1843,19 +1858,38 @@ fn lp_split(lp: &LengthPercentage) -> (f32, f32) {
     }
 }
 
+fn gradient_set_position(fill: &mut crate::style::BackgroundFill, parts: &[[f32; 2]; 2]) {
+    if let crate::style::BackgroundFill::ArbitraryGradient {
+        gradient:
+            ArbitraryGradient::LinearGradient {
+                position,
+                position_px,
+                ..
+            },
+    } = fill
+    {
+        *position = Some([parts[0][0], parts[1][0]]);
+        *position_px = Some([parts[0][1], parts[1][1]]);
+    }
+}
+
+fn gradient_set_repeat(fill: &mut crate::style::BackgroundFill, rep: [bool; 2]) {
+    if let crate::style::BackgroundFill::ArbitraryGradient {
+        gradient: ArbitraryGradient::LinearGradient { bg_repeat, .. },
+    } = fill
+    {
+        *bg_repeat = Some(rep);
+    }
+}
+
 fn apply_shorthand_box(fill: &mut crate::style::BackgroundFill, bg: &Background) {
     use crate::style::ArbitraryGradient;
-    use lightningcss::properties::background::{BackgroundRepeatKeyword, BackgroundSize};
+    use lightningcss::properties::background::BackgroundSize;
 
     if let crate::style::BackgroundFill::Image { image } = fill {
         image.size = bg_image_size(&bg.size);
         image.position = bg_position_parts(&bg.position);
         image.repeat = bg_repeat_axes(&bg.repeat);
-        return;
-    }
-    if !matches!(bg.repeat.x, BackgroundRepeatKeyword::NoRepeat)
-        || !matches!(bg.repeat.y, BackgroundRepeatKeyword::NoRepeat)
-    {
         return;
     }
     let crate::style::BackgroundFill::ArbitraryGradient {
@@ -1865,12 +1899,16 @@ fn apply_shorthand_box(fill: &mut crate::style::BackgroundFill, bg: &Background)
                 position,
                 position_px,
                 size_pct,
+                bg_repeat,
                 ..
             },
     } = fill
     else {
         return;
     };
+
+    let rep = bg_repeat_axes(&bg.repeat);
+    *bg_repeat = (rep != [true, true]).then_some(rep);
 
     if let BackgroundSize::Explicit { width, height } = &bg.size {
         let mut pct = [0.0f32; 2];
@@ -1894,8 +1932,10 @@ fn apply_shorthand_box(fill: &mut crate::style::BackgroundFill, bg: &Background)
     }
 
     let [x, y] = bg_position_parts(&bg.position);
-    *position = Some([x[0], y[0]]);
-    *position_px = Some([x[1], y[1]]);
+    if x != [0.0, 0.0] || y != [0.0, 0.0] || rep != [true, true] {
+        *position = Some([x[0], y[0]]);
+        *position_px = Some([x[1], y[1]]);
+    }
 }
 
 pub fn background_from_css(

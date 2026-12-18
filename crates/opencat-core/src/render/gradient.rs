@@ -55,7 +55,11 @@ pub(crate) fn layer_tile_rect(fill: &crate::style::BackgroundFill, rect: Rect) -
     else {
         return None;
     };
-    let pos = position.as_ref()?;
+    if position.is_none() && position_px.is_none() {
+        return None;
+    }
+    let pos = position.unwrap_or([0.0, 0.0]);
+    let off = position_px.unwrap_or([0.0, 0.0]);
     let (bw, bh) = (rect.width() as f32, rect.height() as f32);
     let (w, h) = match (size_pct, size) {
         (Some([sx, sy]), Some([px, py])) => (bw * sx + px, bh * sy + py),
@@ -66,7 +70,6 @@ pub(crate) fn layer_tile_rect(fill: &crate::style::BackgroundFill, rect: Rect) -
     if w <= 0.0 || h <= 0.0 {
         return None;
     }
-    let off = position_px.unwrap_or([0.0, 0.0]);
     let x0 = rect.x0 + f64::from((bw - w) * pos[0] + off[0]);
     let y0 = rect.y0 + f64::from((bh - h) * pos[1] + off[1]);
     Some(Rect::new(x0, y0, x0 + f64::from(w), y0 + f64::from(h)))
@@ -313,9 +316,10 @@ pub(crate) fn arbitrary_gradient_to_shader_spec(
             repeat,
             size_pct,
             position,
+            position_px,
             ..
         } => {
-            let size = if position.is_some() {
+            let size = if position.is_some() || position_px.is_some() {
                 None
             } else {
                 match (size_pct, size) {

@@ -744,11 +744,7 @@ fn apply_bg_position_to_layers(style: &mut crate::style::NodeStyle, css: &str) {
             pos[i] = 1.0;
         }
     }
-    let px_pair = if pos_px.iter().all(Option::is_some) {
-        Some([pos_px[0].unwrap(), pos_px[1].unwrap()])
-    } else {
-        None
-    };
+    let px_pair = [pos_px[0].unwrap_or(0.0), pos_px[1].unwrap_or(0.0)];
     for layer in &mut style.background_layers {
         if let crate::style::BackgroundFill::Image { image } = layer {
             image.position = [0, 1].map(|i| [pos[i], pos_px[i].unwrap_or(0.0)]);
@@ -761,11 +757,8 @@ fn apply_bg_position_to_layers(style: &mut crate::style::NodeStyle, css: &str) {
                 ..
             } = gradient
             {
-                if let Some(pair) = px_pair {
-                    *position_px = Some(pair);
-                } else {
-                    *position = Some(pos);
-                }
+                *position = Some(pos);
+                *position_px = Some(px_pair);
             }
         }
     }

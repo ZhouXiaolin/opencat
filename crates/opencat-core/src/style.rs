@@ -902,6 +902,8 @@ pub enum ArbitraryGradient {
         position_px: Option<[f32; 2]>,
         #[serde(rename = "sizePct", default, skip_serializing_if = "Option::is_none")]
         size_pct: Option<[f32; 2]>,
+        #[serde(rename = "bgRepeat", default, skip_serializing_if = "Option::is_none")]
+        bg_repeat: Option<[bool; 2]>,
     },
     #[serde(rename = "radial")]
     RadialGradient {
@@ -958,6 +960,7 @@ impl std::hash::Hash for ArbitraryGradient {
                 position,
                 position_px,
                 size_pct,
+                bg_repeat,
             } => {
                 if let Some(a) = angle_deg {
                     a.to_bits().hash(state);
@@ -982,6 +985,10 @@ impl std::hash::Hash for ArbitraryGradient {
                 if let Some(s) = size_pct {
                     s[0].to_bits().hash(state);
                     s[1].to_bits().hash(state);
+                }
+                if let Some(r) = bg_repeat {
+                    r[0].hash(state);
+                    r[1].hash(state);
                 }
             }
             ArbitraryGradient::RadialGradient {

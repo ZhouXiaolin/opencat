@@ -4,12 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-# JS 运行时切换面转发（opencat-engine 同名 feature；default V8）。
-# 切 quickjs = --no-default-features --features js-quickjs（feature 互斥
-# 无法在 cargo 语法内表达，双开会被 engine 的 compile_error 拒编译）。
 default = ["js-v8"]
 js-v8 = ["opencat-engine/js-v8"]
-js-quickjs = ["opencat-engine/js-quickjs"]
 profile = ["opencat-core/profile"]
 
 [dependencies]
@@ -38,5 +34,3 @@ path = "src/bin/opencat-frames.rs"
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 rodio = "0.22.2"
 
-# 预览器不认识 Skia，也不认识原生图形 API（GL/Metal/EGL）——窗口的图形
-# 上下文、Skia 后端、每帧 surface 全在 `opencat_engine::present` 里。

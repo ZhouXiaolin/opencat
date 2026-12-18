@@ -4,39 +4,24 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-# JS 运行时切换面（默认 V8）。omp worker 工厂（omp/{v8_team,rq_team}::
-# global_team）与主 realm（script/v8.rs V8JsContext / script/quickjs.rs
-# RqJsContext）都按 feature 选实现：
-#   js-v8      = rusty_v8（现状，default）
-#   js-quickjs = rquickjs（RqWorker + RqJsContext，团队/调度/协议零改动）
-# 切换 = --no-default-features --features js-quickjs（互斥由 js_context.rs
-# 的 compile_error 钉死；opencat 顶层有同名转发 feature，同姿势）。
 default = ["js-v8"]
-js-v8 = ["dep:v8"]
-js-quickjs = ["dep:rquickjs"]
+js-v8 = []
 
 [lib]
 path = "src/lib.rs"
 
 [dependencies]
 opencat-core = { path = "../opencat-core" }
-# GL 函数面（WebGL 同名 API 形状）：离屏会话、合成器、GPU 命令流执行器
-# 共用一份 glow 上下文，会话建立时构建一次。
 glow = "0.13.1"
-# 0.23 pinned: cosmic-text 0.19.0 (latest) still requires fontdb 0.23
 fontdb = "0.23.0"
 anyhow.workspace = true
 flume.workspace = true
 rayon.workspace = true
-# @omp 提取期变换前端（标注定位 / ScopeTree 自由标识符分析 / span 级重写）。
-# 版本与 opencat-core 的 jsx_transform 同批（lockstep 0.153.0）。
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
 oxc_parser.workspace = true
 oxc_semantic.workspace = true
 oxc_span.workspace = true
-# @omp halftone 原生实现的超越函数（musl fdlibm 血统，V8 ieee754.cc
-# 同源；OC_OMP_VERIFY 对拍 sin/cos/exp ≤1 ulp、hypot ≤2 ulp）。
 libm = "0.2"
 image = { version = "0.25.10", features = ["webp"] }
 resvg = { path = "../../vendor/resvg/crates/resvg", default-features = false, features = [
@@ -48,38 +33,22 @@ tracing = "0.1"
 num_cpus = "1.17.0"
 dirs = "7.0.0"
 
-# Host-owned resource probing (issue #40)
 imagesize = "=0.15.0"
 nom-exif = "=3.8.0"
 
-# 9.x tracks FFmpeg 9 headers (system libavcodec 63.x); 8.1.0 reads removed
-# AVCodec fields (pix_fmts/sample_fmts/ch_layouts) and fails to compile.
 ffmpeg-next = "9.0.0"
-# V8 is the engine's script backend (was rquickjs). The crate links a
-# prebuilt V8 (no source build on this machine) and pulls in the
-# `use_custom_libcxx` libc++ ABI match for the prebuilt binary.
-v8 = { version = "152.2.0", optional = true, features = ["use_custom_libcxx"] }
-rquickjs = { version = "0.14.0", optional = true, features = ["futures"] }
+v8 = { version = "152.2.0", features = ["use_custom_libcxx"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "socks"] }
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "fs"] }
 pollster = "1.0.1"
 wgpu = "30.0.1"
-# Vulkan 载入与设备创建（gpu::vk），用于当前 Linux/Windows 离线 Engine。
-# ash 0.38 的句柄模型与 API 与旧版不同，改版要核对 src/gpu/vk.rs。
 ash = "0.38"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Linux 原生 EGL 预览/诊断适配器的运行时加载（无需 pkg-config 构建依赖）。
-# 离线 WebGL2 使用 ANGLE；EGL 预览不构成 Engine GPU backend。
 khronos-egl = { version = "6", features = ["dynamic"] }
-# `vulkan` 启用 Skia Vulkan backend，供当前 Linux 离线 Engine 合成使用。
-# 这组 feature 恰好命中 rust-skia 官方预编译包
-# `x86_64-unknown-linux-gnu-egl-ganesh-gl-jpegd-jpege-pdf-skottie-svg-textlayout-vulkan-wayland-webpd-webpe-x11`
-# （见 ~/.zshrc 的 SKIA_BINARIES_URL），改 feature 会让 skia-bindings
-# 回退到全量源码编译，所以不要增删这里的 feature。
 skia-safe = { version = "0.153.3", features = [
     "binary-cache",
     "embed-icudtl",
@@ -100,25 +69,11 @@ skia-safe = { version = "0.153.3", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "0.27.0"
 foreign-types = "0.5.0"
-# MTLDevice/MTLCommandQueue（gpu/metal.rs）。
 metal = "0.33.0"
-# No `skottie`: rust-skia ships no prebuilt binaries with Skottie for
-# x86_64-apple-darwin (only Linux), which would force a full Skia source
-# build. Native Lottie is disabled on macOS for now — see
-# `executor::EngineDrawExecutor::ensure_lottie_animations`.
 skia-safe = { version = "0.153.3", features = ["ganesh", "metal", "binary-cache"] }
 core-graphics-types = "0.2.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# No `skottie` — rust-skia publishes no prebuilt windows-msvc binaries with
-# Skottie (only linux/egl), which would force a full Skia source build.
-# Native Lottie is disabled on Windows too — see
-# `render::executor::EngineDrawExecutor::ensure_lottie_animations`.
-# Vulkan backend：Windows 预编译包
-# `b7f043e0b1e2a850e702-x86_64-pc-windows-msvc-ganesh-jpegd-jpege-pdf-textlayout-vulkan`
-# 无 GL 符号。WebGL2 仍由 ANGLE 提供 GL 调用面，Skia 合成使用 Vulkan。
-# 本地包经 SKIA_BINARIES_URL=file://E:/skia-binaries-{hash}-... 提供；增删
-# feature 会换 hash，包不匹配就回退全量源码编译，勿随意改。
 skia-safe = { version = "0.153.3", features = [
     "binary-cache",
     "ganesh",
@@ -126,7 +81,6 @@ skia-safe = { version = "0.153.3", features = [
     "textlayout",
     "vulkan",
 ] }
-# WGL 预览/诊断兼容层（gpu/win32.rs）；离线 GPU backend 使用 Vulkan。
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

@@ -2882,11 +2882,23 @@ fn expand_unsized_upload(
 }
 
 fn hash_bytes(bytes: &[u8]) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
+    const P: u64 = 0x1000_0000_01b3;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let v = u64::from_le_bytes(chunk.try_into().unwrap());
+        h = (h ^ v).wrapping_mul(P);
     }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut r = 0u64;
+        for (i, &b) in rem.iter().enumerate() {
+            r |= (b as u64) << (i * 8);
+        }
+        h = (h ^ r).wrapping_mul(P);
+    }
+    h ^= h >> 32;
+    h = h.wrapping_mul(P);
     format!("{}:{h:016x}", bytes.len())
 }
 

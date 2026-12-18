@@ -76,7 +76,11 @@ struct ProbeScope {
 fn diff_mutations(prev: &StyleMutations, next: &StyleMutations) -> Option<Vec<String>> {
     let mut keys = Vec::new();
     for (id, cur) in &next.mutations {
-        if prev.mutations.get(id) != Some(cur) {
+        let changed = match prev.mutations.get(id) {
+            None => true,
+            Some(p) => !std::sync::Arc::ptr_eq(p, cur) && p != cur,
+        };
+        if changed {
             keys.push(id.clone());
         }
     }
@@ -649,11 +653,10 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
         if paint_only {
             let cached = scope
                 .cache
-                .borrow()
-                .as_ref()
+                .borrow_mut()
+                .take()
                 .expect("cache presence checked above")
-                .1
-                .clone();
+                .1;
             CROSS.with(|cross| {
                 cross
                     .borrow_mut()

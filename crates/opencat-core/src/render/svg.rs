@@ -136,11 +136,13 @@ fn parse_tree(text: &str, hrefs: &HashMap<String, Arc<[u8]>>) -> Option<usvg::Tr
     // （img 语义 parse_img、探测直调）回系统扫描：浏览器里 `<img>` svg
     // 本就隔离文档字体，系统字体是那边的正确口径。
     let scoped = crate::text::script_font_db();
-    opt.fontdb = if scoped.is_empty() {
-        system_font_db()
-    } else {
-        usvg_db_of(&scoped)
-    };
+    if text.contains("<text") || text.contains(":text") {
+        opt.fontdb = if scoped.is_empty() {
+            system_font_db()
+        } else {
+            usvg_db_of(&scoped)
+        };
+    }
     // 永不失败的 select_font：fork usvg 对族全 miss 丢整个 `<text>` 节点
     // （fonts_cache 无 entry → span 跳过，per-char fallback 根本不触发）。
     // default 查询 miss 后按浏览器口径补：栈内 generic 按声明序 → 注册

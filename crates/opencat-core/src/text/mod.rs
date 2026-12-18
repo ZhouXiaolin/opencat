@@ -158,6 +158,7 @@ thread_local! {
 
 /// Run `f` while script bindings use this font database (e.g. `canvas.measureText`).
 pub fn scope_font_db<R>(db: &Arc<fontdb::Database>, f: impl FnOnce() -> R) -> R {
+    shape_cache_set_db(db);
     SCOPED_FONT_DB.with(|cell| {
         let prev = cell.borrow_mut().replace(db.clone());
         let out = f();
@@ -190,6 +191,135 @@ fn font_db_for_script() -> Arc<fontdb::Database> {
         .with(|cell| cell.borrow().clone())
         .or_else(|| SCRIPT_FALLBACK_DB.with(|cell| cell.borrow().clone()))
         .unwrap_or_else(|| Arc::new(empty_font_db()))
+}
+
+const SHAPE_CACHE_CAP: usize = 8192;
+
+struct ShapeCache {
+    db: Arc<fontdb::Database>,
+    line: HashMap<u64, LineMeasure>,
+    text: HashMap<u64, TextMeasurement>,
+}
+
+thread_local! {
+    static SHAPE_CACHE: RefCell<Option<ShapeCache>> = const { RefCell::new(None) };
+}
+
+fn shape_cache_set_db(db: &Arc<fontdb::Database>) {
+    SHAPE_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let stale = match slot.as_ref() {
+            Some(cache) => !Arc::ptr_eq(&cache.db, db),
+            None => true,
+        };
+        if stale {
+            *slot = Some(ShapeCache {
+                db: db.clone(),
+                line: HashMap::default(),
+                text: HashMap::default(),
+            });
+        }
+    });
+}
+
+#[inline]
+fn db_addr(db: &fontdb::Database) -> usize {
+    db as *const fontdb::Database as usize
+}
+
+#[inline]
+fn shape_cache_active(db: &fontdb::Database) -> bool {
+    let addr = db_addr(db);
+    SHAPE_CACHE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|c| db_addr(&c.db) == addr)
+    })
+}
+
+fn shape_line_key(transformed: &str, style: &ComputedTextStyle) -> u64 {
+    use std::hash::Hasher;
+    let mut h = ahash::AHasher::default();
+    transformed.hash(&mut h);
+    style.text_px.to_bits().hash(&mut h);
+    style.font_family.hash(&mut h);
+    style.font_stack.hash(&mut h);
+    style.font_generic.hash(&mut h);
+    style.font_weight.hash(&mut h);
+    style.font_style.hash(&mut h);
+    style.letter_spacing.to_bits().hash(&mut h);
+    style.line_height.map(f32::to_bits).hash(&mut h);
+    style.line_height_px.map(f32::to_bits).hash(&mut h);
+    h.finish()
+}
+
+fn shape_text_key(transformed: &str, style: &ComputedTextStyle, layout_width: Option<f32>) -> u64 {
+    use std::hash::Hasher;
+    let mut h = ahash::AHasher::default();
+    transformed.hash(&mut h);
+    style.text_px.to_bits().hash(&mut h);
+    style.font_family.hash(&mut h);
+    style.font_stack.hash(&mut h);
+    style.font_generic.hash(&mut h);
+    style.font_weight.hash(&mut h);
+    style.font_style.hash(&mut h);
+    style.letter_spacing.to_bits().hash(&mut h);
+    style.line_height.map(f32::to_bits).hash(&mut h);
+    style.line_height_px.map(f32::to_bits).hash(&mut h);
+    match layout_width {
+        Some(w) => {
+            w.to_bits().hash(&mut h);
+            1u8.hash(&mut h);
+        }
+        None => 0u8.hash(&mut h),
+    }
+    h.finish()
+}
+
+#[inline]
+fn shape_cache_get_line(key: u64, db: &fontdb::Database) -> Option<LineMeasure> {
+    let addr = db_addr(db);
+    SHAPE_CACHE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|c| db_addr(&c.db) == addr)
+            .and_then(|c| c.line.get(&key).copied())
+    })
+}
+
+#[inline]
+fn shape_cache_put_line(key: u64, db: &fontdb::Database, val: LineMeasure) {
+    let addr = db_addr(db);
+    SHAPE_CACHE.with(|cell| {
+        if let Some(c) = cell.borrow_mut().as_mut() {
+            if db_addr(&c.db) == addr && c.line.len() < SHAPE_CACHE_CAP {
+                c.line.insert(key, val);
+            }
+        }
+    });
+}
+
+#[inline]
+fn shape_cache_get_text(key: u64, db: &fontdb::Database) -> Option<TextMeasurement> {
+    let addr = db_addr(db);
+    SHAPE_CACHE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|c| db_addr(&c.db) == addr)
+            .and_then(|c| c.text.get(&key).copied())
+    })
+}
+
+#[inline]
+fn shape_cache_put_text(key: u64, db: &fontdb::Database, val: TextMeasurement) {
+    let addr = db_addr(db);
+    SHAPE_CACHE.with(|cell| {
+        if let Some(c) = cell.borrow_mut().as_mut() {
+            if db_addr(&c.db) == addr && c.text.len() < SHAPE_CACHE_CAP {
+                c.text.insert(key, val);
+            }
+        }
+    });
 }
 
 // ── Fallback policy ────────────────────────────────────────────────────────
@@ -607,6 +737,16 @@ pub fn measure_text(
         None
     };
     let transformed = apply_text_transform(text, style.text_transform);
+    let cache_key = if shape_cache_active(font_db) {
+        Some(shape_text_key(&transformed, style, layout_width))
+    } else {
+        None
+    };
+    if let Some(k) = cache_key {
+        if let Some(hit) = shape_cache_get_text(k, font_db) {
+            return hit;
+        }
+    }
     let attrs = text_attrs(style, font_db);
     let (measured_width, mut measured_height, line_height) = with_shape_font_system(
         &font_db,
@@ -637,10 +777,14 @@ pub fn measure_text(
         measured_height = line_height;
     }
 
-    TextMeasurement {
+    let out = TextMeasurement {
         width: measured_width.max(1.0),
         height: measured_height.max(1.0),
+    };
+    if let Some(k) = cache_key {
+        shape_cache_put_text(k, font_db, out);
     }
+    out
 }
 
 /// 单行（不折行）文本的行盒度量，行内格式化（`layout::inline`）用。
@@ -703,8 +847,18 @@ pub fn measure_line(
     font_db: &fontdb::Database,
 ) -> LineMeasure {
     let transformed = apply_text_transform(text, style.text_transform);
+    let cache_key = if shape_cache_active(font_db) {
+        Some(shape_line_key(&transformed, style))
+    } else {
+        None
+    };
+    if let Some(k) = cache_key {
+        if let Some(hit) = shape_cache_get_line(k, font_db) {
+            return hit;
+        }
+    }
     let attrs = text_attrs(style, font_db);
-    with_shape_font_system(
+    let out = with_shape_font_system(
         font_db,
         style.font_generic,
         text_prefers_emoji(text),
@@ -744,7 +898,11 @@ pub fn measure_line(
             }
             out
         },
-    )
+    );
+    if let Some(k) = cache_key {
+        shape_cache_put_line(k, font_db, out);
+    }
+    out
 }
 
 // ── Glyph rasterization ────────────────────────────────────────────────────

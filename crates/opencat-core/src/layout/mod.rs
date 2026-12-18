@@ -168,6 +168,7 @@ impl LayoutSession {
                 root_id,
                 font_db,
                 (0.0, 0.0),
+                (0.0, 0.0),
                 viewport,
                 &mut fixes,
             )?;
@@ -214,6 +215,7 @@ impl LayoutSession {
                     &self.taffy,
                     root_id,
                     font_db,
+                    (0.0, 0.0),
                     (0.0, 0.0),
                     viewport,
                     &mut fixes,
@@ -909,25 +911,42 @@ fn abs_border_box_len(
     }
 }
 
+fn layout_unit(v: f32) -> f32 {
+    (v * 64.0).round() / 64.0
+}
+
 fn build_layout_tree_at(
     element: &ElementNode,
     taffy: &TaffyTree<TextMeasureContext>,
     node_id: taffy::NodeId,
     font_db: &fontdb::Database,
     origin: (f32, f32),
+    origin_unrounded: (f32, f32),
     containing_block: LayoutRect,
     fixes: &mut Vec<AbsSizeFix>,
 ) -> Result<LayoutNode> {
     let layout = taffy.layout(node_id)?;
+    let unrounded = taffy.unrounded_layout(node_id);
     let mut children = Vec::new();
     let taffy_children = taffy.children(node_id)?;
 
-
-    let mut rect = LayoutRect {
-        x: layout.location.x,
-        y: layout.location.y,
-        width: layout.size.width,
-        height: layout.size.height,
+    let abs_x = origin_unrounded.0 + unrounded.location.x;
+    let abs_y = origin_unrounded.1 + unrounded.location.y;
+    let is_media = matches!(element.kind, ElementKind::Bitmap(_));
+    let mut rect = if is_media && element.style.visual.css_filter.is_empty() {
+        LayoutRect {
+            x: layout_unit(abs_x) - origin.0,
+            y: layout_unit(abs_y) - origin.1,
+            width: layout_unit(unrounded.size.width),
+            height: layout_unit(unrounded.size.height),
+        }
+    } else {
+        LayoutRect {
+            x: layout.location.x,
+            y: layout.location.y,
+            width: layout.size.width,
+            height: layout.size.height,
+        }
     };
 
     let positioned =
@@ -969,6 +988,7 @@ fn build_layout_tree_at(
             taffy_child,
             font_db,
             child_ctx.origin,
+            (abs_x, abs_y),
             child_ctx.cb,
             fixes,
         )?;
@@ -1071,6 +1091,8 @@ fn build_layout_tree_at(
             font_db,
             fixes,
             containing_block,
+            child_ctx.origin,
+            (abs_x, abs_y),
         );
     }
 
@@ -1110,6 +1132,8 @@ fn inline_formatting_pass(
     font_db: &fontdb::Database,
     fixes: &mut Vec<AbsSizeFix>,
     containing_block: LayoutRect,
+    origin: (f32, f32),
+    origin_unrounded: (f32, f32),
 ) -> Option<f32> {
     use inline::{InlineItem, Placement};
 
@@ -1266,11 +1290,22 @@ fn inline_formatting_pass(
         font_db,
     );
 
-    for ((child, margin), placement) in children.iter_mut().zip(margins).zip(&ifc.placements) {
+    for (((child, margin), placement), child_el) in children
+        .iter_mut()
+        .zip(margins)
+        .zip(&ifc.placements)
+        .zip(ordered.iter())
+    {
         match placement {
             Placement::Atomic { x, y } => {
                 child.rect.x = left + x + margin.left;
                 child.rect.y = top + y + margin.top;
+                if matches!(child_el.kind, ElementKind::Bitmap(_))
+                    && child_el.style.visual.css_filter.is_empty()
+                {
+                    child.rect.x = layout_unit(origin_unrounded.0 + child.rect.x) - origin.0;
+                    child.rect.y = layout_unit(origin_unrounded.1 + child.rect.y) - origin.1;
+                }
             }
             Placement::Text(frags) if !frags.is_empty() => {
                 let x0 = frags.iter().map(|f| f.x).fold(f32::INFINITY, f32::min);

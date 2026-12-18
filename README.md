@@ -139,12 +139,12 @@ OC_GPU_PIPELINE=1 OC_ANGLE_GPU=1 OC_ANGLE_DIR=<ANGLE目录> \
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | HF-normal | 23 | 959.39 | 41.71 | 31.35 | 1.00x | 1.00x |
 | HF-soft | 23 | 891.16 | 38.75 | 28.63 | 1.08x | 1.10x |
-| OpenCat CPU（软腿） | 23 | 121.96 | 5.30 | 3.09 | 7.87x | 10.81x |
-| OpenCat GPU（硬腿） | 23 | 68.54 | 2.98 | 2.51 | 14.00x | 13.08x |
+| OpenCat CPU（软腿） | 23 | 116.86 | 5.08 | 3.32 | 8.21x | 10.82x |
+| OpenCat GPU（硬腿） | 23 | 67.18 | 2.92 | 2.83 | 14.28x | 13.14x |
 
-OpenCat 在全部 24 个项目上成功。计入 `claude-paper-launch` 后，OpenCat CPU 总耗时为 125.02 s，OpenCat GPU 总耗时为 71.48 s。
+OpenCat 在全部 24 个项目上成功。计入 `claude-paper-launch` 后，OpenCat CPU 总耗时为 120.80 s，OpenCat GPU 总耗时为 70.05 s。
 
-OpenCat GPU 相对 OpenCat CPU 的总耗时加速比为 1.78x。大型 WebGL 项目收益最大：`liquid-brand-refraction` 从 CPU 的 45.54 s 降到 GPU 的 4.97 s，加速 9.17x。小尺寸项目中，GPU 初始化成本可能抵消收益。例如 `heygen-01-ui-sting` 的 CPU 耗时为 0.91 s，GPU 耗时为 1.20 s。
+OpenCat GPU 相对 OpenCat CPU 的总耗时加速比为 1.72x。大型 WebGL 项目收益最大：`liquid-brand-refraction` 从 CPU 的 43.70 s 降到 GPU 的 4.88 s，加速 8.95x。小尺寸项目中，GPU 初始化成本可能抵消收益。例如 `heygen-01-ui-sting` 的 CPU 耗时为 0.89 s，GPU 耗时为 1.29 s。
 
 HF-normal 与 HF-soft 在 23 个成功项目上的输出逐字节相同，MD5 全部一致。
 
@@ -154,30 +154,30 @@ HF-normal 与 HF-soft 在 23 个成功项目上的输出逐字节相同，MD5 �
 
 | 项目 | 规格 | HF-normal | HF-soft | OpenCat CPU | OpenCat GPU |
 | --- | --- | ---: | ---: | ---: | ---: |
-| HF-heygen-stripe | 1920x1080@30 | 36.76 | 34.49 | 3.16 | 2.92 |
-| claude-design-send-hyperframes-launch | 1080x1080@30 | 35.43 | 28.63 | 3.09 | 2.51 |
-| claude-paper-launch | 1920x1080@30 | 失败 | 失败 | 3.06 | 2.94 |
-| cloud-render-launch | 1920x1080@30 | 30.77 | 29.26 | 1.91 | 1.93 |
-| codex-five-hour-limit-replica | 3840x2160@60 | 22.84 | 22.50 | 6.53 | 3.74 |
-| figma-launch | 1080x1080@30 | 85.48 | 69.76 | 6.81 | 6.17 |
-| frame-md-launch-storyboard | 1920x1080@30 | 52.07 | 52.73 | 4.51 | 3.88 |
-| heygen-01-ui-sting | 720x720@30 | 13.88 | 13.35 | 0.91 | 1.20 |
-| heygen-02-bouncy-ui | 1080x1080@30 | 12.72 | 12.70 | 0.89 | 1.29 |
-| heygen-03-message-sting | 720x720@30 | 15.25 | 14.54 | 0.86 | 1.15 |
-| heygen-04-generate-reel | 720x1280@30 | 20.18 | 17.96 | 1.26 | 1.40 |
-| heygen-hero | 720x720@30 | 26.20 | 26.36 | 1.23 | 1.29 |
-| hyperframes-launch | 1920x1080@30 | 44.36 | 37.02 | 5.56 | 4.60 |
-| inspector-launch | 1920x1080@30 | 171.28 | 165.35 | 5.45 | 3.60 |
-| k3-promo | 1920x1080@30 | 21.51 | 16.06 | 4.14 | 3.37 |
-| liquid-brand-refraction | 1920x1080@30 | 55.70 | 55.65 | 45.54 | 4.97 |
-| pr-to-video-launch | 1920x1080@30 | 34.65 | 32.06 | 2.22 | 2.00 |
-| sfx-music-launch | 1920x1080@30 | 31.24 | 26.59 | 2.40 | 2.25 |
-| spacex-launch | 1920x1080@30 | 28.25 | 22.83 | 2.63 | 2.35 |
-| texture-launch-video | 1920x1080@30 | 31.35 | 23.35 | 2.67 | 1.97 |
-| timeline-launch | 1920x1080@30 | 28.92 | 23.98 | 2.00 | 1.86 |
-| variables-launch | 1920x1080@30 | 66.78 | 72.36 | 6.26 | 5.32 |
-| vfx-heygen-combined | 1920x1080@30 | 54.95 | 55.60 | 7.81 | 5.20 |
-| website-to-hyperframes | 1920x1080@30 | 38.82 | 38.04 | 4.11 | 3.57 |
+| HF-heygen-stripe | 1920x1080@30 | 36.76 | 34.49 | 3.32 | 2.83 |
+| claude-design-send-hyperframes-launch | 1080x1080@30 | 35.43 | 28.63 | 3.33 | 2.83 |
+| claude-paper-launch | 1920x1080@30 | 失败 | 失败 | 3.94 | 2.86 |
+| cloud-render-launch | 1920x1080@30 | 30.77 | 29.26 | 2.66 | 2.00 |
+| codex-five-hour-limit-replica | 3840x2160@60 | 22.84 | 22.50 | 4.75 | 4.02 |
+| figma-launch | 1080x1080@30 | 85.48 | 69.76 | 6.78 | 5.21 |
+| frame-md-launch-storyboard | 1920x1080@30 | 52.07 | 52.73 | 4.35 | 3.64 |
+| heygen-01-ui-sting | 720x720@30 | 13.88 | 13.35 | 0.89 | 1.29 |
+| heygen-02-bouncy-ui | 1080x1080@30 | 12.72 | 12.70 | 0.98 | 1.30 |
+| heygen-03-message-sting | 720x720@30 | 15.25 | 14.54 | 1.01 | 1.22 |
+| heygen-04-generate-reel | 720x1280@30 | 20.18 | 17.96 | 1.37 | 1.45 |
+| heygen-hero | 720x720@30 | 26.20 | 26.36 | 1.29 | 1.35 |
+| hyperframes-launch | 1920x1080@30 | 44.36 | 37.02 | 5.18 | 4.45 |
+| inspector-launch | 1920x1080@30 | 171.28 | 165.35 | 5.07 | 3.48 |
+| k3-promo | 1920x1080@30 | 21.51 | 16.06 | 3.60 | 3.41 |
+| liquid-brand-refraction | 1920x1080@30 | 55.70 | 55.65 | 43.70 | 4.88 |
+| pr-to-video-launch | 1920x1080@30 | 34.65 | 32.06 | 2.21 | 1.98 |
+| sfx-music-launch | 1920x1080@30 | 31.24 | 26.59 | 2.40 | 2.14 |
+| spacex-launch | 1920x1080@30 | 28.25 | 22.83 | 2.86 | 2.26 |
+| texture-launch-video | 1920x1080@30 | 31.35 | 23.35 | 2.56 | 2.00 |
+| timeline-launch | 1920x1080@30 | 28.92 | 23.98 | 2.45 | 1.82 |
+| variables-launch | 1920x1080@30 | 66.78 | 72.36 | 5.44 | 5.14 |
+| vfx-heygen-combined | 1920x1080@30 | 54.95 | 55.60 | 7.27 | 5.09 |
+| website-to-hyperframes | 1920x1080@30 | 38.82 | 38.04 | 3.39 | 3.40 |
 
 ### 画质汇总
 
@@ -185,17 +185,17 @@ HF-normal 与 HF-soft 在 23 个成功项目上的输出逐字节相同，MD5 �
 
 | 对比 | 项目数 | 平均 MAE | 平均 SSIM | 最低 SSIM | 平均 PSNR (dB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| OpenCat CPU vs HF-normal | 22 | 1.860 | 0.9856 | 0.9531 | 35.13 |
-| OpenCat GPU vs HF-normal | 22 | 1.894 | 0.9853 | 0.9530 | 35.02 |
-| OpenCat GPU vs OpenCat CPU（全部 24 项） | 24 | 0.525 | 0.9971 | 0.9885 | 47.33 |
+| OpenCat CPU vs HF-normal | 22 | 1.854 | 0.9861 | 0.9531 | 35.16 |
+| OpenCat GPU vs HF-normal | 22 | 1.888 | 0.9858 | 0.9530 | 35.05 |
+| OpenCat GPU vs OpenCat CPU（全部 24 项） | 24 | 0.525 | 0.9971 | 0.9885 | 47.32 |
 
 相对各项目 SWGL 参考视频。剔除 `liquid-brand-refraction` 后，共 22 项：
 
 | 模式 | 平均 MAE | 平均 SSIM | 平均 PSNR (dB) |
 | --- | ---: | ---: | ---: |
 | HF-normal | 2.207 | 0.9874 | 36.77 |
-| OpenCat CPU | 2.460 | 0.9837 | 33.48 |
-| OpenCat GPU | 2.490 | 0.9834 | 33.38 |
+| OpenCat CPU | 2.454 | 0.9842 | 33.49 |
+| OpenCat GPU | 2.484 | 0.9839 | 33.39 |
 
 结果说明：
 
@@ -204,6 +204,7 @@ HF-normal 与 HF-soft 在 23 个成功项目上的输出逐字节相同，MD5 �
 - `spacex-launch` 的 CPU 对 HF-normal MAE 为 4.874，SSIM 为 0.9672。此前已确认光标与 caret 相位偏移。
 - `claude-paper-launch` 缺少 `typenew.mp3`、`click.mp3`、`toggle.mp3`。HyperFrames 两种模式均因 `audio_processing_failed` 退出。OpenCat 跳过缺失音频并完成渲染。
 - `liquid-brand-refraction` 的 HyperFrames 日志报 Three.js 模块 404。其 HyperFrames 输出缺少 Three.js 内容。该项目耗时保留，画质对比单独标注并排除均值。
+- 本轮（`21860c17`）修复 core 渐变 `background-position` 平铺语义后，`k3-promo` 对 HF-normal 与 SWGL 参考的 SSIM 均提升约 0.011；其余 23 个项目输出逐字节不变。
 - 本轮为 30 帧片段、单次测量。计时包含启动和媒体准备成本。全片渲染会分摊固定成本，加速比会低于本结果。
 
 ## 文档与目录

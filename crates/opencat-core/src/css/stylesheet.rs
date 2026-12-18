@@ -22,6 +22,7 @@ pub const UNLAYERED: usize = usize::MAX;
 
 pub struct CssStylesheet {
     pub rules: Vec<FlatRule>,
+    pub marker_any: bool,
     /// `:root` 与 `@property initial-value` 提供的自定义属性
     /// （文档顺序，后者覆盖前者）。
     pub root_vars: HashMap<String, TokenList<'static>>,
@@ -70,11 +71,16 @@ impl CssStylesheet {
         .map_err(|e| anyhow::anyhow!("CSS 解析失败: {e:?}"))?;
         let mut out = Self {
             rules: Vec::new(),
+            marker_any: false,
             root_vars: HashMap::new(),
             font_faces: Vec::new(),
             top_layers: HashMap::new(),
         };
         out.walk(&sheet.rules.0, UNLAYERED, None);
+        out.marker_any = out
+            .rules
+            .iter()
+            .any(|r| r.selectors.iter().any(crate::css::cascade::selector_has_marker));
         Ok(out)
     }
 

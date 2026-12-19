@@ -1587,6 +1587,7 @@ fn replay_op(
             exec.current_fill_paint.set_color(c);
             exec.current_fill_paint
                 .set_shader(None::<skia_safe::Shader>);
+            exec.current_fill_paint.set_dither(false);
             Ok(())
         }
         DrawOp::SetStrokeStyle { color } => {
@@ -1594,6 +1595,7 @@ fn replay_op(
             exec.current_stroke_paint.set_color(c);
             exec.current_stroke_paint
                 .set_shader(None::<skia_safe::Shader>);
+            exec.current_stroke_paint.set_dither(false);
             Ok(())
         }
         DrawOp::SetStyleLinearGradient {
@@ -1610,7 +1612,7 @@ fn replay_op(
                 )));
             }
             let (colors4f, positions) = gradient_stops(draw, base, n);
-            let grad = build_gradient(&colors4f, &positions, skia_safe::TileMode::Clamp, true);
+            let grad = build_gradient(&colors4f, &positions, skia_safe::TileMode::Clamp, false);
             let shader = skia_safe::gradient::shaders::linear_gradient(
                 ((start[0], start[1]), (end[0], end[1])),
                 &grad,
@@ -1618,8 +1620,10 @@ fn replay_op(
             );
             if *stroke {
                 exec.current_stroke_paint.set_shader(shader);
+                exec.current_stroke_paint.set_dither(true);
             } else {
                 exec.current_fill_paint.set_shader(shader);
+                exec.current_fill_paint.set_dither(true);
             }
             Ok(())
         }
@@ -1637,7 +1641,7 @@ fn replay_op(
                 )));
             }
             let (colors4f, positions) = gradient_stops(draw, base, n);
-            let grad = build_gradient(&colors4f, &positions, skia_safe::TileMode::Clamp, true);
+            let grad = build_gradient(&colors4f, &positions, skia_safe::TileMode::Clamp, false);
             let shader = skia_safe::gradient::shaders::two_point_conical_gradient(
                 ((start[0], start[1]), start[2]),
                 ((end[0], end[1]), end[2]),
@@ -1646,8 +1650,10 @@ fn replay_op(
             );
             if *stroke {
                 exec.current_stroke_paint.set_shader(shader);
+                exec.current_stroke_paint.set_dither(true);
             } else {
                 exec.current_fill_paint.set_shader(shader);
+                exec.current_fill_paint.set_dither(true);
             }
             Ok(())
         }

@@ -190,6 +190,8 @@ fn shape_line_key(transformed: &str, style: &ComputedTextStyle) -> u64 {
     style.font_weight.hash(&mut h);
     style.font_style.hash(&mut h);
     style.letter_spacing.to_bits().hash(&mut h);
+    style.font_kerning.hash(&mut h);
+    style.font_variant_ligatures_none.hash(&mut h);
     style.line_height.map(f32::to_bits).hash(&mut h);
     style.line_height_px.map(f32::to_bits).hash(&mut h);
     h.finish()
@@ -206,6 +208,8 @@ fn shape_text_key(transformed: &str, style: &ComputedTextStyle, layout_width: Op
     style.font_weight.hash(&mut h);
     style.font_style.hash(&mut h);
     style.letter_spacing.to_bits().hash(&mut h);
+    style.font_kerning.hash(&mut h);
+    style.font_variant_ligatures_none.hash(&mut h);
     style.line_height.map(f32::to_bits).hash(&mut h);
     style.line_height_px.map(f32::to_bits).hash(&mut h);
     match layout_width {
@@ -1254,6 +1258,16 @@ fn text_attrs<'a>(style: &'a ComputedTextStyle, db: &fontdb::Database) -> Attrs<
         (cosmic_text::Family::Name(name), w) => chrome_query_weight(db, name, w),
         (_, w) => w,
     };
+    let mut font_features = cosmic_text::FontFeatures::new();
+    if !style.font_kerning {
+        font_features.disable(cosmic_text::FeatureTag::KERNING);
+    }
+    if style.font_variant_ligatures_none {
+        font_features.disable(cosmic_text::FeatureTag::STANDARD_LIGATURES);
+        font_features.disable(cosmic_text::FeatureTag::CONTEXTUAL_LIGATURES);
+        font_features.disable(cosmic_text::FeatureTag::DISCRETIONARY_LIGATURES);
+        font_features.disable(cosmic_text::FeatureTag::CONTEXTUAL_ALTERNATES);
+    }
     Attrs::new()
         .family(family)
         .weight(cosmic_text::Weight(weight))
@@ -1262,6 +1276,7 @@ fn text_attrs<'a>(style: &'a ComputedTextStyle, db: &fontdb::Database) -> Attrs<
             crate::style::FontStyle::Italic => cosmic_text::Style::Italic,
         })
         .letter_spacing(letter_spacing_em)
+        .font_features(font_features)
 }
 
 pub(crate) fn chrome_query_weight(db: &fontdb::Database, family_name: &str, weight: u16) -> u16 {

@@ -1984,6 +1984,8 @@ pub struct NodeStyle {
     pub font_style: Option<FontStyle>,
     pub letter_spacing: Option<f32>,
     pub letter_spacing_em: Option<f32>,
+    pub font_kerning: Option<bool>,
+    pub font_variant_ligatures_none: Option<bool>,
     pub text_align: Option<TextAlign>,
     pub line_height: Option<f32>,
     pub line_height_px: Option<f32>,
@@ -2032,6 +2034,8 @@ crate::fp_struct! {
         pub font_weight: FontWeight => [TextLayout, TextPaint, TextPaintDisplay],
         pub font_style: FontStyle => [TextLayout, TextPaint, TextPaintDisplay],
         pub letter_spacing: f32 => [TextLayout, TextPaint, TextPaintDisplay] bits,
+        pub font_kerning: bool => [TextLayout, TextPaint, TextPaintDisplay],
+        pub font_variant_ligatures_none: bool => [TextLayout, TextPaint, TextPaintDisplay],
         pub text_align: TextAlign => [TextPaint, TextPaintDisplay],
         pub line_height: Option<f32> => [TextLayout, TextPaint, TextPaintDisplay] opt_bits,
         pub line_height_px: Option<f32> => [TextLayout, TextPaint, TextPaintDisplay] opt_bits,
@@ -2054,6 +2058,8 @@ impl std::hash::Hash for ComputedTextStyle {
         self.font_weight.hash(state);
         self.font_style.hash(state);
         self.letter_spacing.to_bits().hash(state);
+        self.font_kerning.hash(state);
+        self.font_variant_ligatures_none.hash(state);
         self.text_align.hash(state);
         self.line_height.map(f32::to_bits).hash(state);
         self.line_height_px.map(f32::to_bits).hash(state);
@@ -2077,6 +2083,8 @@ impl Default for ComputedTextStyle {
             font_weight: FontWeight::NORMAL,
             font_style: FontStyle::Normal,
             letter_spacing: 0.0,
+            font_kerning: true,
+            font_variant_ligatures_none: false,
             text_align: TextAlign::Left,
             line_height: None,
             line_height_px: None,
@@ -2120,6 +2128,10 @@ pub fn resolve_text_style(parent: &ComputedTextStyle, style: &NodeStyle) -> Comp
         font_weight: style.font_weight.unwrap_or(parent.font_weight),
         font_style: style.font_style.unwrap_or(parent.font_style),
         letter_spacing,
+        font_kerning: style.font_kerning.unwrap_or(parent.font_kerning),
+        font_variant_ligatures_none: style
+            .font_variant_ligatures_none
+            .unwrap_or(parent.font_variant_ligatures_none),
         text_align: style.text_align.unwrap_or(parent.text_align),
         line_height,
         line_height_px,

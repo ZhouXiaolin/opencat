@@ -861,6 +861,30 @@ pub fn apply_custom_property<V: VarSource + ?Sized>(
                 }
             }
         }
+        "font-kerning" => {
+            if let Some(text) = serialize_tokens(&cp.value) {
+                style.font_kerning = match text.trim() {
+                    "none" => Some(false),
+                    "auto" | "normal" => Some(true),
+                    other => {
+                        log::warn!("css: font-kerning 值 {other} 无法识别，已跳过");
+                        None
+                    }
+                };
+            }
+        }
+        "font-variant-ligatures" => {
+            if let Some(text) = serialize_tokens(&cp.value) {
+                style.font_variant_ligatures_none = match text.trim() {
+                    "none" => Some(true),
+                    "normal" => Some(false),
+                    other => {
+                        log::warn!("css: font-variant-ligatures 值 {other} 无法识别，已跳过");
+                        None
+                    }
+                };
+            }
+        }
         other => {
             log::warn!("css: {other} 暂不支持（lightningcss 属性表缺项），已跳过");
         }

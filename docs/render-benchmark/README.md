@@ -1,6 +1,6 @@
 # HyperFrames 与 OpenCat 渲染耗时及画质对比
 
-日期：2026-12-20。OpenCat 提交：`20e73ee6`（r38 测量；含脚本读取样式 `transform` 时回退 CSS 初始值）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+日期：2026-12-20。OpenCat 提交：`c8179646`（r39 测量；含 GPU 小椭圆路径抗锯齿对齐）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
 
 ## 1. 测试范围与方法
 
@@ -32,17 +32,17 @@
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | HF-normal | 23 | 959.39 | 41.71 | 31.35 | 1.00x | 1.00x |
 | HF-soft | 23 | 891.16 | 38.75 | 28.63 | 1.08x | 1.10x |
-| OpenCat CPU（软腿） | 23 | 106.83 | 4.64 | 2.72 | 8.98x | 12.33x |
-| OpenCat GPU（硬腿） | 23 | 65.71 | 2.86 | 2.47 | 14.60x | 13.66x |
+| OpenCat CPU（软腿） | 23 | 106.86 | 4.65 | 2.70 | 8.98x | 12.31x |
+| OpenCat GPU（硬腿） | 23 | 66.41 | 2.89 | 2.46 | 14.45x | 13.55x |
 
-OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，OpenCat CPU 总耗时为 109.55 s，OpenCat GPU 总耗时为 68.38 s。
+OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，OpenCat CPU 总耗时为 109.58 s，OpenCat GPU 总耗时为 69.09 s。
 
 主要结论：
 
-- OpenCat CPU 软腿总耗时是 HF-normal 的 1/8.98。逐项几何平均加速比为 12.33x。
-- OpenCat GPU 硬腿总耗时是 HF-normal 的 1/14.60。逐项几何平均加速比为 13.66x。
-- OpenCat GPU 相对 OpenCat CPU 的总耗时加速比为 1.63x。小分辨率和短视频项目中，GPU 初始化成本会抵消收益；例如 `heygen-01-ui-sting` CPU 为 0.83 s，GPU 为 1.10 s。
-- 大型 WebGL 项目中 GPU 硬腿收益最大。`liquid-brand-refraction` 从 CPU 的 40.81 s 降到 GPU 的 5.30 s，加速 7.70x。
+- OpenCat CPU 软腿总耗时是 HF-normal 的 1/8.98。逐项几何平均加速比为 12.31x。
+- OpenCat GPU 硬腿总耗时是 HF-normal 的 1/14.45。逐项几何平均加速比为 13.55x。
+- OpenCat GPU 相对 OpenCat CPU 的总耗时加速比为 1.61x。小分辨率和短视频项目中，GPU 初始化成本会抵消收益；例如 `heygen-01-ui-sting` CPU 为 0.85 s，GPU 为 1.14 s。
+- 大型 WebGL 项目中 GPU 硬腿收益最大。`liquid-brand-refraction` 从 CPU 的 40.96 s 降到 GPU 的 5.32 s，加速 7.69x。
 - HF-soft 与 HF-normal 的 23 个成功输出逐字节 MD5 全部相同。HF-soft 总耗时比 HF-normal 低约 7%，但差异来自浏览器启动与探测开销，像素结果没有变化。
 - 本轮为单次串行测量。部分项目耗时波动来自机器负载；`claude-design-send-hyperframes-launch` 等项目的耗时变化不代表渲染路径改变。
 
@@ -50,30 +50,30 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 
 | 项目 | 规格 | 帧区间 | HF-normal | HF-soft | OpenCat CPU | OpenCat GPU | HF-normal/CPU | HF-normal/GPU |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| HF-heygen-stripe | 1920x1080@30 | 565:595 | 36.76 | 34.49 | 2.91 | 2.75 | 12.63x | 13.39x |
-| claude-design-send-hyperframes-launch | 1080x1080@30 | 691:721 | 35.43 | 28.63 | 2.72 | 2.47 | 13.01x | 14.35x |
-| claude-paper-launch | 1920x1080@30 | 150:180 | 失败 | 失败 | 2.72 | 2.67 | — | — |
-| cloud-render-launch | 1920x1080@30 | 555:585 | 30.77 | 29.26 | 1.78 | 1.85 | 17.28x | 16.64x |
-| codex-five-hour-limit-replica | 3840x2160@60 | 289:319 | 22.84 | 22.50 | 3.96 | 3.59 | 5.77x | 6.36x |
-| figma-launch | 1080x1080@30 | 946:976 | 85.48 | 69.76 | 6.21 | 5.30 | 13.77x | 16.12x |
-| frame-md-launch-storyboard | 1920x1080@30 | 889:919 | 52.07 | 52.73 | 4.13 | 3.54 | 12.60x | 14.73x |
-| heygen-01-ui-sting | 720x720@30 | 147:177 | 13.88 | 13.35 | 0.83 | 1.10 | 16.74x | 12.57x |
-| heygen-02-bouncy-ui | 1080x1080@30 | 167:197 | 12.72 | 12.70 | 0.82 | 1.21 | 15.56x | 10.55x |
-| heygen-03-message-sting | 720x720@30 | 177:207 | 15.25 | 14.54 | 0.82 | 1.10 | 18.66x | 13.90x |
-| heygen-04-generate-reel | 720x1280@30 | 162:192 | 20.18 | 17.96 | 1.14 | 1.35 | 17.69x | 14.92x |
-| heygen-hero | 720x720@30 | 798:828 | 26.20 | 26.36 | 1.12 | 1.30 | 23.35x | 20.17x |
-| hyperframes-launch | 1920x1080@30 | 732:762 | 44.36 | 37.02 | 4.60 | 4.51 | 9.65x | 9.84x |
-| inspector-launch | 1920x1080@30 | 660:690 | 171.28 | 165.35 | 4.83 | 3.26 | 35.45x | 52.48x |
-| k3-promo | 1920x1080@30 | 232:262 | 21.51 | 16.06 | 3.31 | 3.21 | 6.50x | 6.69x |
-| liquid-brand-refraction | 1920x1080@30 | 75:105 | 55.70 | 55.65 | 40.81 | 5.30 | 1.36x | 10.51x |
-| pr-to-video-launch | 1920x1080@30 | 435:465 | 34.65 | 32.06 | 1.92 | 1.87 | 18.03x | 18.50x |
-| sfx-music-launch | 1920x1080@30 | 492:522 | 31.24 | 26.59 | 2.13 | 2.25 | 14.69x | 13.85x |
-| spacex-launch | 1920x1080@30 | 577:607 | 28.25 | 22.83 | 2.25 | 2.19 | 12.56x | 12.90x |
-| texture-launch-video | 1920x1080@30 | 314:344 | 31.35 | 23.35 | 2.28 | 1.85 | 13.77x | 16.94x |
-| timeline-launch | 1920x1080@30 | 488:518 | 28.92 | 23.98 | 1.77 | 1.76 | 16.36x | 16.47x |
-| variables-launch | 1920x1080@30 | 639:669 | 66.78 | 72.36 | 6.43 | 5.30 | 10.39x | 12.59x |
-| vfx-heygen-combined | 1920x1080@30 | 379:409 | 54.95 | 55.60 | 6.48 | 4.92 | 8.48x | 11.16x |
-| website-to-hyperframes | 1920x1080@30 | 612:642 | 38.82 | 38.04 | 3.59 | 3.73 | 10.81x | 10.42x |
+| HF-heygen-stripe | 1920x1080@30 | 565:595 | 36.76 | 34.49 | 2.92 | 2.75 | 12.57x | 13.36x |
+| claude-design-send-hyperframes-launch | 1080x1080@30 | 691:721 | 35.43 | 28.63 | 2.70 | 2.46 | 13.11x | 14.43x |
+| claude-paper-launch | 1920x1080@30 | 150:180 | 失败 | 失败 | 2.72 | 2.68 | — | — |
+| cloud-render-launch | 1920x1080@30 | 555:585 | 30.77 | 29.26 | 1.77 | 1.82 | 17.36x | 16.91x |
+| codex-five-hour-limit-replica | 3840x2160@60 | 289:319 | 22.84 | 22.50 | 3.94 | 3.52 | 5.80x | 6.49x |
+| figma-launch | 1080x1080@30 | 946:976 | 85.48 | 69.76 | 5.53 | 5.28 | 15.47x | 16.20x |
+| frame-md-launch-storyboard | 1920x1080@30 | 889:919 | 52.07 | 52.73 | 4.06 | 3.60 | 12.83x | 14.44x |
+| heygen-01-ui-sting | 720x720@30 | 147:177 | 13.88 | 13.35 | 0.85 | 1.14 | 16.25x | 12.21x |
+| heygen-02-bouncy-ui | 1080x1080@30 | 167:197 | 12.72 | 12.70 | 0.82 | 1.17 | 15.44x | 10.88x |
+| heygen-03-message-sting | 720x720@30 | 177:207 | 15.25 | 14.54 | 0.79 | 1.08 | 19.35x | 14.09x |
+| heygen-04-generate-reel | 720x1280@30 | 162:192 | 20.18 | 17.96 | 1.16 | 1.35 | 17.46x | 14.94x |
+| heygen-hero | 720x720@30 | 798:828 | 26.20 | 26.36 | 1.12 | 1.27 | 23.48x | 20.56x |
+| hyperframes-launch | 1920x1080@30 | 732:762 | 44.36 | 37.02 | 4.50 | 4.44 | 9.86x | 9.99x |
+| inspector-launch | 1920x1080@30 | 660:690 | 171.28 | 165.35 | 4.84 | 3.84 | 35.37x | 44.59x |
+| k3-promo | 1920x1080@30 | 232:262 | 21.51 | 16.06 | 3.35 | 3.23 | 6.42x | 6.67x |
+| liquid-brand-refraction | 1920x1080@30 | 75:105 | 55.70 | 55.65 | 40.96 | 5.32 | 1.36x | 10.46x |
+| pr-to-video-launch | 1920x1080@30 | 435:465 | 34.65 | 32.06 | 1.94 | 1.87 | 17.90x | 18.50x |
+| sfx-music-launch | 1920x1080@30 | 492:522 | 31.24 | 26.59 | 2.15 | 2.26 | 14.54x | 13.83x |
+| spacex-launch | 1920x1080@30 | 577:607 | 28.25 | 22.83 | 2.26 | 2.25 | 12.50x | 12.58x |
+| texture-launch-video | 1920x1080@30 | 314:344 | 31.35 | 23.35 | 2.38 | 1.90 | 13.15x | 16.52x |
+| timeline-launch | 1920x1080@30 | 488:518 | 28.92 | 23.98 | 1.82 | 1.81 | 15.92x | 16.01x |
+| variables-launch | 1920x1080@30 | 639:669 | 66.78 | 72.36 | 6.92 | 5.39 | 9.65x | 12.39x |
+| vfx-heygen-combined | 1920x1080@30 | 379:409 | 54.95 | 55.60 | 6.46 | 4.94 | 8.50x | 11.13x |
+| website-to-hyperframes | 1920x1080@30 | 612:642 | 38.82 | 38.04 | 3.62 | 3.73 | 10.74x | 10.41x |
 
 表内单位均为秒。`claude-paper-launch` 的 HF 失败原因是原始项目缺少音频文件。
 
@@ -98,7 +98,7 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 | heygen-04-generate-reel | 0.769 | 0.9942 | 38.07 | 0.806 | 0.9938 | 37.89 | 0.405 | 0.9978 | 48.04 |
 | heygen-hero | 0.598 | 0.9958 | 47.54 | 0.597 | 0.9958 | 47.55 | 0.433 | 0.9975 | 50.10 |
 | hyperframes-launch | 1.588 | 0.9890 | 31.60 | 1.584 | 0.9888 | 31.50 | 0.499 | 0.9986 | 45.45 |
-| inspector-launch | 2.546 | 0.9634 | 35.57 | 2.899 | 0.9590 | 34.96 | 1.851 | 0.9896 | 42.66 |
+| inspector-launch | 2.546 | 0.9634 | 35.57 | 2.598 | 0.9623 | 35.47 | 1.653 | 0.9921 | 44.30 |
 | k3-promo | 1.524 | 0.9925 | 35.63 | 1.562 | 0.9925 | 35.58 | 0.327 | 0.9983 | 45.68 |
 | liquid-brand-refraction | 34.103 | 0.9579 | 19.16 | 32.995 | 0.9651 | 19.72 | 1.799 | 0.9886 | 31.72 |
 | pr-to-video-launch | 1.049 | 0.9889 | 32.40 | 1.131 | 0.9886 | 32.29 | 0.389 | 0.9987 | 48.87 |
@@ -115,12 +115,12 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 | 对比 | 项目数 | 平均 MAE | 平均 SSIM | 最低 SSIM | 平均 PSNR (dB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | OpenCat CPU vs HF-normal | 22 | 1.515 | 0.9875 | 0.9537 | 36.17 |
-| OpenCat GPU vs HF-normal | 22 | 1.550 | 0.9872 | 0.9536 | 36.05 |
-| OpenCat GPU vs OpenCat CPU（全部 24 项） | 24 | 0.521 | 0.9972 | 0.9886 | 47.60 |
+| OpenCat GPU vs HF-normal | 22 | 1.536 | 0.9873 | 0.9536 | 36.07 |
+| OpenCat GPU vs OpenCat CPU（全部 24 项） | 24 | 0.513 | 0.9973 | 0.9886 | 47.67 |
 
-OpenCat CPU 与 OpenCat GPU 对 HF-normal 的平均 SSIM 分别为 0.9875 和 0.9872，平均 PSNR 分别为 36.17 dB 和 36.05 dB。两条腿接近 HF-normal，但不等价于 HF-normal。主要原因包括字体光栅化、抗锯齿、文本度量和子像素定位差异。
+OpenCat CPU 与 OpenCat GPU 对 HF-normal 的平均 SSIM 分别为 0.9875 和 0.9873，平均 PSNR 分别为 36.17 dB 和 36.07 dB。两条腿接近 HF-normal，但不等价于 HF-normal。主要原因包括字体光栅化、抗锯齿、文本度量和子像素定位差异。
 
-OpenCat GPU 与 CPU 的平均 MAE 为 0.521，平均 SSIM 为 0.9972，平均 PSNR 为 47.60 dB。两条腿在绝大多数项目上几乎一致。`liquid-brand-refraction` 的 GPU-CPU MAE 为 1.799，SSIM 为 0.9886，说明硬件 WebGL 光栅与 SwiftShader 存在可测差异。
+OpenCat GPU 与 CPU 的平均 MAE 为 0.513，平均 SSIM 为 0.9973，平均 PSNR 为 47.67 dB。两条腿在绝大多数项目上几乎一致。`liquid-brand-refraction` 的 GPU-CPU MAE 为 1.799，SSIM 为 0.9886，说明硬件 WebGL 光栅与 SwiftShader 存在可测差异。
 
 偏差较大的项目：
 
@@ -146,7 +146,7 @@ OpenCat GPU 与 CPU 的平均 MAE 为 0.521，平均 SSIM 为 0.9972，平均 PS
 | heygen-04-generate-reel | 1.05 / 0.9966 / 41.32 | 1.36 / 0.9939 / 36.88 | 1.37 / 0.9935 / 36.73 |
 | heygen-hero | 1.42 / 0.9960 / 46.22 | 1.55 / 0.9951 / 44.55 | 1.55 / 0.9951 / 44.57 |
 | hyperframes-launch | 1.39 / 0.9939 / 40.88 | 1.91 / 0.9911 / 32.60 | 1.95 / 0.9909 / 32.49 |
-| inspector-launch | 2.20 / 0.9807 / 36.57 | 3.09 / 0.9623 / 33.97 | 3.17 / 0.9580 / 33.55 |
+| inspector-launch | 2.20 / 0.9807 / 36.57 | 3.09 / 0.9623 / 33.97 | 2.77 / 0.9614 / 34.05 |
 | k3-promo | 0.74 / 0.9960 / 36.67 | 1.42 / 0.9912 / 33.59 | 1.45 / 0.9912 / 33.52 |
 | liquid-brand-refraction | 34.55 / 0.9564 / 19.03 | 1.21 / 0.9951 / 43.31 | 2.68 / 0.9856 / 31.28 |
 | pr-to-video-launch | 1.18 / 0.9953 / 37.10 | 1.41 / 0.9898 / 32.98 | 1.62 / 0.9894 / 32.86 |
@@ -164,19 +164,19 @@ OpenCat GPU 与 CPU 的平均 MAE 为 0.521，平均 SSIM 为 0.9972，平均 PS
 | --- | ---: | ---: | ---: |
 | HF-normal | 2.207 | 0.9874 | 36.77 |
 | OpenCat CPU（22 项） | 2.396 | 0.9851 | 33.59 |
-| OpenCat GPU（22 项） | 2.427 | 0.9847 | 33.49 |
+| OpenCat GPU（22 项） | 2.409 | 0.9849 | 33.51 |
 
-HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 为 0.9851，OpenCat GPU 为 0.9847。这与第 3.1 节的浏览器渲染差异一致。`liquid-brand-refraction` 的 HF-normal 对参考 MAE 为 34.55，原因是 HyperFrames 404 缺失 Three.js；OpenCat CPU/GPU 对参考 MAE 为 1.208/2.684，均可正常渲染。
+HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 为 0.9851，OpenCat GPU 为 0.9849。这与第 3.1 节的浏览器渲染差异一致。`liquid-brand-refraction` 的 HF-normal 对参考 MAE 为 34.55，原因是 HyperFrames 404 缺失 Three.js；OpenCat CPU/GPU 对参考 MAE 为 1.208/2.684，均可正常渲染。
 
 ## 4. 结论与限制
 
-- OpenCat 的主要优势是速度。以 HF-normal 为基线，OpenCat CPU 软腿总耗时降至 1/8.98，OpenCat GPU 硬腿总耗时降至 1/14.60。
+- OpenCat 的主要优势是速度。以 HF-normal 为基线，OpenCat CPU 软腿总耗时降至 1/8.98，OpenCat GPU 硬腿总耗时降至 1/14.45。
 - OpenCat GPU 硬腿对 WebGL 与高分辨率项目收益最大。OpenCat CPU 软腿在小尺寸项目中启动更轻。
 - HyperFrames 的 `--no-browser-gpu` 在本机未改变像素输出。23 个成功项目的 HF-normal 与 HF-soft 输出逐字节相同。
-- OpenCat 两条腿相对 HF-normal 的平均 SSIM 分别为 0.9875 和 0.9872。相对 SWGL 参考，HF-normal 略近，OpenCat CPU/GPU 平均 SSIM 分别为 0.9851 和 0.9847。
-- 本轮（`20e73ee6`）修复脚本读取样式 `transform` 时不回退 CSS 初始值的问题。GSAP 读取计算样式 `transform` 得到单位矩阵，覆盖了 CSS 的 `translate(-50%,-50%)`；`#panelGlow` 的光晕因此偏移。修复后 `heygen-04-generate-reel` CPU 对 HF-normal MAE 从 2.167 降至 0.769，PSNR 从 35.31 dB 升至 38.07 dB；相对 SWGL 参考 MAE 从 2.72 降至 1.36。其余 23 个项目输出逐字节不变，无回退；仅改 core，engine 未变。
+- OpenCat 两条腿相对 HF-normal 的平均 SSIM 分别为 0.9875 和 0.9873。相对 SWGL 参考，HF-normal 略近，OpenCat CPU/GPU 平均 SSIM 分别为 0.9851 和 0.9849。
+- 本轮（`c8179646`）修复 GPU 硬腿小椭圆抗锯齿偏差：Skia GPU 的椭圆着色器按像素中心距离计算覆盖率，小半径圆点边缘偏亮；引擎在 GPU 路径对设备半径不超过 1.75 px 的 `FillOvalBatch` 椭圆改用三次贝塞尔路径渲染。`inspector-launch` GPU 对 HF-normal MAE 从 2.899 降至 2.598，SSIM 从 0.9590 升至 0.9623，PSNR 从 34.96 dB 升至 35.47 dB；GPU 对 CPU MAE 从 1.851 降至 1.653；GPU 对 SWGL 参考 MAE 从 3.165 降至 2.769。其余 23 个项目输出逐字节不变，无回退；仅改 engine，core 未变。
 - 本轮为 30 帧片段测量，计时包含启动和媒体准备成本。全片渲染会摊薄固定成本，加速比会低于短片段结果。
 - 本轮每项单次测量，未做多轮重复置信区间。机器温度、磁盘缓存和后台进程会带来小幅波动。
 - HyperFrames 版本差异：本次使用本机缓存 v0.9.72。`liquid-brand-refraction` 的 `package.json` 固定 `0.7.94`；版本差异可能影响该项目的文件服务和 Three.js 加载。
 
-原始数据位于 `out/prof/r38_compare/results.json`、`metrics_pair.json`、`metrics_ref.json` 与 `summary.json`；上一轮基线位于 `out/prof/r37_compare/`。这些数据未纳入 Git。
+原始数据位于 `out/prof/r39_compare/results.json`、`metrics_pair.json`、`metrics_ref.json` 与 `summary.json`；上一轮基线位于 `out/prof/r38_compare/`。这些数据未纳入 Git。

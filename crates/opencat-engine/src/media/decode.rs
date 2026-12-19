@@ -904,43 +904,17 @@ fn floor_advance(target_micros: i64, ahead_pts_secs: f64) -> bool {
     ahead_micros <= target_micros
 }
 
-fn hf_extract_roundtrip(packed: &mut [u8], width: u32, height: u32) {
+fn hf_extract_roundtrip(
+    y_plane: &[u8],
+    u_plane: &[u8],
+    v_plane: &[u8],
+    packed: &mut [u8],
+    width: u32,
+    height: u32,
+) {
     let w = width as usize;
     let h = height as usize;
     let cw = w.div_ceil(2);
-    let mut y_plane = vec![0u8; w * h];
-    let mut u_plane = vec![0u8; cw * h.div_ceil(2)];
-    let mut v_plane = vec![0u8; cw * h.div_ceil(2)];
-    for y0 in (0..h).step_by(2) {
-        for x0 in (0..w).step_by(2) {
-            let mut sum_cb = 0.0f32;
-            let mut sum_cr = 0.0f32;
-            let mut n = 0.0f32;
-            for dy in 0..2 {
-                let yy = y0 + dy;
-                if yy >= h {
-                    break;
-                }
-                for dx in 0..2 {
-                    let xx = x0 + dx;
-                    if xx >= w {
-                        continue;
-                    }
-                    let i = (yy * w + xx) * 4;
-                    let (r, g, b) = (packed[i] as f32, packed[i + 1] as f32, packed[i + 2] as f32);
-                    y_plane[yy * w + xx] = (0.299 * r + 0.587 * g + 0.114 * b)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                    sum_cb += -0.168736 * r - 0.331264 * g + 0.5 * b;
-                    sum_cr += 0.5 * r - 0.418688 * g - 0.081312 * b;
-                    n += 1.0;
-                }
-            }
-            let ci = (y0 / 2) * cw + x0 / 2;
-            u_plane[ci] = ((sum_cb / n) + 128.0).round().clamp(0.0, 255.0) as u8;
-            v_plane[ci] = ((sum_cr / n) + 128.0).round().clamp(0.0, 255.0) as u8;
-        }
-    }
     for yy in 0..h {
         let crow = (yy / 2) * cw;
         for xx in 0..w {
@@ -972,23 +946,107 @@ fn hf_env_flag(name: &'static str) -> bool {
     opencat_core::env::is(name, "1")
 }
 
+fn hf_yuv420_forward(
+    frame: &ffmpeg::frame::Video,
+    w: usize,
+    h: usize,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    use ffmpeg::sys;
+    let cw = w.div_ceil(2);
+    let ch = h.div_ceil(2);
+    let mut y_plane = vec![0u8; w * h];
+    let mut u_plane = vec![0u8; cw * ch];
+    let mut v_plane = vec![0u8; cw * ch];
+    unsafe {
+        let src_fmt: sys::AVPixelFormat = Pixel::RGBA.into();
+        let dst_fmt: sys::AVPixelFormat = Pixel::YUV420P.into();
+        let ctx = sys::sws_getContext(
+            w as std::os::raw::c_int,
+            h as std::os::raw::c_int,
+            src_fmt,
+            w as std::os::raw::c_int,
+            h as std::os::raw::c_int,
+            dst_fmt,
+            sys::SwsFlags::SWS_POINT as std::os::raw::c_int,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        if ctx.is_null() {
+            panic!("hf sws_getContext failed");
+        }
+        let rc = sys::sws_setColorspaceDetails(
+            ctx,
+            sys::sws_getCoefficients(sys::SWS_CS_ITU601),
+            0,
+            sys::sws_getCoefficients(sys::SWS_CS_ITU601),
+            1,
+            0,
+            1 << 16,
+            1 << 16,
+        );
+        if rc < 0 {
+            sys::sws_freeContext(ctx);
+            panic!("hf sws_setColorspaceDetails failed: {rc}");
+        }
+        let rc = sys::sws_init_context(ctx, std::ptr::null_mut(), std::ptr::null_mut());
+        if rc < 0 {
+            sys::sws_freeContext(ctx);
+            panic!("hf sws_init_context failed: {rc}");
+        }
+        let src_data = [frame.data(0).as_ptr()];
+        let src_stride = [frame.stride(0) as std::os::raw::c_int];
+        let dst_data = [y_plane.as_mut_ptr(), u_plane.as_mut_ptr(), v_plane.as_mut_ptr()];
+        let dst_stride = [
+            w as std::os::raw::c_int,
+            cw as std::os::raw::c_int,
+            cw as std::os::raw::c_int,
+        ];
+        let rc = sys::sws_scale(
+            ctx,
+            src_data.as_ptr(),
+            src_stride.as_ptr(),
+            0,
+            h as std::os::raw::c_int,
+            dst_data.as_ptr(),
+            dst_stride.as_ptr(),
+        );
+        sys::sws_freeContext(ctx);
+        if rc < 0 {
+            panic!("hf sws_scale failed: {rc}");
+        }
+    }
+    (y_plane, u_plane, v_plane)
+}
+
 fn hf_roundtrip_frame(frame: &ffmpeg::frame::Video, width: u32, height: u32) -> Vec<u8> {
     if hf_env_flag("OC_SKIP_VIDEO_ROUNDTRIP") {
         return pack_rgba(frame, width, height);
     }
-    if hf_env_flag("OC_VIDEO_ROUNDTRIP_SCALAR") {
-        let mut packed = pack_rgba(frame, width, height);
-        hf_extract_roundtrip(&mut packed, width, height);
-        return packed;
-    }
     let w = width as usize;
     let h = height as usize;
+    let (y_plane, u_plane, v_plane) = hf_yuv420_forward(frame, w, h);
+    if hf_env_flag("OC_VIDEO_ROUNDTRIP_SCALAR") {
+        let mut packed = pack_rgba(frame, width, height);
+        hf_extract_roundtrip(
+            &y_plane,
+            &u_plane,
+            &v_plane,
+            &mut packed,
+            width,
+            height,
+        );
+        return packed;
+    }
     let mut out = vec![0u8; w * h * 4];
     #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") {
             unsafe {
                 hf_simd::hf_extract_roundtrip_packed_avx2(
+                    &y_plane,
+                    &u_plane,
+                    &v_plane,
                     frame.data(0),
                     frame.stride(0),
                     w,
@@ -999,7 +1057,16 @@ fn hf_roundtrip_frame(frame: &ffmpeg::frame::Video, width: u32, height: u32) -> 
             return out;
         }
     }
-    hf_simd::hf_extract_roundtrip_packed(frame.data(0), frame.stride(0), w, h, &mut out);
+    hf_simd::hf_extract_roundtrip_packed(
+        &y_plane,
+        &u_plane,
+        &v_plane,
+        frame.data(0),
+        frame.stride(0),
+        w,
+        h,
+        &mut out,
+    );
     out
 }
 
@@ -1015,14 +1082,11 @@ mod hf_simd {
         x.round().clamp(0.0, 255.0) as u8
     }
 
-    #[inline(always)]
-    fn y_scalar(r: u8, g: u8, b: u8) -> u8 {
-        let (r, g, b) = (r as f32, g as f32, b as f32);
-        rc(0.299 * r + 0.587 * g + 0.114 * b)
-    }
-
     #[inline]
     fn scalar_block(
+        y_plane: &[u8],
+        u_plane: &[u8],
+        v_plane: &[u8],
         src: &[u8],
         stride: usize,
         w: usize,
@@ -1031,33 +1095,10 @@ mod hf_simd {
         y0: usize,
         out: &mut [u8],
     ) {
-        let mut sum_cb = 0.0f32;
-        let mut sum_cr = 0.0f32;
-        let mut n = 0.0f32;
-        let mut ys = [0u8; 4];
-        for dy in 0..2usize {
-            let yy = y0 + dy;
-            if yy >= h {
-                break;
-            }
-            for dx in 0..2usize {
-                let xx = x0 + dx;
-                if xx >= w {
-                    continue;
-                }
-                let i = yy * stride + xx * 4;
-                let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
-                ys[dy * 2 + dx] = y_scalar(r, g, b);
-                let (rf, gf, bf) = (r as f32, g as f32, b as f32);
-                sum_cb += -0.168736 * rf - 0.331264 * gf + 0.5 * bf;
-                sum_cr += 0.5 * rf - 0.418688 * gf - 0.081312 * bf;
-                n += 1.0;
-            }
-        }
-        let u = rc((sum_cb / n) + 128.0);
-        let v = rc((sum_cr / n) + 128.0);
-        let cb = u as f32 - 128.0;
-        let cr = v as f32 - 128.0;
+        let cw = w.div_ceil(2);
+        let ci = (y0 / 2) * cw + x0 / 2;
+        let cb = u_plane[ci] as f32 - 128.0;
+        let cr = v_plane[ci] as f32 - 128.0;
         for dy in 0..2usize {
             let yy = y0 + dy;
             if yy >= h {
@@ -1070,7 +1111,7 @@ mod hf_simd {
                 }
                 let i = yy * stride + xx * 4;
                 let oi = (yy * w + xx) * 4;
-                let yv = ys[dy * 2 + dx] as f32;
+                let yv = y_plane[yy * w + xx] as f32;
                 out[oi] = rc(yv + 1.402 * cr);
                 out[oi + 1] = rc(yv - 0.344136 * cb - 0.714136 * cr);
                 out[oi + 2] = rc(yv + 1.772 * cb);
@@ -1083,26 +1124,6 @@ mod hf_simd {
     fn rounds(x: F) -> U {
         let c = x.simd_max(Simd::splat(0.0)).simd_min(Simd::splat(255.0));
         unsafe { c.round().to_int_unchecked::<u32>() }
-    }
-
-    #[inline(always)]
-    fn y_of(r: F, g: F, b: F) -> U {
-        let t = Simd::splat(0.299) * r + Simd::splat(0.587) * g;
-        rounds(t + Simd::splat(0.114) * b)
-    }
-
-    #[inline(always)]
-    fn cb_term(r: F, g: F, b: F) -> F {
-        let t1 = Simd::splat(-0.168736) * r;
-        let s = t1 - Simd::splat(0.331264) * g;
-        s + Simd::splat(0.5) * b
-    }
-
-    #[inline(always)]
-    fn cr_term(r: F, g: F, b: F) -> F {
-        let t1 = Simd::splat(0.5) * r;
-        let s = t1 - Simd::splat(0.418688) * g;
-        s - Simd::splat(0.081312) * b
     }
 
     #[inline(always)]
@@ -1158,42 +1179,33 @@ mod hf_simd {
     }
 
     #[inline(always)]
-    fn blocks8(src: &[u8], stride: usize, w: usize, x0: usize, y0: usize, out: &mut [u8]) {
+    fn blocks8(
+        y_plane: &[u8],
+        u_plane: &[u8],
+        v_plane: &[u8],
+        src: &[u8],
+        stride: usize,
+        w: usize,
+        x0: usize,
+        y0: usize,
+        out: &mut [u8],
+    ) {
         let bytes0: Simd<u8, 64> = Simd::from_slice(&src[y0 * stride + x0 * 4..][..64]);
         let bytes1: Simd<u8, 64> = Simd::from_slice(&src[(y0 + 1) * stride + x0 * 4..][..64]);
 
-        let f = |v: Simd<u8, 8>| v.cast::<u32>().cast::<f32>();
         let n8 = |v: U| v.cast::<u8>();
 
-        let r00 = f(ch!(bytes0, 0));
-        let g00 = f(ch!(bytes0, 1));
-        let b00 = f(ch!(bytes0, 2));
-        let r01 = f(ch!(bytes0, 4));
-        let g01 = f(ch!(bytes0, 5));
-        let b01 = f(ch!(bytes0, 6));
-        let r10 = f(ch!(bytes1, 0));
-        let g10 = f(ch!(bytes1, 1));
-        let b10 = f(ch!(bytes1, 2));
-        let r11 = f(ch!(bytes1, 4));
-        let g11 = f(ch!(bytes1, 5));
-        let b11 = f(ch!(bytes1, 6));
+        let yr0: Simd<u8, 16> = Simd::from_slice(&y_plane[y0 * w + x0..][..16]);
+        let yr1: Simd<u8, 16> = Simd::from_slice(&y_plane[(y0 + 1) * w + x0..][..16]);
+        let cw = w.div_ceil(2);
+        let ci = (y0 / 2) * cw + x0 / 2;
+        let u: U = Simd::from_slice(&u_plane[ci..][..8]).cast::<u32>();
+        let v: U = Simd::from_slice(&v_plane[ci..][..8]).cast::<u32>();
 
-        let y00 = y_of(r00, g00, b00);
-        let y01 = y_of(r01, g01, b01);
-        let y10 = y_of(r10, g10, b10);
-        let y11 = y_of(r11, g11, b11);
-
-        let zero = Simd::splat(0.0);
-        let mut scb = zero + cb_term(r00, g00, b00);
-        scb = scb + cb_term(r01, g01, b01);
-        scb = scb + cb_term(r10, g10, b10);
-        scb = scb + cb_term(r11, g11, b11);
-        let mut scr = zero + cr_term(r00, g00, b00);
-        scr = scr + cr_term(r01, g01, b01);
-        scr = scr + cr_term(r10, g10, b10);
-        scr = scr + cr_term(r11, g11, b11);
-        let u = rounds(scb * Simd::splat(0.25) + Simd::splat(128.0));
-        let v = rounds(scr * Simd::splat(0.25) + Simd::splat(128.0));
+        let y00: U = simd_swizzle!(yr0, yr0, [0, 2, 4, 6, 8, 10, 12, 14]).cast::<u32>();
+        let y01: U = simd_swizzle!(yr0, yr0, [1, 3, 5, 7, 9, 11, 13, 15]).cast::<u32>();
+        let y10: U = simd_swizzle!(yr1, yr1, [0, 2, 4, 6, 8, 10, 12, 14]).cast::<u32>();
+        let y11: U = simd_swizzle!(yr1, yr1, [1, 3, 5, 7, 9, 11, 13, 15]).cast::<u32>();
 
         let (r0e, g0e, b0e) = recon(y00, u, v);
         let (r0o, g0o, b0o) = recon(y01, u, v);
@@ -1226,22 +1238,31 @@ mod hf_simd {
     }
 
     #[inline(always)]
-    fn roundtrip_inner(src: &[u8], stride: usize, w: usize, h: usize, out: &mut [u8]) {
+    fn roundtrip_inner(
+        y_plane: &[u8],
+        u_plane: &[u8],
+        v_plane: &[u8],
+        src: &[u8],
+        stride: usize,
+        w: usize,
+        h: usize,
+        out: &mut [u8],
+    ) {
         for y0 in (0..h).step_by(2) {
             if y0 + 1 < h {
                 let full_groups = w / 16;
                 for g in 0..full_groups {
-                    blocks8(src, stride, w, g * 16, y0, out);
+                    blocks8(y_plane, u_plane, v_plane, src, stride, w, g * 16, y0, out);
                 }
                 let mut x0 = full_groups * 16;
                 while x0 < w {
-                    scalar_block(src, stride, w, h, x0, y0, out);
+                    scalar_block(y_plane, u_plane, v_plane, src, stride, w, h, x0, y0, out);
                     x0 += 2;
                 }
             } else {
                 let mut x0 = 0;
                 while x0 < w {
-                    scalar_block(src, stride, w, h, x0, y0, out);
+                    scalar_block(y_plane, u_plane, v_plane, src, stride, w, h, x0, y0, out);
                     x0 += 2;
                 }
             }
@@ -1249,25 +1270,31 @@ mod hf_simd {
     }
 
     pub fn hf_extract_roundtrip_packed(
+        y_plane: &[u8],
+        u_plane: &[u8],
+        v_plane: &[u8],
         src: &[u8],
         stride: usize,
         w: usize,
         h: usize,
         out: &mut [u8],
     ) {
-        roundtrip_inner(src, stride, w, h, out);
+        roundtrip_inner(y_plane, u_plane, v_plane, src, stride, w, h, out);
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
     pub unsafe fn hf_extract_roundtrip_packed_avx2(
+        y_plane: &[u8],
+        u_plane: &[u8],
+        v_plane: &[u8],
         src: &[u8],
         stride: usize,
         w: usize,
         h: usize,
         out: &mut [u8],
     ) {
-        roundtrip_inner(src, stride, w, h, out);
+        roundtrip_inner(y_plane, u_plane, v_plane, src, stride, w, h, out);
     }
 }
 

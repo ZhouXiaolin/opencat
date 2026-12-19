@@ -1167,8 +1167,9 @@ fn inline_formatting_pass(
                 _ => {
                     let baseline =
                         atomic_baseline(child_el, child, font_db).unwrap_or(child.rect.height);
+                    let (pad_l, pad_r) = inline_text_box_pad(child_el);
                     InlineItem::Atomic {
-                        width: margin.left + child.rect.width + margin.right,
+                        width: margin.left + child.rect.width + pad_l + pad_r + margin.right,
                         height: margin.top + child.rect.height + margin.bottom,
                         baseline: margin.top + baseline,
                         align: child_el.style.layout.vertical_align,
@@ -1260,6 +1261,32 @@ fn inline_formatting_pass(
         }
     }
 
+    let atomic_pad_h: f32 = ordered
+        .iter()
+        .map(|child_el| {
+            let (pad_l, pad_r) = inline_text_box_pad(child_el);
+            pad_l + pad_r
+        })
+        .sum();
+    if atomic_pad_h > 0.5 && width_fix.is_none() {
+        let element_layout = &element.style.layout;
+        let used = used_inline_width(&items, &ordered, font_db);
+        if element_layout.width.is_none()
+            && element_layout.width_percent.is_none()
+            && element_layout.max_width.is_none()
+            && !css_definite_size(element).0
+            && (content_w - (used - atomic_pad_h)).abs() <= 0.5
+            && (used - content_w).abs() > 0.5
+        {
+            align_width = used;
+            width_fix = Some(if content_box {
+                used.max(0.0)
+            } else {
+                (used + left + right).max(0.0)
+            });
+        }
+    }
+
     if crate::env::is("OC_LAYOUT_DEBUG", "3") {
         let desc: Vec<String> = items
             .iter()
@@ -1300,6 +1327,8 @@ fn inline_formatting_pass(
             Placement::Atomic { x, y } => {
                 child.rect.x = left + x + margin.left;
                 child.rect.y = top + y + margin.top;
+                let (pad_l, pad_r) = inline_text_box_pad(child_el);
+                child.rect.width += pad_l + pad_r;
                 if matches!(child_el.kind, ElementKind::Bitmap(_))
                     && child_el.style.visual.css_filter.is_empty()
                 {
@@ -1395,6 +1424,46 @@ fn inline_formatting_pass(
         });
     }
     Some(top + ifc.last_baseline)
+}
+
+fn used_inline_width(
+    items: &[inline::InlineItem<'_>],
+    ordered: &[&ElementNode],
+    font_db: &fontdb::Database,
+) -> f32 {
+    let mut used = 0.0;
+    for (item, child_el) in items.iter().zip(ordered) {
+        if effective_position(child_el) == Position::Absolute {
+            continue;
+        }
+        match item {
+            inline::InlineItem::Atomic { width, .. } => used += *width,
+            inline::InlineItem::Text { text, style, .. } => {
+                used += crate::text::measure_line_at(
+                    text.as_ptr() as usize,
+                    0,
+                    text.len(),
+                    text,
+                    style,
+                    font_db,
+                )
+                .width;
+            }
+            inline::InlineItem::Skip => {}
+        }
+    }
+    used
+}
+
+fn inline_text_box_pad(element: &ElementNode) -> (f32, f32) {
+    match &element.kind {
+        ElementKind::Text(_)
+            if !element.style.layout.inline_atomic && has_inline_box_edges(element) =>
+        {
+            (element.style.layout.padding_left, element.style.layout.padding_right)
+        }
+        _ => (0.0, 0.0),
+    }
 }
 
 fn has_inline_box_edges(element: &ElementNode) -> bool {

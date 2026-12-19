@@ -1601,6 +1601,9 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 ctx.tag_aliases = aliases;
             }
             ctx.tag_aliases.clear();
+            if !style.inline_level && !style.display_block_level && INLINE_TAGS.contains(&tag) {
+                style.inline_level = true;
+            }
             style.clip_start = data_start;
             style.clip_duration = data_duration;
             timed_clip_visible(&mut style, ctx);
@@ -1780,6 +1783,12 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
                 self_index,
                 ctx,
             );
+            if !style.inline_level
+                && !style.display_block_level
+                && INLINE_TAGS.contains(&ua_tag.as_deref().unwrap_or("span"))
+            {
+                style.inline_level = true;
+            }
             ctx.child_count = 1;
             style.inline_run = ctx.in_inline_flow;
             wrap_html_text(&mut style, ctx);

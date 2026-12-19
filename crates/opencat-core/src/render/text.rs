@@ -174,6 +174,9 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
 
     let builder = &mut ctx.builder;
 
+    let content_w = (item.bounds.width - item.pad_left - item.pad_right).max(0.0);
+    let pad_y = if item.inline_bg { 0.0 } else { item.pad_top };
+
     if item.style.underline
         && let Some(m) = raster.metrics
         && m.stroke_size > 0.0
@@ -181,11 +184,11 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
     {
         for line in &raster.lines {
             let line_x_shift =
-                compute_line_x_shift(line.width, item.bounds.width, item.style.text_align);
+                compute_line_x_shift(line.width, content_w, item.style.text_align);
             builder.push(DrawOp::Rect {
                 rect: Rect4 {
-                    x: item.bounds.x + line_x_shift,
-                    y: item.bounds.y + line.y - m.underline_offset,
+                    x: item.bounds.x + item.pad_left + line_x_shift,
+                    y: item.bounds.y + pad_y + line.y - m.underline_offset,
                     width: line.width,
                     height: m.stroke_size,
                 },
@@ -195,15 +198,14 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
     }
 
     for line in &raster.lines {
-        let line_x_shift =
-            compute_line_x_shift(line.width, item.bounds.width, item.style.text_align);
+        let line_x_shift = compute_line_x_shift(line.width, content_w, item.style.text_align);
         for pos in &line.positions {
             let glyph_data = match raster.glyphs.get(&pos.cache_key) {
                 Some(data) => data,
                 None => continue,
             };
-            let abs_x = item.bounds.x + line_x_shift + pos.x;
-            let abs_y = item.bounds.y + pos.y;
+            let abs_x = item.bounds.x + item.pad_left + line_x_shift + pos.x;
+            let abs_y = item.bounds.y + pad_y + pos.y;
 
             match glyph_data {
                 GlyphData::Outline(commands, upem) => {
@@ -624,15 +626,50 @@ fn outline_bounds(commands: &[Command], scale: f32) -> (f32, f32, f32, f32) {
     (min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
+fn inline_background_box(item: &TextDisplayItem, raster: &crate::text::TextRasterization) -> DisplayRect {
+    let (a, d) = raster
+        .metrics
+        .map_or((0.0, 0.0), |m| (m.ascent, m.descent));
+    let mut top = f32::INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    for line in &raster.lines {
+        let baseline = item.bounds.y + line.y;
+        top = top.min(baseline - a - item.pad_top);
+        bottom = bottom.max(baseline + d + item.pad_bottom);
+    }
+    if !(top < bottom) {
+        return item.bounds;
+    }
+    DisplayRect {
+        x: item.bounds.x,
+        y: top,
+        width: item.bounds.width,
+        height: bottom - top,
+    }
+}
+
 pub fn render_text_with_shadows(
     ctx: &mut RenderCtx,
     item: &TextDisplayItem,
 ) -> Result<(), RenderError> {
     if item.text_fill.is_none() {
+        let bg_box = if item.inline_bg && !item.background.is_empty() {
+            let raster = rasterize_glyphs(
+                &item.text,
+                &item.style,
+                item.wrap_width,
+                item.allow_wrap,
+                item.truncate,
+                ctx.font_db,
+            );
+            inline_background_box(item, &raster)
+        } else {
+            item.bounds
+        };
         super::paint_background_box(
             &mut ctx.builder,
             ctx.catalog,
-            item.bounds,
+            bg_box,
             &item.background,
             &item.background_border_radius,
             item.background_blend_mode,

@@ -798,6 +798,11 @@ fn append_list_marker(element: &ElementNode, node: &mut DisplayNode, ordinal: u3
                     text_unit_overrides: None,
                     visual_expand_x: 0.0,
                     visual_expand_y: 0.0,
+                    pad_left: 0.0,
+                    pad_top: 0.0,
+                    pad_right: 0.0,
+                    pad_bottom: 0.0,
+                    inline_bg: false,
                 }),
             )
         }
@@ -976,6 +981,12 @@ fn display_item_for_node(
                 text_unit_overrides: text.text_unit_overrides.clone(),
                 visual_expand_x,
                 visual_expand_y,
+                pad_left: element.style.layout.padding_left,
+                pad_top: element.style.layout.padding_top,
+                pad_right: element.style.layout.padding_right,
+                pad_bottom: element.style.layout.padding_bottom,
+                inline_bg: element.style.layout.inline_level
+                    && !element.style.layout.inline_atomic,
             })
         }
         ElementKind::Bitmap(bitmap) => DisplayItem::Bitmap(BitmapDisplayItem {

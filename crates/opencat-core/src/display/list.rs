@@ -76,6 +76,11 @@ pub struct TextDisplayItem {
     pub text_unit_overrides: Option<TextUnitOverrideBatch>,
     pub visual_expand_x: f32,
     pub visual_expand_y: f32,
+    pub pad_left: f32,
+    pub pad_top: f32,
+    pub pad_right: f32,
+    pub pad_bottom: f32,
+    pub inline_bg: bool,
 }
 
 #[derive(Clone, Debug)]

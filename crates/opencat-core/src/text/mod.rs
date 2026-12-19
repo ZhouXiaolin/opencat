@@ -784,7 +784,7 @@ pub fn measure_line(
                     };
                     out.baseline = run.line_y - run.line_top - baseline_shift;
                 }
-                out.line_height = run.line_height;
+                out.line_height = run.line_height.round();
             }
             out
         },

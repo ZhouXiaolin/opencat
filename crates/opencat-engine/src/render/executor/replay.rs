@@ -1793,15 +1793,31 @@ fn replay_op(
                 ));
                 let a = (colors[c4 + 3] as f32 / 255.0) * global;
                 paint.set_alpha((a * 255.0).round() as u8);
-                canvas.draw_oval(
-                    skia_safe::Rect::new(
-                        rects[r4],
-                        rects[r4 + 1],
-                        rects[r4] + rects[r4 + 2],
-                        rects[r4 + 1] + rects[r4 + 3],
-                    ),
-                    &paint,
+                let oval = skia_safe::Rect::new(
+                    rects[r4],
+                    rects[r4 + 1],
+                    rects[r4] + rects[r4 + 2],
+                    rects[r4 + 1] + rects[r4 + 3],
                 );
+                let rx = oval.width() * 0.5;
+                let ry = oval.height() * 0.5;
+                let s = ma.hypot(mb).max(mc.hypot(md));
+                if exec.gpu_ctx.is_some() && rx.max(ry) * s <= 1.75 {
+                    let cx = oval.center_x();
+                    let cy = oval.center_y();
+                    let kx = rx * 0.5522847498307936;
+                    let ky = ry * 0.5522847498307936;
+                    let mut pb = PathBuilder::new();
+                    pb.move_to((cx + rx, cy));
+                    pb.cubic_to((cx + rx, cy + ky), (cx + kx, cy + ry), (cx, cy + ry));
+                    pb.cubic_to((cx - kx, cy + ry), (cx - rx, cy + ky), (cx - rx, cy));
+                    pb.cubic_to((cx - rx, cy - ky), (cx - kx, cy - ry), (cx, cy - ry));
+                    pb.cubic_to((cx + kx, cy - ry), (cx + rx, cy - ky), (cx + rx, cy));
+                    pb.close();
+                    canvas.draw_path(&pb.detach(), &paint);
+                } else {
+                    canvas.draw_oval(oval, &paint);
+                }
             }
             Ok(())
         }

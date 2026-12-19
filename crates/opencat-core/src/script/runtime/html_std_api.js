@@ -885,7 +885,7 @@
                 continue;
             }
             var inSvg = stack.some(function (n) { return n.tagLower === 'svg'; });
-            var open = /^<\s*([a-zA-Z][\w-]*)((?:[\s]+[^\s>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)\s*>/.exec(s.slice(lt));
+            var open = /^<\s*([a-zA-Z][\w-]*)((?:[\s]+(?:(?![\s>]|\/\s*>)[\s\S])+(?:\s*=\s*(?:"[^"]*"|'[^']*'|(?:(?![\s>]|\/\s*>)[\s\S])+))?)*)\s*(\/?)\s*>/.exec(s.slice(lt));
             if (!open) {
                 emit({ text: '<' });
                 i = lt + 1;

@@ -145,10 +145,9 @@ impl VideoDecoder {
                 source_format,
                 width,
                 height,
-                Pixel::RGBA,
                 width,
                 height,
-                ScalingFlags::BILINEAR,
+                ScalingFlags::BILINEAR | ScalingFlags::ACCURATE_RND,
                 initial_spec,
             )?,
         ));
@@ -448,10 +447,9 @@ impl VideoDecoder {
                 self.source_format,
                 self.width,
                 self.height,
-                Pixel::RGBA,
                 out_w,
                 out_h,
-                ScalingFlags::BILINEAR,
+                ScalingFlags::BILINEAR | ScalingFlags::ACCURATE_RND,
                 spec,
             )?;
             if self.scalers.len() >= MAX_SCALERS_PER_DECODER {
@@ -506,17 +504,16 @@ impl ColorspaceSpec {
 
 struct YuvRgbScaler {
     ptr: *mut ffmpeg::sys::SwsContext,
+    gbrap: Vec<u8>,
 }
 
 unsafe impl Send for YuvRgbScaler {}
 
 impl YuvRgbScaler {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         src_format: Pixel,
         src_w: u32,
         src_h: u32,
-        dst_format: Pixel,
         dst_w: u32,
         dst_h: u32,
         flags: ScalingFlags,
@@ -524,47 +521,29 @@ impl YuvRgbScaler {
     ) -> Result<Self> {
         use ffmpeg::sys;
         unsafe {
-            let ptr = sys::sws_alloc_context();
-            if ptr.is_null() {
-                return Err(anyhow!("sws_alloc_context failed"));
-            }
-            let set_opt = |ctx: *mut sys::SwsContext, name: &str, value: i64| {
-                let cstr = std::ffi::CString::new(name).expect("option name");
-                sys::av_opt_set_int(
-                    ctx.cast(),
-                    cstr.as_ptr(),
-                    value,
-                    0, // search flags: exact object only
-                );
-            };
-            set_opt(ptr, "srcw", i64::from(src_w));
-            set_opt(ptr, "srch", i64::from(src_h));
             let src_fmt: sys::AVPixelFormat = src_format.into();
-            set_opt(
-                ptr,
-                "src_format",
-                i64::from(std::mem::transmute::<sys::AVPixelFormat, std::os::raw::c_int>(
-                    src_fmt,
-                )),
+            let ptr = sys::sws_getContext(
+                src_w as std::os::raw::c_int,
+                src_h as std::os::raw::c_int,
+                src_fmt,
+                dst_w as std::os::raw::c_int,
+                dst_h as std::os::raw::c_int,
+                sys::AVPixelFormat::AV_PIX_FMT_GBRAP,
+                flags.bits() as std::os::raw::c_int,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
             );
-            set_opt(ptr, "dstw", i64::from(dst_w));
-            set_opt(ptr, "dsth", i64::from(dst_h));
-            let dst_fmt: sys::AVPixelFormat = dst_format.into();
-            set_opt(
-                ptr,
-                "dst_format",
-                i64::from(std::mem::transmute::<sys::AVPixelFormat, std::os::raw::c_int>(
-                    dst_fmt,
-                )),
-            );
-            set_opt(ptr, "flags", i64::from(flags.bits()));
+            if ptr.is_null() {
+                return Err(anyhow!("sws_getContext failed"));
+            }
             if let ColorspaceSpec::BT709 { full_range } = spec {
                 sys::sws_setColorspaceDetails(
                     ptr,
                     sys::sws_getCoefficients(sys::SWS_CS_ITU709),
                     i32::from(full_range),
                     sys::sws_getCoefficients(sys::SWS_CS_DEFAULT),
-                    0, // RGBA destination is always full range
+                    0, // GBRAP destination is always full range
                     0,
                     1 << 16, // contrast/saturation are 16.16 fixed point; 1<<16 == 1.0
                     1 << 16,
@@ -575,23 +554,54 @@ impl YuvRgbScaler {
                 sys::sws_freeContext(ptr);
                 return Err(anyhow!("sws_init_context failed: {rc}"));
             }
-            Ok(Self { ptr })
+            Ok(Self {
+                ptr,
+                gbrap: Vec::new(),
+            })
         }
     }
 
     fn run(&mut self, input: &frame::Video, output: &mut frame::Video) -> Result<()> {
         unsafe {
+            let w = (*output.as_mut_ptr()).width as usize;
+            let h = (*output.as_mut_ptr()).height as usize;
+            if self.gbrap.len() < w * h * 4 {
+                self.gbrap.resize(w * h * 4, 0);
+            }
+            let mut dst_data: [*mut u8; 4] = [std::ptr::null_mut(); 4];
+            let mut dst_stride: [std::os::raw::c_int; 4] = [0; 4];
+            for i in 0..4 {
+                dst_data[i] = self.gbrap.as_mut_ptr().add(i * w * h);
+                dst_stride[i] = w as std::os::raw::c_int;
+            }
             let rc = ffmpeg::sys::sws_scale(
                 self.ptr,
                 (*input.as_ptr()).data.as_ptr() as *const *const _,
                 (*input.as_ptr()).linesize.as_ptr() as *const _,
                 0,
                 input.height() as std::os::raw::c_int,
-                (*output.as_mut_ptr()).data.as_ptr(),
-                (*output.as_mut_ptr()).linesize.as_ptr() as *mut _,
+                dst_data.as_ptr(),
+                dst_stride.as_ptr(),
             );
             if rc < 0 {
                 return Err(anyhow!("sws_scale failed: {rc}"));
+            }
+            let out_data = (*output.as_mut_ptr()).data[0] as *mut u8;
+            let out_stride = (*output.as_mut_ptr()).linesize[0] as usize;
+            let gp = self.gbrap.as_ptr();
+            let bp = gp.add(w * h);
+            let rp = bp.add(w * h);
+            let ap = rp.add(w * h);
+            for y in 0..h {
+                let row = out_data.add(y * out_stride);
+                let src = y * w;
+                for x in 0..w {
+                    let o = x * 4;
+                    row.add(o).write_unaligned(*rp.add(src + x));
+                    row.add(o + 1).write_unaligned(*gp.add(src + x));
+                    row.add(o + 2).write_unaligned(*bp.add(src + x));
+                    row.add(o + 3).write_unaligned(*ap.add(src + x));
+                }
             }
         }
         Ok(())

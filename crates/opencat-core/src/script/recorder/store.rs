@@ -297,6 +297,7 @@ fn clip_path_from_value(value: &serde_json::Value) -> Option<Option<ClipPath>> {
 struct StyleStore {
     styles: HashMap<String, std::sync::Arc<NodeStyleMutations>>,
     initial_styles: HashMap<String, HashMap<String, serde_json::Value>>,
+    transform_cache: std::cell::RefCell<HashMap<String, (u32, u32, String)>>,
     text_writes: u64,
     persistent: bool,
 }
@@ -305,6 +306,7 @@ impl StyleStore {
     fn clear_frame(&mut self) {
         if !self.persistent {
             self.styles.clear();
+            self.transform_cache.borrow_mut().clear();
         }
     }
 
@@ -567,7 +569,11 @@ impl StyleStore {
                         .inset_bottom_pct
                         .map(|p| json!(format!("{}%", p * 100.0)))
                 }),
-                "transform" => Some(json!(css_transform_string(&mutations.transforms))),
+                "transform"
+                    if mutations.transform_css.is_some() || !mutations.transforms.is_empty() =>
+                {
+                    Some(json!(css_transform_string(&mutations.transforms)))
+                }
                 "transformOrigin" => {
                     let o = mutations.transform_origin.unwrap_or_default();
                     let axis = |frac: f32, px: f32| match (frac, px) {
@@ -647,6 +653,9 @@ impl StyleStore {
     }
 
     fn write_style_value(&mut self, id: &str, property: &str, value: serde_json::Value) {
+        if property == "transform" {
+            self.transform_cache.borrow_mut().remove(id);
+        }
         let origin_px = match (property, value.as_str()) {
             ("transformOrigin" | "svgOrigin", Some(text)) => {
                 Some(self.origin_px_to_fractions(id, text))
@@ -1811,6 +1820,13 @@ impl MutationStore {
     }
 
     pub fn computed_transform(&self, id: &str, width: f32, height: f32) -> Option<String> {
+        let wb = width.to_bits();
+        let hb = height.to_bits();
+        if let Some((cw, ch, css)) = self.style.transform_cache.borrow().get(id) {
+            if *cw == wb && *ch == hb {
+                return Some(css.clone());
+            }
+        }
         let declared = match self.read_style_value(id, "transform")? {
             serde_json::Value::Array(items) => items,
             _ => return None,
@@ -1823,9 +1839,14 @@ impl MutationStore {
             width,
             height,
         };
-        Some(css_transform_string(
-            &crate::display::build::resolve_percent_transforms(&transforms, bounds),
-        ))
+        let css = css_transform_string(&crate::display::build::resolve_percent_transforms(
+            &transforms, bounds,
+        ));
+        self.style
+            .transform_cache
+            .borrow_mut()
+            .insert(id.to_string(), (wb, hb, css.clone()));
+        Some(css)
     }
 
     pub fn text_writes(&self) -> u64 {

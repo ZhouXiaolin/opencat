@@ -400,9 +400,13 @@ fn prepare_font_db(
 
 fn extend_db_with_fallback_dirs(db: fontdb::Database, inputs: &HostInputs) -> fontdb::Database {
     let mut db = db;
-    for dir in &inputs.font_fallback_dirs {
-        db.load_fonts_dir(dir);
-    }
+    let dirs: Vec<String> = inputs
+        .font_fallback_dirs
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let dir_refs: Vec<&str> = dirs.iter().map(|s| s.as_str()).collect();
+    crate::text::push_font_dirs_cached(&mut db, &dir_refs);
     db
 }
 

@@ -3,7 +3,7 @@ use std::{
     cell::RefCell,
     hash::{Hash, Hasher},
     ops::Range,
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use cosmic_text::{
@@ -96,11 +96,45 @@ pub fn extend_font_db(db: &fontdb::Database, extra_faces: &[Vec<u8>]) -> fontdb:
     next
 }
 
+type FallbackFaceCache = std::collections::HashMap<Vec<String>, Vec<fontdb::FaceInfo>>;
+
+static FALLBACK_FONT_FACES: OnceLock<Mutex<FallbackFaceCache>> = OnceLock::new();
+
+fn fallback_font_face_cache() -> &'static Mutex<FallbackFaceCache> {
+    FALLBACK_FONT_FACES.get_or_init(Default::default)
+}
+
+pub(crate) fn push_font_dirs_cached(db: &mut fontdb::Database, dirs: &[&str]) {
+    let key: Vec<String> = dirs.iter().map(|d| (*d).to_string()).collect();
+    let cached = fallback_font_face_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned();
+    let faces = match cached {
+        Some(faces) => faces,
+        None => {
+            let mut scan = fontdb::Database::new();
+            for dir in dirs {
+                scan.load_fonts_dir(dir);
+            }
+            let faces: Vec<fontdb::FaceInfo> = scan.faces().cloned().collect();
+            fallback_font_face_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(key)
+                .or_insert_with(|| faces.clone());
+            faces
+        }
+    };
+    for face in faces {
+        db.push_face_info(face);
+    }
+}
+
 pub fn extend_font_db_with_dirs(db: &fontdb::Database, dirs: &[&str]) -> fontdb::Database {
     let mut next = db.clone();
-    for dir in dirs {
-        next.load_fonts_dir(dir);
-    }
+    push_font_dirs_cached(&mut next, dirs);
     next
 }
 

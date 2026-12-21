@@ -165,6 +165,18 @@ pub(crate) fn save_composite_layer(
                 fill_type: Default::default(),
             });
             has_backdrop_clip = true;
+            if let Some(image_filter) = css_filter_image.cloned() {
+                let mut paint = PaintSpec::fill_aa(FillSpec::Solid([1.0, 1.0, 1.0, 1.0]));
+                paint.image_filter = Some(image_filter);
+                let css_paint_id = builder.intern_paint(paint);
+                builder.push(DrawOp::SaveLayer {
+                    bounds: layer_bounds,
+                    paint: Some(css_paint_id),
+                    alpha: opacity,
+                    backdrop: false,
+                });
+                has_content_layer = true;
+            }
             let backdrop_rect4 = display_rect_to_rect4(backdrop_bounds);
             builder.push(DrawOp::SaveBackdropLayer {
                 bounds: Some(backdrop_rect4),
@@ -176,18 +188,6 @@ pub(crate) fn save_composite_layer(
                 ],
                 paint: Some(paint_id),
             });
-            if let Some(image_filter) = css_filter_image.cloned() {
-                let mut paint = PaintSpec::fill_aa(FillSpec::Solid([1.0, 1.0, 1.0, 1.0]));
-                paint.image_filter = Some(image_filter);
-                let paint_id = builder.intern_paint(paint);
-                builder.push(DrawOp::SaveLayer {
-                    bounds: layer_bounds,
-                    paint: Some(paint_id),
-                    alpha: opacity,
-                    backdrop: false,
-                });
-                has_content_layer = true;
-            }
         } else if let Some(image_filter) = css_filter_image.cloned() {
             let mut paint = PaintSpec::fill_aa(FillSpec::Solid([1.0, 1.0, 1.0, 1.0]));
             paint.blend_mode = blend_mode;

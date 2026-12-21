@@ -1,6 +1,6 @@
 # HyperFrames 与 OpenCat 渲染耗时及画质对比
 
-日期：2026-12-22。OpenCat 提交：`cb485547`（engine；core 沿用 `f0093ce4`）（r53；execute_render 移除 take_prev 后冗余的 make_current 调用，一行清理，24 项 48 段输出与 r52 逐字节相同、无画质变化；计时复测与 r52 在噪声内，见 2.8。r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+日期：2026-12-22。OpenCat 提交：`5d8e7fc1`（core）、`8e46e471`（engine）（r57；core 进程级缓存系统 fallback 字体目录扫描、engine 视频内禀宽高探测改流式读取，24 项 48 段输出与 r52 逐字节相同、无画质变化；启动 open 阶段 -11.9%、probe_insert -61.9%，见 2.10。此前 r53 一行清理、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
 
 ## 1. 测试范围与方法
 
@@ -182,6 +182,30 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 
 **计时与画质**：无代码改动，输出逐字节同 r52/r53，耗时与画质沿用 r52 数据，不重复测量。同段两次渲染 MD5 一致，确定性无回退。
 
+### 2.10 r57 改动：启动固定成本优化——字体目录扫描缓存与视频探测流式化（r56 → r57）
+
+本轮针对 r53 性能探测指出的启动固定成本（open 阶段为所有项目共担、短片段占比显著）做两项最小安全优化，core 与 engine 分开提交，输出与 r52 逐字节相同。
+
+**改动一（core `5d8e7fc1`）：系统 fallback 字体目录扫描进程级缓存。** engine 在 HTML 解析阶段经 `extend_font_db_with_dirs` 扫描系统字体目录（`engine_font_fallback_dirs`，一次 `load_fonts_dir` 约 100 ms），core 在 prepare 阶段经 `extend_db_with_fallback_dirs` 对同一批目录再次扫描。core 新增进程级缓存（`OnceLock<Mutex<HashMap<Vec<String>, Vec<FaceInfo>>>>`，键为目录列表）：首扫结果缓存，二次命中后以 `push_face_info` 克隆注入，跳过重复目录扫描。两处目录同源（均 `engine_font_fallback_dirs()` 经 `to_string_lossy`），缓存键一致故命中。face 顺序保持 base/文档字体在前、fallback 目录字体在后追加，fontdb face ID 语义不变（fallback 总在 base 之后重新编号），故字体匹配结果不变。
+
+**改动二（engine `8e46e471`）：视频内禀宽高探测流式化。** `probe_video_dims`（HTML 解析阶段）与 pipeline 视频元数据注入原为 `std::fs::read` 整文件读入后再 `MediaSource::from_memory(bytes.to_vec())` 探测（整文件读取 + 一次 Vec 拷贝）。新增 `probe_video_path`，经 `MediaSource::open(path)` 流式 seek 解析（nom-exif 跳过 mdat，不整文件读入），与 `probe_video` 复用同一 `parse_track_info` 路径。`EngineAssetHandle` 仅有 `cached_path` 字段，`local_path()` 与 `read_bytes()` 同指一个缓存文件，故流式与整文件读取字节同源、`VideoInfoMeta`（width/height/duration_micros）不变。远程 URL 视频仍走 `fetch_remote_bytes` + `from_memory`（不变）。
+
+**验证（MD5）：** 24 项目 48 段（CPU+GPU 各 30 帧）输出与 r52 基线逐字节相同（48/48 MD5 一致），无画质变化，未触碰逐帧渲染与编码路径。
+
+**计时（公平交错复测）：** 单段 1 帧探针（open 与段长无关），base（`opencat_r52.exe`）与 mod 逐次相邻渲染、各取 3 次中位数，消除暖缓存偏差（证据 `out/prof/r57_diag/interleave/`）。此前直接先后串行全量对比中 CPU 腿 open 偏高约 +89% 为暖缓存假象（mod 先跑、其 CPU 腿为各项目首渲冷缓存，base 后跑已暖）；交错相邻测量后 CPU 与 GPU 腿降幅一致，证实为测量顺序假象而非回退。24 项目 × CPU/GPU 合计：
+
+| 阶段 | CPU base→mod | GPU base→mod | 合计 base→mod |
+| --- | --- | --- | --- |
+| open | 8316→7332 ms（-11.8%） | 8310→7321 ms（-11.9%） | 16626→14653 ms（-11.9%） |
+| parse | 6353→6132 ms（-3.5%） | 6361→6116 ms（-3.9%） | 12714→12248 ms（-3.7%） |
+| probe_insert | 1230→465 ms（-62.2%） | 1219→469 ms（-61.5%） | 2449→934 ms（-61.9%） |
+
+折合单项：open 约 346→305 ms（-41 ms），其中 probe_insert 约 51→19.5 ms（字体重复扫描消除为主要来源）、parse 约 265→255 ms（视频流式探测）。CPU 与 GPU 腿降幅一致，印证改动与渲染模式无关。注：base probe_insert 为暖态稳态中位数（约 51 ms/项），低于 r53 单次探测的约 104 ms（含较冷字体扫描）；相对降幅以本轮一致口径为准。
+
+**全量总耗时：** 帧渲染与编码逐字节不变且未改动，故全量总耗时降幅等于 open 降幅（约 41 ms/项）。对 r52 基线 24 项总耗时（CPU 97.74 s、GPU 55.10 s）：CPU 腿省约 0.98 s（-1.0%）、GPU 腿省约 0.99 s（-1.8%）、合计约 1.97 s（-1.3%）。本轮为启动固定成本优化，30 帧片段中 open 占比小，总耗时降幅有限；短片段与整片首帧启动收益更明显。
+
+**残余与边界：** 字体缓存为进程级、键为目录列表；目录内容在单次渲染进程生命周期内不变，跨进程不共享。若两处 fallback 目录字符串不一致则缓存键不同、各自成条目（仍正确，仅不命中）。视频流式探测依赖 `local_path()` 恒返回缓存路径（现实现如此）；若未来 handle 支持远程直接探测需另接。woff2 解码已有磁盘缓存（`.oc-cache/fonts/`，基准已热），无额外可测收益，未改动。driver_eval（V8/GSAP）无明显冗余，未重构。
+
 ## 3. 画质对比
 
 ### 3.1 OpenCat 与 HyperFrames 正常渲染的差异
@@ -281,6 +305,7 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 - OpenCat GPU 硬腿对 WebGL 与高分辨率项目收益最大。OpenCat CPU 软腿在小尺寸项目中启动更轻。
 - HyperFrames 的 `--no-browser-gpu` 在本机未改变像素输出。23 个成功项目的 HF-normal 与 HF-soft 输出逐字节相同。
 - OpenCat 两条腿相对 HF-normal 的平均 SSIM 分别为 0.9900 和 0.9898。相对 SWGL 参考，HF-normal 略近，OpenCat CPU/GPU 平均 SSIM 分别为 0.9840 和 0.9838。
+- r57（core `5d8e7fc1`、engine `8e46e471`）优化启动固定成本：core 进程级缓存系统 fallback 字体目录扫描（消除 engine 解析阶段与 core prepare 阶段对同批目录的重复 `load_fonts_dir`），engine 视频内禀宽高探测改 `MediaSource::open` 流式读取（消除整文件读取与 Vec 拷贝）。24 项 48 段输出与 r52 逐字节相同（MD5 48/48 一致），无画质变化。公平交错复测（单段 1 帧、base/mod 相邻、3 次中位数）：启动 open 阶段 -11.9%（约 346→305 ms/项），其中 probe_insert -61.9%（字体重复扫描消除为主）、parse -3.7%（视频流式探测）；CPU 与 GPU 腿降幅一致，此前先后串行 CPU 腿 open +89% 为暖缓存假象。帧渲染编码逐字节不变，全量总耗时降幅等于 open 降幅（约 41 ms/项），对 r52 基线约 CPU -1.0%、GPU -1.8%、合计 -1.3%。详见 2.10。
 - r53（engine `cb485547`）移除 `execute_render` 中 `take_prev` 后冗余的 `make_current` 调用（一行清理）。24 项 48 段输出与 r52 逐字节相同（MD5 一致），无画质变化。全量复测 CPU 97.45 s（对 r52 -0.3%）、GPU 55.35 s（+0.5%）（24 项口径），在单次测量噪声内。性能探测（`out/prof/r53_diag/`）：启动 open 阶段平均约 343 ms/项（parse 约 275 ms、probe_insert 约 104 ms）；liquid-brand-refraction CPU 腿首帧 SwiftShader shader 编译/readback 约 23.5 s、后续约 0.7 s/帧；variables-launch GPU 腿编码 eofdrain 约 778 ms；inspector-launch GPU 腿 FPpat 约 715 ms/31 帧。本轮只保留一行冗余调用删除，探测结论留待后续轮次。详见 2.8。
 - r52（core `f0093ce4`）把 backdrop-filter 元素自身 CSS filter 的 SaveLayer 移到 SaveBackdropLayer 之前，使元素自身 filter 包裹 backdrop 合成结果（Chrome 规范语义），修复 texture-launch-video 段 314:344 切点边界帧：帧 342/343 vs HF MAE 9.78/5.71 → 6.32/3.62（CPU），段均值 1.468→1.284，GPU 段均值 1.466→1.294，对 SWGL 参考 CPU 1.48→1.32、GPU 1.48→1.33。24 项 48 段中 46 段与 r51 逐字节相同、仅 texture 2 段变化、无回退；全量平均 MAE/PSNR/SSIM 改善（CPU vs HF 1.353→1.345）。诊断先排除 GSAP 状态与视频帧相位（均与 HF 一致），分歧定位为 backdrop-filter 与自身 CSS filter 的合成顺序。帧 342 残余约 6 MAE 的根因是 backdrop 快照采样空间：Chrome-CPU 在元素 local space（逆变换）采样，OC 在 screen space 采样，元素带 scale 变换时不同（HF 基线与 Chrome-CPU 一致而非 Chrome-GPU）；模拟 local-space 采样需重构 backdrop 快照机制，非最小安全改动，按规则停下汇报。backdrop sigma 按变换缩放的替代方案因模拟了 Chrome-GPU 错误模式而否决回退。其他边界尖峰（HF-heygen-stripe 尾部漂移、vfx-heygen-combined 尾部文本带、heygen-01/spacex 首帧、frame-md 帧 4/9）分属 ticker 累积与文本光栅化类，无安全最小修复，留待后续。耗时 CPU +2.0%、GPU -0.1%，在单次测量噪声内（figma 复测确认）。
 - r51（engine `67e869d8`）在 HTML 驱动 `__ocPlayAct` 的段首 act seek 前追加反向网格对齐预卷（W=min(8, floor(late*fps)) 步、events ON），重放近期 tween/canvas 历史使段首状态收敛到连续播放，修复 inspector-launch 段 660:690 段首漂移：帧 661-665 MAE 7.5/6.0/4.8/3.5/2.5 → 2.6/2.4/2.6/2.3/1.9，整段 vs HF CPU 2.544→2.119、GPU 2.594→2.175，对 SWGL 参考 CPU 3.07→2.50、GPU 2.76→2.20。预卷每 act 仅触发一次、仅段首 late>0.0001 时进入；24 项 48 段中 46 段与 r49 逐字节相同、仅 inspector 2 段变化、无回退。干净复测耗时与 r49 在噪声内一致：CPU 93.25 s（-0.9%）、GPU 52.72 s（+1.3%），预卷为每 act 一次性成本、无逐帧开销。移植 HF 完整重叠跨度重放（约 150 行）因回归风险更高而否决。单帧 frame 675 vs HF MAE 1.955（r49 settle nudge 1.95 保留）。帧 660 残余 7.60 为 HF 自身 canvas 滞后边界伪影；texture/heygen-01/spacex 首帧漂移与 r49 字节级相同，属另一类问题，留待后续。
@@ -291,4 +316,4 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 - 本轮每项单次测量，未做多轮重复置信区间。机器温度、磁盘缓存和后台进程会带来小幅波动；跨轮次耗时对比以同条件复测为准。
 - HyperFrames 版本差异：本次使用本机缓存 v0.9.72。`liquid-brand-refraction` 的 `package.json` 固定 `0.7.94`；版本差异可能影响该项目的文件服务和 Three.js 加载。
 
-原始数据：计时位于 `out/prof/r52_compare/results.json`（直接 shell 串行干净测量），画质指标位于 `out/prof/r52_compare/`（`metrics_pair.json`、`metrics_ref.json`、`summary.json`）；r53 计时复测位于 `out/prof/r53_compare/results.json`，性能探测证据位于 `out/prof/r53_diag/`；诊断与判别实验证据位于 `out/prof/r52_diag/`；上一轮基线位于 `out/prof/r51_compare/`，HF 画质基线复用 `out/prof/r28_compare/mp4/hf_gpu/`。这些数据未纳入 Git。
+原始数据：计时位于 `out/prof/r52_compare/results.json`（直接 shell 串行干净测量），画质指标位于 `out/prof/r52_compare/`（`metrics_pair.json`、`metrics_ref.json`、`summary.json`）；r53 计时复测位于 `out/prof/r53_compare/results.json`，性能探测证据位于 `out/prof/r53_diag/`；r57 公平交错计时与 MD5 证据位于 `out/prof/r57_diag/interleave/`、先后串行全量对比位于 `out/prof/r57_compare/`；诊断与判别实验证据位于 `out/prof/r52_diag/`；上一轮基线位于 `out/prof/r51_compare/`，HF 画质基线复用 `out/prof/r28_compare/mp4/hf_gpu/`。这些数据未纳入 Git。

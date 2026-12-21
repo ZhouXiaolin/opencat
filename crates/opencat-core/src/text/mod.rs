@@ -649,7 +649,7 @@ pub fn measure_text(
         style.font_generic,
         text_prefers_emoji(text),
         |font_system| {
-            let explicit = style.resolved_line_height_px();
+            let explicit = style.resolved_line_height_px().map(quantize_line_height);
             let mut buffer = Buffer::new(
                 font_system,
                 Metrics::new(style.text_px, explicit.unwrap_or((style.text_px * 1.2).max(1.0))),
@@ -754,7 +754,7 @@ pub fn measure_line(
         style.font_generic,
         text_prefers_emoji(text),
         |font_system| {
-            let explicit = style.resolved_line_height_px();
+            let explicit = style.resolved_line_height_px().map(quantize_line_height);
             let mut buffer = Buffer::new(
                 font_system,
                 Metrics::new(style.text_px, explicit.unwrap_or((style.text_px * 1.2).max(1.0))),
@@ -883,6 +883,10 @@ fn baseline_offset(font: swash::FontRef, size: f32, line_height: f32) -> f32 {
     (line_height + m.ascent - m.descent) * 0.5
 }
 
+fn quantize_line_height(v: f32) -> f32 {
+    ((v * 64.0).round() / 64.0).max(1.0)
+}
+
 fn shaped_line_height_px(
     font_system: &mut FontSystem,
     buffer: &mut Buffer,
@@ -890,7 +894,9 @@ fn shaped_line_height_px(
     size: f32,
 ) -> f32 {
     if let Some(v) = explicit {
-        return v;
+        let q = quantize_line_height(v);
+        buffer.set_metrics(Metrics::new(size, q));
+        return q;
     }
     let mut lh = (size * 1.2).max(1.0);
     if let Some(run) = buffer.layout_runs().next()
@@ -941,7 +947,7 @@ pub fn rasterize_glyphs(
         style.font_generic,
         text_prefers_emoji(&rendered),
         |font_system| {
-            let explicit = style.resolved_line_height_px();
+            let explicit = style.resolved_line_height_px().map(quantize_line_height);
             let mut buffer = Buffer::new(
                 font_system,
                 Metrics::new(style.text_px, explicit.unwrap_or((style.text_px * 1.2).max(1.0))),

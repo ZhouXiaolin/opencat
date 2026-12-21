@@ -1,6 +1,6 @@
 # HyperFrames 与 OpenCat 渲染耗时及画质对比
 
-日期：2026-12-21。OpenCat 提交：`d912cd77`（r46 测量；显式 line-height 按 1/64px Chrome LayoutUnit 量化）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+日期：2026-12-21。OpenCat 提交：`2c36d558`（core）/ `5a3f31a6`（engine）（r47 测量；视频元素内禀宽高元数据注入）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
 
 ## 1. 测试范围与方法
 
@@ -32,85 +32,62 @@
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | HF-normal | 23 | 959.39 | 41.71 | 31.35 | 1.00x | 1.00x |
 | HF-soft | 23 | 891.16 | 38.75 | 28.63 | 1.08x | 1.10x |
-| OpenCat CPU（软腿） | 23 | 94.80 | 4.12 | 2.16 | 10.12x | 14.40x |
-| OpenCat GPU（硬腿） | 23 | 52.47 | 2.28 | 2.04 | 18.29x | 16.74x |
+| OpenCat CPU（软腿） | 23 | 95.50 | 4.15 | 2.15 | 10.05x | 14.49x |
+| OpenCat GPU（硬腿） | 23 | 53.13 | 2.31 | 2.08 | 18.06x | 16.62x |
 
-OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，OpenCat CPU 总耗时为 97.43 s，OpenCat GPU 总耗时为 54.92 s。
+OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，OpenCat CPU 总耗时为 98.03 s，OpenCat GPU 总耗时为 55.51 s。
 
 主要结论：
 
-- r45 原测量为 CPU 106.61 s、GPU 62.43 s。r46 复测在更安静的机器状态下进行；同条件串行复测 r45 代码为 CPU 95.75 s、GPU 54.17 s，r46 相对同条件 r45 为 CPU +1.8%、GPU +1.4%，本轮改动对耗时无实质影响。相对 r45 原测量的差异主要来自机器负载，见 2.3 节。
-- OpenCat CPU 软腿总耗时是 HF-normal 的 1/10.12。逐项几何平均加速比为 14.40x。
-- OpenCat GPU 硬腿总耗时是 HF-normal 的 1/18.29。逐项几何平均加速比为 16.74x。
-- OpenCat GPU 相对 OpenCat CPU 的总耗时加速比为 1.81x。小分辨率和短视频项目中，GPU 初始化成本会抵消收益；例如 `heygen-01-ui-sting` CPU 为 0.84 s，GPU 为 1.00 s。
-- 大型 WebGL 项目中 GPU 硬腿收益最大。`liquid-brand-refraction` 从 CPU 的 40.62 s 降到 GPU 的 4.88 s，加速 8.32x。
+- r47 输出与 r46 逐字节相同：24 项 48 段 MD5 全部一致，逐项 MAE=0。本轮补全视频元素内禀宽高元数据，像素中性，不改变渲染结果。
+- 耗时为安静条件下的干净复测（首次 r47 基准运行被并发编译负载中断，表观 CPU +12.6%、GPU +15.6%；复测后回落）：r47 CPU 总耗时 95.50 s 对 r46 94.80 s（+0.7%），GPU 53.13 s 对 52.47 s（+1.3%），逐项差异在测量噪声内，内禀元数据注入对耗时无实质影响。
+- OpenCat CPU 软腿总耗时是 HF-normal 的 1/10.05。逐项几何平均加速比为 14.49x。
+- OpenCat GPU 硬腿总耗时是 HF-normal 的 1/18.06。逐项几何平均加速比为 16.62x。
+- OpenCat GPU 相对 OpenCat CPU 的总耗时加速比为 1.80x。小分辨率和短视频项目中，GPU 初始化成本会抵消收益；例如 `heygen-01-ui-sting` CPU 为 0.82 s，GPU 为 1.00 s。
+- 大型 WebGL 项目中 GPU 硬腿收益最大。`liquid-brand-refraction` 从 CPU 的 41.42 s 降到 GPU 的 4.98 s，加速 8.32x。
 - HF-soft 与 HF-normal 的 23 个成功输出逐字节 MD5 全部相同。HF-soft 总耗时比 HF-normal 低约 7%，但差异来自浏览器启动与探测开销，像素结果没有变化。
-- 本轮为单次串行测量，并对 r45 代码做了同条件复测；输出像素因显式行高量化而变化，画质对比见第 3 节。
+- 本轮为单次串行测量；输出像素与 r46 逐字节相同，画质指标与 r46 一致，画质对比见第 3 节。
 
 ### 2.2 逐项目耗时
 
 | 项目 | 规格 | 帧区间 | HF-normal | HF-soft | OpenCat CPU | OpenCat GPU | HF-normal/CPU | HF-normal/GPU |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| HF-heygen-stripe | 1920x1080@30 | 565:595 | 36.76 | 34.49 | 2.15 | 1.97 | 17.14x | 18.71x |
-| claude-design-send-hyperframes-launch | 1080x1080@30 | 691:721 | 35.43 | 28.63 | 2.65 | 2.32 | 13.34x | 15.25x |
-| claude-paper-launch | 1920x1080@30 | 150:180 | 失败 | 失败 | 2.63 | 2.45 | — | — |
-| cloud-render-launch | 1920x1080@30 | 555:585 | 30.77 | 29.26 | 1.51 | 1.46 | 20.39x | 21.11x |
-| codex-five-hour-limit-replica | 3840x2160@60 | 289:319 | 22.84 | 22.50 | 3.64 | 3.18 | 6.28x | 7.17x |
-| figma-launch | 1080x1080@30 | 946:976 | 85.48 | 69.76 | 3.00 | 2.35 | 28.52x | 36.30x |
-| frame-md-launch-storyboard | 1920x1080@30 | 889:919 | 52.07 | 52.73 | 3.61 | 2.97 | 14.42x | 17.54x |
-| heygen-01-ui-sting | 720x720@30 | 147:177 | 13.88 | 13.35 | 0.84 | 1.00 | 16.46x | 13.81x |
-| heygen-02-bouncy-ui | 1080x1080@30 | 167:197 | 12.72 | 12.70 | 0.77 | 1.06 | 16.48x | 12.05x |
-| heygen-03-message-sting | 720x720@30 | 177:207 | 15.25 | 14.54 | 0.80 | 1.00 | 19.11x | 15.29x |
-| heygen-04-generate-reel | 720x1280@30 | 162:192 | 20.18 | 17.96 | 1.04 | 1.14 | 19.33x | 17.77x |
-| heygen-hero | 720x720@30 | 798:828 | 26.20 | 26.36 | 0.89 | 1.00 | 29.50x | 26.12x |
-| hyperframes-launch | 1920x1080@30 | 732:762 | 44.36 | 37.02 | 2.62 | 2.46 | 16.96x | 18.06x |
-| inspector-launch | 1920x1080@30 | 660:690 | 171.28 | 165.35 | 4.80 | 3.82 | 35.69x | 44.85x |
-| k3-promo | 1920x1080@30 | 232:262 | 21.51 | 16.06 | 3.60 | 3.37 | 5.97x | 6.39x |
-| liquid-brand-refraction | 1920x1080@30 | 75:105 | 55.70 | 55.65 | 40.62 | 4.88 | 1.37x | 11.40x |
-| pr-to-video-launch | 1920x1080@30 | 435:465 | 34.65 | 32.06 | 1.81 | 1.77 | 19.18x | 19.61x |
-| sfx-music-launch | 1920x1080@30 | 492:522 | 31.24 | 26.59 | 2.07 | 2.01 | 15.09x | 15.56x |
-| spacex-launch | 1920x1080@30 | 577:607 | 28.25 | 22.83 | 1.98 | 2.04 | 14.26x | 13.88x |
-| texture-launch-video | 1920x1080@30 | 314:344 | 31.35 | 23.35 | 2.18 | 1.68 | 14.39x | 18.62x |
-| timeline-launch | 1920x1080@30 | 488:518 | 28.92 | 23.98 | 1.74 | 1.69 | 16.60x | 17.07x |
-| variables-launch | 1920x1080@30 | 639:669 | 66.78 | 72.36 | 4.48 | 3.00 | 14.90x | 22.27x |
-| vfx-heygen-combined | 1920x1080@30 | 379:409 | 54.95 | 55.60 | 5.84 | 4.23 | 9.40x | 12.98x |
-| website-to-hyperframes | 1920x1080@30 | 612:642 | 38.82 | 38.04 | 2.16 | 2.07 | 17.99x | 18.76x |
+| HF-heygen-stripe | 1920x1080@30 | 565:595 | 36.76 | 34.49 | 2.17 | 1.96 | 16.94x | 18.76x |
+| claude-design-send-hyperframes-launch | 1080x1080@30 | 691:721 | 35.43 | 28.63 | 2.76 | 2.34 | 12.84x | 15.13x |
+| claude-paper-launch | 1920x1080@30 | 150:180 | 失败 | 失败 | 2.54 | 2.38 | — | — |
+| cloud-render-launch | 1920x1080@30 | 555:585 | 30.77 | 29.26 | 1.52 | 1.46 | 20.30x | 21.09x |
+| codex-five-hour-limit-replica | 3840x2160@60 | 289:319 | 22.84 | 22.50 | 3.65 | 3.20 | 6.25x | 7.15x |
+| figma-launch | 1080x1080@30 | 946:976 | 85.48 | 69.76 | 2.73 | 2.65 | 31.25x | 32.29x |
+| frame-md-launch-storyboard | 1920x1080@30 | 889:919 | 52.07 | 52.73 | 3.87 | 2.98 | 13.46x | 17.46x |
+| heygen-01-ui-sting | 720x720@30 | 147:177 | 13.88 | 13.35 | 0.82 | 1.00 | 16.99x | 13.82x |
+| heygen-02-bouncy-ui | 1080x1080@30 | 167:197 | 12.72 | 12.70 | 0.78 | 1.04 | 16.37x | 12.25x |
+| heygen-03-message-sting | 720x720@30 | 177:207 | 15.25 | 14.54 | 0.76 | 0.97 | 20.01x | 15.72x |
+| heygen-04-generate-reel | 720x1280@30 | 162:192 | 20.18 | 17.96 | 1.01 | 1.11 | 19.98x | 18.23x |
+| heygen-hero | 720x720@30 | 798:828 | 26.20 | 26.36 | 0.90 | 1.03 | 28.98x | 25.31x |
+| hyperframes-launch | 1920x1080@30 | 732:762 | 44.36 | 37.02 | 2.81 | 2.56 | 15.76x | 17.35x |
+| inspector-launch | 1920x1080@30 | 660:690 | 171.28 | 165.35 | 4.77 | 3.95 | 35.90x | 43.35x |
+| k3-promo | 1920x1080@30 | 232:262 | 21.51 | 16.06 | 3.34 | 3.40 | 6.43x | 6.32x |
+| liquid-brand-refraction | 1920x1080@30 | 75:105 | 55.70 | 55.65 | 41.42 | 4.98 | 1.34x | 11.19x |
+| pr-to-video-launch | 1920x1080@30 | 435:465 | 34.65 | 32.06 | 1.80 | 1.76 | 19.21x | 19.72x |
+| sfx-music-launch | 1920x1080@30 | 492:522 | 31.24 | 26.59 | 1.97 | 2.08 | 15.84x | 14.98x |
+| spacex-launch | 1920x1080@30 | 577:607 | 28.25 | 22.83 | 2.03 | 1.93 | 13.90x | 14.62x |
+| texture-launch-video | 1920x1080@30 | 314:344 | 31.35 | 23.35 | 2.10 | 1.62 | 14.95x | 19.40x |
+| timeline-launch | 1920x1080@30 | 488:518 | 28.92 | 23.98 | 1.61 | 1.58 | 17.95x | 18.33x |
+| variables-launch | 1920x1080@30 | 639:669 | 66.78 | 72.36 | 4.60 | 3.17 | 14.53x | 21.04x |
+| vfx-heygen-combined | 1920x1080@30 | 379:409 | 54.95 | 55.60 | 5.91 | 4.16 | 9.30x | 13.20x |
+| website-to-hyperframes | 1920x1080@30 | 612:642 | 38.82 | 38.04 | 2.15 | 2.20 | 18.06x | 17.65x |
 
 表内单位均为秒。`claude-paper-launch` 的 HF 失败原因是原始项目缺少音频文件。
 
-### 2.3 本轮改动：显式 line-height 按 1/64px 量化（r45 → r46，同条件复测）
+### 2.3 本轮改动：视频元素内禀宽高元数据注入（r46 → r47）
 
-本轮改动：`shaped_line_height_px` 的 explicit 分支与三条文本路径（measure_text、measure_line、rasterize_glyphs）统一按 `round(lh × 64) / 64` 量化，Buffer 初始 Metrics、run.line_height 与 baseline_offset 使用同一量化值，与 Chrome LayoutUnit（1/64px）模型对齐；Chrome headless 探针验证行框高度与多行堆叠步长精确一致（44.544px × 1.54 → 68.59375px = 4390/64，五行堆叠总高与步长同值）。normal 分支保持整数取整：Chrome 11 字体族 × 17 字号共 187 个样本的 normal 行框高度全部为整数，Hanken Grotesk（upem 1000，fsSelection 0xc0 USE_TYPO_METRICS，比率 1.303）整数取整与 Chrome 完全一致，1/64 量化反而会产生非整数，故不采用。计时对机器负载敏感，下表为同安静条件下串行复测的 r45 与 r46 代码耗时对比，单位秒。
+本轮在 core 与 engine 补全视频元素的内禀宽高元数据，并以受控实验确认视频缩放与颜色路径无需改动。输出像素与 r46 逐字节相同，画质指标与 r46 一致。
 
-| 项目 | r45 CPU（复测） | r46 CPU | 变化 | r45 GPU（复测） | r46 GPU | 变化 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| HF-heygen-stripe | 2.18 | 2.15 | -1.7% | 1.94 | 1.97 | +1.4% |
-| claude-design-send-hyperframes-launch | 2.82 | 2.65 | -5.7% | 2.29 | 2.32 | +1.4% |
-| claude-paper-launch | 2.45 | 2.63 | +7.5% | 2.38 | 2.45 | +3.3% |
-| cloud-render-launch | 1.49 | 1.51 | +1.1% | 1.45 | 1.46 | +0.3% |
-| codex-five-hour-limit-replica | 3.62 | 3.64 | +0.7% | 3.15 | 3.18 | +1.0% |
-| figma-launch | 2.74 | 3.00 | +9.5% | 2.52 | 2.35 | -6.7% |
-| frame-md-launch-storyboard | 3.50 | 3.61 | +3.2% | 2.92 | 2.97 | +1.6% |
-| heygen-01-ui-sting | 0.82 | 0.84 | +2.7% | 0.99 | 1.00 | +1.2% |
-| heygen-02-bouncy-ui | 0.79 | 0.77 | -1.9% | 1.05 | 1.06 | +0.1% |
-| heygen-03-message-sting | 0.77 | 0.80 | +4.2% | 0.95 | 1.00 | +5.4% |
-| heygen-04-generate-reel | 0.98 | 1.04 | +6.0% | 1.12 | 1.14 | +1.7% |
-| heygen-hero | 0.92 | 0.89 | -3.1% | 1.02 | 1.00 | -2.1% |
-| hyperframes-launch | 2.64 | 2.62 | -1.0% | 2.62 | 2.46 | -6.4% |
-| inspector-launch | 4.73 | 4.80 | +1.4% | 3.80 | 3.82 | +0.5% |
-| k3-promo | 3.28 | 3.60 | +9.7% | 3.30 | 3.37 | +2.2% |
-| liquid-brand-refraction | 40.45 | 40.62 | +0.4% | 4.85 | 4.88 | +0.7% |
-| pr-to-video-launch | 1.78 | 1.81 | +1.7% | 1.74 | 1.77 | +1.4% |
-| sfx-music-launch | 1.89 | 2.07 | +9.4% | 1.97 | 2.01 | +2.0% |
-| spacex-launch | 1.97 | 1.98 | +0.7% | 1.91 | 2.04 | +6.5% |
-| texture-launch-video | 2.10 | 2.18 | +4.0% | 1.59 | 1.68 | +5.8% |
-| timeline-launch | 1.56 | 1.74 | +11.7% | 1.55 | 1.69 | +9.5% |
-| variables-launch | 4.65 | 4.48 | -3.7% | 2.97 | 3.00 | +0.8% |
-| vfx-heygen-combined | 5.56 | 5.84 | +5.1% | 4.04 | 4.23 | +4.9% |
-| website-to-hyperframes | 2.07 | 2.16 | +4.3% | 2.04 | 2.07 | +1.4% |
-| 合计（24 项） | 95.75 | 97.43 | +1.8% | 54.17 | 54.92 | +1.4% |
+**内禀元数据注入（core `2c36d558`、engine `5a3f31a6`）**：core `DomElement::Video` 新增 `intrinsic_width`/`intrinsic_height` 字段（serde camelCase、`skip_serializing_if`），构造点初始化为 None。engine `extract_html_with_base_dir` 在 `splice_nested_hosts` 之后、构造 seed 之前遍历 Video 节点，读取本地或远程视频字节并调用 `probe::probe_video` 写入内禀宽高，按路径去重缓存。JS `attachMediaFace` 从 payload 内禀字段初始化 `videoWidth`/`videoHeight`（此前误用布局 `width`/`height`），`serializeNode` 往返保留内禀字段。验证：variables `hook-c.mp4` 内禀 1080×1920，JS 读回 `videoWidth`/`videoHeight` 为 1080/1920。动态创建的 video 在元数据加载前 `videoWidth` 仍为 0，与 Chrome 行为一致（限制，非回退）。
 
-画质影响见第 3 节：`spacex-launch` 对 HF-normal 段 MAE CPU 从 3.305 变为 3.296，GPU 从 3.338 变为 3.320；单帧 587 的 `#resp` rect 高度 6365.31 → 6365.03，与 Chrome 6364.59 的距离从 0.72px 缩至 0.44px（r46 值为精确 1/64 倍数 6365.03125），offsetHeight 6365 不变；`pr-to-video-launch` 段 MAE 从 1.316 变为 1.318。24 项无单项 MAE 回退超过 0.05，最大单项变化 +0.005（`claude-paper-launch` GPU-CPU）。
+**视频缩放/颜色受控实验（无引擎改动）**：以 570×960 整数画布、`object-fit:cover`、暂停帧 268（8.933 s）对比 Chrome headless CDP 截图与 OpenCat CPU 单帧。采样核 MAE：linear 2.709 < mitchell 2.752 < catmull 2.883 < nearest 3.279；最佳位移 (0,0)，无对齐偏移；颜色通道均值差 [-0.72, +0.53, -1.40]、相关 0.995。关闭色彩往返对纯 Chrome 参考更优（2.424），但对 HF 基准更差（variables 帧 649 视频区 4.274 vs 4.132），因 HF 自身含色彩往返；基准以 HF 为准，保留往返。当前视频路径（linear 采样、色彩往返对齐 HF）已是基准最优。卡片宽度 571 与 Chrome 570.667 的亚像素差因 r45 variables location 量化回退风险未修。
+
+**计时（干净复测）**：首次 r47 基准运行被并发编译负载中断（表观 CPU +12.6%、GPU +15.6%）。安静条件复测后：CPU 总耗时 95.50 s（r46 94.80 s，+0.7%）、GPU 53.13 s（r46 52.47 s，+1.3%），逐项差异在测量噪声内。24 项 48 段输出与 r46 逐字节相同（MD5 一致、逐项 MAE=0），无单项 MAE 回退超过 0.05。
 
 ## 3. 画质对比
 
@@ -205,16 +182,16 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 
 ## 4. 结论与限制
 
-- OpenCat 的主要优势是速度。以 HF-normal 为基线，OpenCat CPU 软腿总耗时降至 1/10.12，OpenCat GPU 硬腿总耗时降至 1/18.29。
+- OpenCat 的主要优势是速度。以 HF-normal 为基线，OpenCat CPU 软腿总耗时降至 1/10.05，OpenCat GPU 硬腿总耗时降至 1/18.06。
 - OpenCat GPU 硬腿对 WebGL 与高分辨率项目收益最大。OpenCat CPU 软腿在小尺寸项目中启动更轻。
 - HyperFrames 的 `--no-browser-gpu` 在本机未改变像素输出。23 个成功项目的 HF-normal 与 HF-soft 输出逐字节相同。
 - OpenCat 两条腿相对 HF-normal 的平均 SSIM 分别为 0.9892 和 0.9890。相对 SWGL 参考，HF-normal 略近，OpenCat CPU/GPU 平均 SSIM 分别为 0.9828 和 0.9826。
-- 本轮（`d912cd77`）显式 line-height 向 Chrome LayoutUnit 对齐：`shaped_line_height_px` explicit 分支与 measure_text、measure_line、rasterize_glyphs 三条路径统一按 `round(lh × 64) / 64` 量化，Buffer Metrics、run.line_height 与 baseline_offset 同值；Chrome 探针验证行框高度与多行堆叠步长精确一致（44.544px × 1.54 → 68.59375 = 4390/64）。normal 分支保持整数取整：Chrome 187 个样本（11 字体族 × 17 字号）normal 行高全为整数，Hanken Grotesk 整数取整精确一致，1/64 量化反而不匹配。单帧验证：spacex 帧 587 `#resp` rect 高度 6365.31→6365.03（r46 为精确 1/64 倍数 6365.03125），距 Chrome 6364.59 从 0.72px 缩至 0.44px，offsetHeight 6365 与 translateY 5738.4 不变；pr-to-video 帧 445 段 MAE 1.234→1.236。全量 24 项无单项 MAE 回退超过 0.05：spacex 段 MAE CPU 3.305→3.296、GPU 3.338→3.320，最大单项变化 +0.005。同条件复测 CPU 总耗时 95.75→97.43 s、GPU 54.17→54.92 s。仅改 core，engine 未动。
+- 本轮（core `2c36d558`、engine `5a3f31a6`）补全视频元素内禀宽高元数据：core `DomElement::Video` 新增 `intrinsic_width`/`intrinsic_height`，engine 提取期 probe 注入，JS `attachMediaFace` 从内禀字段初始化 `videoWidth`/`videoHeight`（此前误用布局 width/height），`serializeNode` 往返保留。视频缩放/颜色经 Chrome CDP 受控实验确认当前路径（linear 采样、色彩往返对齐 HF）已是基准最优，无引擎改动。全量 24 项 48 段输出与 r46 逐字节相同（MD5 一致、逐项 MAE=0），纯元数据补全、像素中性。计时为干净复测（原基准运行含并发编译负载）：CPU 总耗时 95.50 s（对 r46 +0.7%）、GPU 53.13 s（+1.3%），在测量噪声内。
 - r46 文本宽度诊断（证据 `out/prof/r46_diag/evidence.json`）：主导字体 Hanken Grotesk / Spline Sans Mono 在代表性样本上的布局宽度与 Chrome 差 ≤0.07px，此前怀疑的约 0.5px 系统性超差不复现；Chrome 行宽为精确 1/64 LayoutUnit 倍数，OpenCat 为 f32 累加，残差为双向量化噪声；尾随 letter-spacing 两引擎行为一致（Auto + 1px：Chrome 44.71875 = 40.71875 + 4×1）。Newsreader italic 30px 宽度差 4.29px（229.35 vs 233.64）的根因是可变字体 opsz 轴未按字号实例化：Chrome 按 opsz=font-size 实例化，OpenCat 用默认 opsz=18 塑形；修复需可变字体轴实例化，留待后续轮次。spacex 帧 587 `#resp` 高度剩余 0.4375px 累计差与文本宽度累计同源，待 opsz 实例化后再评估。
-- `pr-to-video-launch` 与 `spacex-launch` 的 SWGL 参考均为 2026-10 旧渲染，与现行管线的系统性差异已在 r45 轮分析。本轮对参考的变化很小：spacex CPU/GPU 参考 MAE 分别下降 0.041/0.019，其余项目 ≤0.004。
+- `pr-to-video-launch` 与 `spacex-launch` 的 SWGL 参考均为 2026-10 旧渲染，与现行管线的系统性差异已在 r45 轮分析。r47 输出与 r46 逐字节相同，各项目参考 MAE 无变化。
 - `claude-design-send-hyperframes-launch` 对 SWGL 参考的 MAE 不是回退。该 SWGL 参考是 2026-10 的旧渲染，标题用 hhea 位置；HF-normal 与 r41/r45/r46 用 win 位置，旧参考已过时。
 - 本轮为 30 帧片段测量，计时包含启动和媒体准备成本。全片渲染会摊薄固定成本，加速比会低于短片段结果。
 - 本轮每项单次测量，未做多轮重复置信区间。机器温度、磁盘缓存和后台进程会带来小幅波动；跨轮次耗时对比以同条件复测为准。
 - HyperFrames 版本差异：本次使用本机缓存 v0.9.72。`liquid-brand-refraction` 的 `package.json` 固定 `0.7.94`；版本差异可能影响该项目的文件服务和 Three.js 加载。
 
-原始数据位于 `out/prof/r46_compare/results.json`、`metrics_pair.json`、`metrics_ref.json` 与 `summary.json`；上一轮基线位于 `out/prof/r45_compare/`，同条件复测数据位于 `out/prof/r46_diag/r45re/`。这些数据未纳入 Git。
+原始数据位于 `out/prof/r47_compare/results.json`、`metrics_pair.json`、`metrics_ref.json` 与 `summary.json`；干净计时复测位于 `out/prof/r47_timing/`，受控实验证据位于 `out/prof/r47_diag/`；上一轮基线位于 `out/prof/r46_compare/`。这些数据未纳入 Git。

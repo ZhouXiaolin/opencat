@@ -1,6 +1,6 @@
 # HyperFrames 与 OpenCat 渲染耗时及画质对比
 
-日期：2026-12-22。OpenCat 提交：`5d8e7fc1`（core）、`8e46e471`（engine）（r57；core 进程级缓存系统 fallback 字体目录扫描、engine 视频内禀宽高探测改流式读取，24 项 48 段输出与 r52 逐字节相同、无画质变化；启动 open 阶段 -11.9%、probe_insert -61.9%，见 2.10。此前 r53 一行清理、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+日期：2026-12-22。OpenCat 提交：`c52d9f72`（engine）（r58；图像绘制采样统一自适应规则，缩小静态图改用线性采样对齐 Chrome，HF-heygen-stripe 段 CPU MAE 1.636→1.349、GPU 1.683→1.413，见 2.11。此前 r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r53 一行清理、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
 
 ## 1. 测试范围与方法
 
@@ -205,6 +205,20 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 **全量总耗时：** 帧渲染与编码逐字节不变且未改动，故全量总耗时降幅等于 open 降幅（约 41 ms/项）。对 r52 基线 24 项总耗时（CPU 97.74 s、GPU 55.10 s）：CPU 腿省约 0.98 s（-1.0%）、GPU 腿省约 0.99 s（-1.8%）、合计约 1.97 s（-1.3%）。本轮为启动固定成本优化，30 帧片段中 open 占比小，总耗时降幅有限；短片段与整片首帧启动收益更明显。
 
 **残余与边界：** 字体缓存为进程级、键为目录列表；目录内容在单次渲染进程生命周期内不变，跨进程不共享。若两处 fallback 目录字符串不一致则缓存键不同、各自成条目（仍正确，仅不命中）。视频流式探测依赖 `local_path()` 恒返回缓存路径（现实现如此）；若未来 handle 支持远程直接探测需另接。woff2 解码已有磁盘缓存（`.oc-cache/fonts/`，基准已热），无额外可测收益，未改动。driver_eval（V8/GSAP）无明显冗余，未重构。
+
+### 2.11 r58 改动：图像绘制采样统一自适应规则，缩小静态图对齐 Chrome 线性重采样（r57 → r58）
+
+本轮只改 engine（`c52d9f72`）。目标是收敛 HF-heygen-stripe 段 565:595 的全屏背景条纹差异（r57 残余 CPU MAE 1.636 / GPU 1.683）。
+
+**根因定位：** 背景 `assets/bg-stripe.png` 原生 2934x1650，经 GSAP `scale:1.04→1.14` 与 xPercent/yPercent 变换显示在 1920x1080 画布上（段内 device_scale≈0.996，整体缩小约 1.38）。受控实验（段 565:595 vs HF，CPU 腿）逐一排除：预缩放核（`static_image_scaled` 的 Mitchell/linear/catmull/nearest/mipmap）仅带来约 0.01 改善（1.636→1.627），mipmap 方向（Linear+MipmapMode::Linear）无效；相位相关无整数位移。真正杠杆在绘制采样：`DrawOp::ImageRect` 此前对 `Static`/`Generated` 图恒用 `SamplingOptions::default()`（Nearest），而 `VideoFrame`/`Encoded` 已用自适应规则（identity→Nearest、device_scale≤1→Linear、否则→Mitchell）。缩小显示的静态图因此以 Nearest 绘制，与 Chrome 的线性重采样产生条纹纹理差异。
+
+**改动（engine `c52d9f72`）：** 统一 `DrawOp::ImageRect` 的采样选择为单一自适应规则（删除按图型的重复分支），使全部图型共用 identity→Nearest、scale≤1→Linear、否则→Mitchell。bg-stripe 的 device_scale≈0.996 落入 Linear 分支。
+
+**逐帧/全量验证（段 vs HF）：** HF-heygen-stripe 565:595：CPU MAE 1.636→1.349、SSIM 0.9822→0.9892、PSNR 35.86→36.21；GPU MAE 1.683→1.413、SSIM 0.9821→0.9891、PSNR 35.74→36.08。heygen-03-message-sting：CPU MAE 1.059→0.932、GPU 1.100→0.972。heygen-01-ui-sting -0.001（噪声）。其余 21 项与 r52 逐字节相同（对 r52 MAE=0）、无回退。24 项全量平均 vs HF：CPU 2.769→2.751、GPU 2.745→2.727（含 liquid-brand-refraction）。同段两次渲染 MD5 一致，确定性无回退。
+
+**计时（直接 Bash 串行，两次复测）：** 23 项 CPU 总耗时 97.38/96.98 s、GPU 53.84/52.71 s（r57/r52 基线 CPU 95.11、GPU 52.67）。GPU 与基线持平（+0.1%）；CPU 总增幅约 +2% 主要由 liquid-brand-refraction 首帧 SwiftShader 编译方差贡献（+2.09 s，该项输出逐字节不变），并被 variables/vfx/codex 等多项负偏移抵消，属单次测量噪声。改动仅把 Nearest 换为 Linear/自适应，无逐帧显著开销。
+
+**否决的替代方案：** 预缩放核与 mipmap 方案（见上，改善约 0.01，不提交）；预缩放目标改为布局尺寸（模拟 Chrome 合成层光栅化）因影响全部图像、风险大且无受控收益，未采用。
 
 ## 3. 画质对比
 

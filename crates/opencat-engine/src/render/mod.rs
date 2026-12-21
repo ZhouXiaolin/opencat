@@ -331,7 +331,6 @@ impl VkRenderSession {
         let timing = opencat_core::env::flag("OC_FRAME_TIMING");
         let t0 = timing.then(std::time::Instant::now);
         let prev_px = self.take_prev_pixels(px_recycle)?;
-        self.gl_session.make_current()?;
         let t_prev = t0.map(|t| t.elapsed());
         let t_script: Option<std::time::Duration> = None;
         let mut frame = render.draw;

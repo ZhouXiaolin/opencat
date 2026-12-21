@@ -772,17 +772,14 @@ pub fn measure_line(
             if let Some(run) = buffer.layout_runs().next() {
                 out.width = run.line_w;
                 if let Some(glyph) = run.glyphs.first() {
-                    let baseline_shift = {
-                        let physical = glyph.physical((0.0, 0.0), 1.0);
-                        font_system
-                            .get_font(
-                                physical.cache_key.font_id,
-                                physical.cache_key.font_weight,
-                            )
-                            .map(|f| baseline_rounding_px(f.as_swash(), style.text_px))
-                            .unwrap_or(0.0)
-                    };
-                    out.baseline = run.line_y - run.line_top - baseline_shift;
+                    let physical = glyph.physical((0.0, 0.0), 1.0);
+                    if let Some(f) = font_system.get_font(
+                        physical.cache_key.font_id,
+                        physical.cache_key.font_weight,
+                    ) {
+                        out.baseline = run.line_top
+                            + baseline_offset(f.as_swash(), style.text_px, run.line_height);
+                    }
                 }
                 out.line_height = run.line_height;
             }
@@ -824,19 +821,66 @@ fn os2_subsuper(font: swash::FontRef, upem: f32) -> (i16, i16) {
     )
 }
 
+fn vertical_metrics(font: swash::FontRef) -> Option<(f32, f32, f32)> {
+    if let Some(t) = font.table(swash::tag_from_bytes(b"OS/2"))
+        && t.len() >= 78
+    {
+        let fs = u16::from_be_bytes([t[62], t[63]]);
+        if fs & 0x80 != 0 {
+            let asc = i16::from_be_bytes([t[68], t[69]]) as f32;
+            let desc = -i16::from_be_bytes([t[70], t[71]]) as f32;
+            let gap = i16::from_be_bytes([t[72], t[73]]) as f32;
+            if asc + desc > 0.0 {
+                return Some((asc, desc, gap));
+            }
+        } else {
+            let asc = u16::from_be_bytes([t[74], t[75]]) as f32;
+            let desc = u16::from_be_bytes([t[76], t[77]]) as f32;
+            if asc + desc > 0.0 {
+                let gap = font
+                    .table(swash::tag_from_bytes(b"hhea"))
+                    .filter(|h| h.len() >= 10)
+                    .map_or(0.0, |h| i16::from_be_bytes([h[8], h[9]]) as f32);
+                return Some((asc, desc, gap));
+            }
+        }
+    }
+    if let Some(h) = font.table(swash::tag_from_bytes(b"hhea"))
+        && h.len() >= 10
+    {
+        let asc = i16::from_be_bytes([h[4], h[5]]) as f32;
+        let desc = -i16::from_be_bytes([h[6], h[7]]) as f32;
+        let gap = i16::from_be_bytes([h[8], h[9]]) as f32;
+        return Some((asc, desc, gap));
+    }
+    None
+}
+
 fn normal_line_height_px(font: swash::FontRef, size: f32) -> f32 {
     let raw = font.metrics(&[]);
     if raw.units_per_em > 0
-        && let Some(t) = font.table(swash::tag_from_bytes(b"hhea"))
-        && t.len() >= 10
+        && let Some((asc, desc, gap)) = vertical_metrics(font)
     {
-        let asc = i16::from_be_bytes([t[4], t[5]]) as f32;
-        let desc = i16::from_be_bytes([t[6], t[7]]) as f32;
-        let gap = i16::from_be_bytes([t[8], t[9]]) as f32;
-        return ((asc - desc + gap) / raw.units_per_em as f32 * size).round();
+        return ((asc + desc + gap) / raw.units_per_em as f32 * size)
+            .round()
+            .max(1.0);
     }
     let m = raw.scale(size);
     (m.ascent + m.descent + m.leading).max(1.0)
+}
+
+fn baseline_offset(font: swash::FontRef, size: f32, line_height: f32) -> f32 {
+    let raw = font.metrics(&[]);
+    let upem = raw.units_per_em as f32;
+    if !(upem > 0.0) {
+        return line_height * 0.5;
+    }
+    let k = size / upem;
+    if let Some((asc, desc, _)) = vertical_metrics(font) {
+        return (line_height + asc * k - desc * k) * 0.5;
+    }
+    let m = raw.scale(size);
+    (line_height + m.ascent - m.descent) * 0.5
 }
 
 fn shaped_line_height_px(
@@ -861,19 +905,6 @@ fn shaped_line_height_px(
     }
     buffer.set_metrics(Metrics::new(size, lh));
     lh
-}
-
-fn baseline_rounding_px(font: swash::FontRef, size: f32) -> f32 {
-    let raw = font.metrics(&[]);
-    let upem = raw.units_per_em as f32;
-    if !(upem > 0.0) {
-        return 0.0;
-    }
-    let k = size / upem;
-    let a = raw.ascent as f32 * k;
-    let d = raw.descent as f32 * k;
-    let g = raw.leading as f32 * k;
-    ((a - d) - (a.trunc() - d.trunc() - g.trunc())) * 0.5
 }
 
 pub fn rasterize_glyphs(
@@ -928,7 +959,7 @@ pub fn rasterize_glyphs(
             with_swash_cache(|swash_cache| {
                 for run in buffer.layout_runs() {
                     let mut positions: Vec<GlyphPosition> = Vec::new();
-                    let baseline_shift = run
+                    let line_y = run
                         .glyphs
                         .first()
                         .and_then(|glyph| {
@@ -938,10 +969,16 @@ pub fn rasterize_glyphs(
                                     physical.cache_key.font_id,
                                     physical.cache_key.font_weight,
                                 )
-                                .map(|f| baseline_rounding_px(f.as_swash(), style.text_px))
+                                .map(|f| {
+                                    run.line_top
+                                        + baseline_offset(
+                                            f.as_swash(),
+                                            style.text_px,
+                                            run.line_height,
+                                        )
+                                })
                         })
-                        .unwrap_or(0.0);
-                    let line_y = run.line_y - baseline_shift;
+                        .unwrap_or(run.line_y);
 
                     for glyph in run.glyphs {
                         let physical = glyph.physical((0.0, 0.0), 1.0);

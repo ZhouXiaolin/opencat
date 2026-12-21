@@ -168,6 +168,20 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 
 本轮只保留一行冗余调用删除；上述探测结论作为后续优化轮（启动成本、SwiftShader 首帧、编码尾部排空）的依据，不在本轮实施。
 
+### 2.9 r56 诊断：1/64 量化 rect 系统实验（无代码改动，输出同 r52/r53）
+
+本轮为诊断轮，未改动 core 或 engine（core 沿用 `f0093ce4`、engine 沿用 `cb485547`，无代码提交）。目标：验证"非媒体元素 rect 由 taffy 整数取整改为 Chrome LayoutUnit 的 1/64 精度可提升对齐"。全部受控变体回退，输出与 r52/r53 逐字节相同（目标段 MD5 一致），全量基准数据沿用 r52。
+
+**基线与测量**（`out/prof/r56_diag/`）：HEAD `19a8baac` 渲染 variables-launch 段 639:669 CPU+GPU，MD5 与 r52 基线逐字节一致（cpu `fd6d2cf4…`、gpu `ab163c3c…`），测量路径无漂移。逐帧 MAE/PSNR 由 ffmpeg rawvideo + numpy 自算，SSIM 用 ffmpeg ssim 滤波。
+
+**受控实验**（variables 639:669 段均值 vs HF MAE，CPU 腿）：基线（x/y/w 整数、h 1/64）2.237；A1 全量 1/64（x/y/w/h）2.690（+20.3%）；B x/y 整数、w/h 1/64 2.748（+22.9%，与 r54 复现一致）；C x/y 1/64、w 整数 2.540（+13.5%）。2×2 分解：仅改 w +0.512、仅改 x/y +0.303，四种组合中基线最优；三个变体 30 帧逐帧全部恶化（各变体逐帧 MAE 最小值高于基线逐帧最大值）。GPU 腿同向：基线 2.299、A1 2.752、B 2.818。
+
+**像素边缘归因**：逐行测卡片左边缘亚像素位置（亮度 50% 交叉点）：HF ≈649.42–649.72，基线 ≈649.45–649.69（差 <0.05px，已对齐），A1 ≈648.67–648.90（左移约 0.8px）。即 OpenCat 整数网格已与 Chrome 像素边缘对齐；taffy unrounded 值对该元素带约 0.8px 的系统性偏移（远大于 f32 噪声），整数取整恰好抵消部分偏移，1/64 量化保留该偏移。1/64 方向在本场景被证伪。
+
+**结论与残余**：rect 精度不是该段对齐杠杆；真实残余是 taffy 相对 Blink 的算法级系统性布局偏移（约 0.8px），对齐需改布局计算路径，非最小安全改动，按规则停下汇报。精度混用核查：taffy `round_layout` 只取整 location/size/border/padding、margin 不取整，故 inline_margins 无混用；padding_box 输入本就用 quantized 值；abs fix 的 child_layout 整数 border/padding 不在本段触发路径，未改动。
+
+**计时与画质**：无代码改动，输出逐字节同 r52/r53，耗时与画质沿用 r52 数据，不重复测量。同段两次渲染 MD5 一致，确定性无回退。
+
 ## 3. 画质对比
 
 ### 3.1 OpenCat 与 HyperFrames 正常渲染的差异

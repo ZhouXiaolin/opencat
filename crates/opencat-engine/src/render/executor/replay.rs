@@ -2170,43 +2170,22 @@ fn replay_op(
                     },
                     Some("nearest") => SamplingOptions::new(FilterMode::Nearest, MipmapMode::None),
                     Some("linear") => SamplingOptions::new(FilterMode::Linear, MipmapMode::None),
-                    _ => match image {
-                        ImageRef::VideoFrame { .. } => {
-                            let src_size = (sk_image.width() as f32, sk_image.height() as f32);
-                            if is_identity_blit(canvas, src_size, src_rect.as_ref(), &dst_rect) {
-                                SamplingOptions::new(FilterMode::Nearest, MipmapMode::None)
-                            } else if device_scale(canvas, src_size, src_rect.as_ref(), &dst_rect)
-                                <= 1.0 + 1e-3
-                            {
-                                SamplingOptions::new(FilterMode::Linear, MipmapMode::None)
-                            } else {
-                                SamplingOptions {
-                                    use_cubic: true,
-                                    cubic: CubicResampler::mitchell(),
-                                    ..SamplingOptions::default()
-                                }
+                    _ => {
+                        let src_size = (sk_image.width() as f32, sk_image.height() as f32);
+                        if is_identity_blit(canvas, src_size, src_rect.as_ref(), &dst_rect) {
+                            SamplingOptions::new(FilterMode::Nearest, MipmapMode::None)
+                        } else if device_scale(canvas, src_size, src_rect.as_ref(), &dst_rect)
+                            <= 1.0 + 1e-3
+                        {
+                            SamplingOptions::new(FilterMode::Linear, MipmapMode::None)
+                        } else {
+                            SamplingOptions {
+                                use_cubic: true,
+                                cubic: CubicResampler::mitchell(),
+                                ..SamplingOptions::default()
                             }
                         }
-                        ImageRef::Encoded { .. } => {
-                            let src_size = (sk_image.width() as f32, sk_image.height() as f32);
-                            if is_identity_blit(canvas, src_size, src_rect.as_ref(), &dst_rect) {
-                                SamplingOptions::new(FilterMode::Nearest, MipmapMode::None)
-                            } else if device_scale(canvas, src_size, src_rect.as_ref(), &dst_rect)
-                                <= 1.0 + 1e-3
-                            {
-                                SamplingOptions::new(FilterMode::Linear, MipmapMode::None)
-                            } else {
-                                SamplingOptions {
-                                    use_cubic: true,
-                                    cubic: CubicResampler::mitchell(),
-                                    ..SamplingOptions::default()
-                                }
-                            }
-                        }
-                        ImageRef::Static { .. } | ImageRef::Generated { .. } => {
-                            SamplingOptions::default()
-                        }
-                    },
+                    }
                 };
                 if let Some(pid) = pid {
                     let mut paint = paint_from_spec(&draw.paints[pid.0 as usize]);

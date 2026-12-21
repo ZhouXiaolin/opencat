@@ -73,6 +73,61 @@ pub(crate) fn fetch_remote_bytes(base_dir: &Path, url: &str) -> Result<(PathBuf,
     Err(last.expect("loop ran at least once"))
 }
 
+fn probe_video_dims(base: &Path, path: Option<&str>, url: Option<&str>) -> Option<(u32, u32)> {
+    let bytes = match (path, url) {
+        (Some(p), _) => std::fs::read(base.join(p)).ok()?,
+        (None, Some(u)) if u.starts_with("http://") || u.starts_with("https://") => {
+            fetch_remote_bytes(base, u).ok().map(|(_, b)| b)?
+        }
+        _ => return None,
+    };
+    let meta = crate::probe::probe_video(&bytes).ok()?;
+    Some((meta.width, meta.height))
+}
+
+fn inject_video_intrinsic_dims(root: &mut DomElement, base: &Path) {
+    let mut cache: HashMap<String, Option<(u32, u32)>> = HashMap::new();
+    inject_video_dims_walk(root, base, &mut cache);
+}
+
+fn inject_video_dims_walk(
+    el: &mut DomElement,
+    base: &Path,
+    cache: &mut HashMap<String, Option<(u32, u32)>>,
+) {
+    if let DomElement::Video {
+        path,
+        url,
+        intrinsic_width,
+        intrinsic_height,
+        ..
+    } = el
+    {
+        if intrinsic_width.is_none() || intrinsic_height.is_none() {
+            let key = path.clone().or_else(|| url.clone());
+            if let Some(key) = key {
+                let dims = match cache.get(&key) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let dims = probe_video_dims(base, path.as_deref(), url.as_deref());
+                        cache.insert(key.clone(), dims.clone());
+                        dims
+                    }
+                };
+                if let Some((w, h)) = dims {
+                    *intrinsic_width = Some(w);
+                    *intrinsic_height = Some(h);
+                }
+            }
+        }
+    }
+    if let Some(children) = el.children_mut() {
+        for child in children.iter_mut() {
+            inject_video_dims_walk(child, base, cache);
+        }
+    }
+}
+
 fn find_statement_end(s: &str) -> usize {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
@@ -269,6 +324,8 @@ pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Resul
             &mut comp_offsets,
         )?;
     }
+
+    inject_video_intrinsic_dims(&mut tree, base);
 
     let imported = expand_css_imports(base, &css_text)?;
     css_text.push_str(&imported);

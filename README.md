@@ -205,6 +205,7 @@ HF-normal 与 HF-soft 在 23 个成功项目上的输出逐字节相同，MD5 �
 - `claude-paper-launch` 缺少 `typenew.mp3`、`click.mp3`、`toggle.mp3`。HyperFrames 两种模式均因 `audio_processing_failed` 退出。OpenCat 跳过缺失音频并完成渲染。
 - `liquid-brand-refraction` 的 HyperFrames 日志报 Three.js 模块 404。其 HyperFrames 输出缺少 Three.js 内容。该项目耗时保留，画质对比单独标注并排除均值。
 - 本轮（engine `2a1bfde9`）在 HTML 驱动 `__ocPlayAct` 的 seek 后追加 settle nudge（`seek(late-1e-4,true)` + `seek(late,false)`），消除 seek 中间回调的陈旧绘制。单帧 seek 渲染修复：inspector-launch frame 675 单帧 MAE 7.36 → 1.95，同帧重复渲染与顺序渲染逐像素一致。段编码帧走 ticker，24 项 48 段输出与 r47 逐字节相同（MD5 一致、逐项 MAE=0），无回退。干净复测耗时与 r47 在噪声内一致：CPU 94.08 s（-1.5%）、GPU 52.03 s（-2.1%），nudge 无可测计时成本。每帧重置 `__ocVtimePlayed` 的替代方案经实测恶化段 MAE（2.594 → 3.165），已否决回退。段首 660-667 残余差异为渲染预热瞬态与动画边界固有差异，留待后续。
+- r50 为诊断轮，无代码改动。受控实验（spacex 实际字体、多字号、Chrome CDP 截图 vs OpenCat 单帧）确认 spacex 文本 MAE 根因：Chrome 经 DirectWrite hinting 掩码光栅化（小字号更 crisp、更重），OpenCat 经矢量轮廓 + Skia 路径 AA（更柔和），属覆盖度固有差异，最小改动无法对齐；可变字体 opsz 需 cosmic-text/harfrust 上游变体轴支持（0.19 仅 wght），且 spacex 目标段为 Hanken Grotesk（无 opsz），不影响该段。输出逐字节同 r49，画质与耗时沿用 r49。详见 docs/render-benchmark/README.md 2.5 节。
 - 本轮为 30 帧片段、单次测量。计时包含启动和媒体准备成本。全片渲染会分摊固定成本，加速比会低于本结果。
 
 ## 文档与目录

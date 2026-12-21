@@ -99,6 +99,18 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 
 **残余差异（留待后续）**：inspector 段 660-667 仍高于 settled 基线。判别实验（段 650:680 与段 660:690 对照）表明 661-667 的偏高是渲染进程预热瞬态（位置依赖，r47 既有），660 为动画边界固有差异（约 7.5，与驱动方式无关）。二者均非 seek 缺陷，修复需预热机制或更深入分析，本轮不处理。
 
+### 2.5 r50 诊断：文本光栅化覆盖度与可变字体 opsz（无代码改动）
+
+本轮为诊断轮，未改动 core 或 engine。目标是定位 spacex-launch 文本 MAE（CPU 3.296）的根因，并评估可变字体 opsz 按字号实例化。结论：两个子项均无安全的最小修复，按规则停下汇报，不做盲改。输出与 r47/r49 逐字节相同（目标段 MD5 一致），全量基准数据沿用 r49。
+
+**受控实验**（`out/prof/r50_diag/textctl/`）：用 spacex 实际字体（Newsreader、Hanken Grotesk、Spline Sans Mono）构造 11 行文本页（16/20/24/30/40px 与 120px，黑底白字），Chrome headless CDP 截图与 OpenCat 单帧 PNG 对比。真实帧（`out/prof/r50_diag/real/`）取 spacex 段帧 587（followup-type，Hanken Grotesk）。
+
+**覆盖度/笔画根因**：Chrome 经 DirectWrite 光栅化字形掩码（带 hinting，小字号笔画吸附像素网格，显得更 crisp、更重）；OpenCat 取矢量轮廓经 Skia `draw_path` 抗锯齿绘制（更柔和）。直方图显示 Chrome 高亮像素更多、OpenCat 中间调更多；小字号 ink 比（OC/Chrome）0.73-0.94，120px 时接近 1。水平/垂直位移检测确认对齐良好（最优移位 MAE 仍 8.15），差异为覆盖度而非位移。该差异源于平台 hinting 掩码与矢量路径 AA 的固有区别，最小改动无法对齐（需掩码光栅化 + 平台 hinting，属管线重设计），本轮不处理。
+
+**opsz 根因**：Newsreader 为可变字体（wght 200-800、opsz 6-72 默认 18）。Chrome 按 `font-optical-sizing:auto` 以 opsz=font-size 实例化；OpenCat 用默认 opsz=18。但 cosmic-text 0.19（harfrust 塑形 + swash 光栅化）仅支持 wght 轴，无 opsz 钩子；塑形 advance 与轮廓同缺 opsz，单独改轮廓会失配。需上游变体轴支持，非最小改动。且 spacex 目标段 577:607 为 followup-type（Hanken Grotesk，无 opsz 轴），opsz 不影响该段 MAE，故本轮不实施。
+
+**计时与画质**：无代码改动，输出逐字节同 r49，耗时与画质沿用 r49 数据，不重复测量。
+
 ## 3. 画质对比
 
 ### 3.1 OpenCat 与 HyperFrames 正常渲染的差异

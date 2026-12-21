@@ -1137,7 +1137,8 @@
                 return id;
             };
             el.cancelVideoFrameCallback = function () { vfcActive = null; };
-            el.__ocVideoEnsureFrame(0);
+            el.videoWidth = Number(el.__payload.width) || 0;
+            el.videoHeight = Number(el.__payload.height) || 0;
         }
     }
 

@@ -1322,6 +1322,8 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
                 data_color_matrix: proto.color_matrix.clone(),
                 hide_after_end: proto.hide_after_end,
                 looping: view.get("loop").map(|v| v.is_empty() || v == "true"),
+                intrinsic_width: None,
+                intrinsic_height: None,
                 attrs: view.pairs(),
                 children,
             }

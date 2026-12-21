@@ -121,6 +121,20 @@ pub enum DomElement {
         hide_after_end: Option<bool>,
         #[serde(rename = "loop")]
         looping: Option<bool>,
+        #[serde(
+            rename = "intrinsicWidth",
+            alias = "intrinsic_width",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        intrinsic_width: Option<u32>,
+        #[serde(
+            rename = "intrinsicHeight",
+            alias = "intrinsic_height",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        intrinsic_height: Option<u32>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attrs: Vec<(String, String)>,
         #[serde(default)]

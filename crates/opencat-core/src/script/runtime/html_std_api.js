@@ -928,6 +928,8 @@
         else if (p.__svgInline) out.inline = p.__svgInline;
         if (p.width !== undefined && p.width !== null) out.width = p.width;
         if (p.height !== undefined && p.height !== null) out.height = p.height;
+        if (p.intrinsicWidth !== undefined && p.intrinsicWidth !== null) out.intrinsicWidth = p.intrinsicWidth;
+        if (p.intrinsicHeight !== undefined && p.intrinsicHeight !== null) out.intrinsicHeight = p.intrinsicHeight;
         if (p.preserveAspectRatio) out.preserveAspectRatio = p.preserveAspectRatio;
         if (extension) {
             extension.writeSerializeAttrs(p, out);
@@ -1137,8 +1139,8 @@
                 return id;
             };
             el.cancelVideoFrameCallback = function () { vfcActive = null; };
-            el.videoWidth = Number(el.__payload.width) || 0;
-            el.videoHeight = Number(el.__payload.height) || 0;
+            el.videoWidth = Number(el.__payload.intrinsicWidth) || 0;
+            el.videoHeight = Number(el.__payload.intrinsicHeight) || 0;
         }
     }
 

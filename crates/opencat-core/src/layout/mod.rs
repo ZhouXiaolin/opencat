@@ -915,6 +915,32 @@ fn layout_unit(v: f32) -> f32 {
     (v * 64.0).round() / 64.0
 }
 
+fn layout_unit_rect(r: taffy::geometry::Rect<f32>) -> taffy::geometry::Rect<f32> {
+    taffy::geometry::Rect {
+        left: layout_unit(r.left),
+        top: layout_unit(r.top),
+        right: layout_unit(r.right),
+        bottom: layout_unit(r.bottom),
+    }
+}
+
+fn quantized_layout(l: &taffy::Layout) -> taffy::Layout {
+    taffy::Layout {
+        location: taffy::geometry::Point {
+            x: layout_unit(l.location.x),
+            y: layout_unit(l.location.y),
+        },
+        size: taffy::geometry::Size {
+            width: layout_unit(l.size.width),
+            height: layout_unit(l.size.height),
+        },
+        border: layout_unit_rect(l.border),
+        padding: layout_unit_rect(l.padding),
+        margin: layout_unit_rect(l.margin),
+        ..Default::default()
+    }
+}
+
 fn build_layout_tree_at(
     element: &ElementNode,
     taffy: &TaffyTree<TextMeasureContext>,
@@ -925,8 +951,8 @@ fn build_layout_tree_at(
     containing_block: LayoutRect,
     fixes: &mut Vec<AbsSizeFix>,
 ) -> Result<LayoutNode> {
-    let layout = taffy.layout(node_id)?;
     let unrounded = taffy.unrounded_layout(node_id);
+    let layout = quantized_layout(unrounded);
     let mut children = Vec::new();
     let taffy_children = taffy.children(node_id)?;
 
@@ -941,10 +967,11 @@ fn build_layout_tree_at(
             height: layout_unit(unrounded.size.height),
         }
     } else {
+        let rounded = taffy.layout(node_id)?;
         LayoutRect {
-            x: layout.location.x,
-            y: layout.location.y,
-            width: layout.size.width,
+            x: rounded.location.x,
+            y: rounded.location.y,
+            width: rounded.size.width,
             height: layout.size.height,
         }
     };
@@ -1075,6 +1102,24 @@ fn build_layout_tree_at(
                 child.rect.y = y - child_ctx.origin.1;
             }
         }
+        if element.style.layout.is_flex
+            && effective_position(element_child) != Position::Absolute
+            && matches!(element_child.kind, ElementKind::Text(_))
+            && has_text_box_edges(element_child)
+            && taffy
+                .style(taffy_child)
+                .is_ok_and(|s| {
+                    s.size.width.is_auto()
+                        && s.size.height.is_auto()
+                        && s.flex_grow == 0.0
+                })
+        {
+            fixes.push(AbsSizeFix {
+                node: taffy_child,
+                width: Some(child.rect.width),
+                height: Some(child.rect.height),
+            });
+        }
         children.push(child);
     }
 
@@ -1082,7 +1127,7 @@ fn build_layout_tree_at(
     if element.style.layout.inline_flow && !children.is_empty() {
         node_baseline = inline_formatting_pass(
             element,
-            layout,
+            &layout,
             unrounded_content_width(taffy.unrounded_layout(node_id)),
             node_id,
             &mut rect,
@@ -1464,6 +1509,20 @@ fn inline_text_box_pad(element: &ElementNode) -> (f32, f32) {
         }
         _ => (0.0, 0.0),
     }
+}
+
+fn has_text_box_edges(element: &ElementNode) -> bool {
+    let zero = taffy::style::LengthPercentage::length(0.0);
+    element.style.css_layout.as_ref().is_some_and(|css| {
+        css.0.padding.left != zero
+            || css.0.padding.right != zero
+            || css.0.padding.top != zero
+            || css.0.padding.bottom != zero
+            || css.0.border.left != zero
+            || css.0.border.right != zero
+            || css.0.border.top != zero
+            || css.0.border.bottom != zero
+    })
 }
 
 fn has_inline_box_edges(element: &ElementNode) -> bool {

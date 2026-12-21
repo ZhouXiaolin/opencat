@@ -2020,8 +2020,8 @@
             width: b.width, height: b.height,
         };
     };
-    Object.defineProperty(HtmlElement.prototype, 'offsetWidth', { get: function () { return boxOf(this).width; } });
-    Object.defineProperty(HtmlElement.prototype, 'offsetHeight', { get: function () { return boxOf(this).height; } });
+    Object.defineProperty(HtmlElement.prototype, 'offsetWidth', { get: function () { return Math.round(boxOf(this).width); } });
+    Object.defineProperty(HtmlElement.prototype, 'offsetHeight', { get: function () { return Math.round(boxOf(this).height); } });
     function offsetOrigin(el) {
         for (var cur = el.parentNode; cur; cur = cur.parentNode) {
             var cid = cur.__payload && cur.__payload.id;
@@ -2039,14 +2039,14 @@
         get: function () {
             var b = boxOf(this);
             var o = offsetOrigin(this);
-            return b.left - (o.left || 0);
+            return Math.round(b.left - (o.left || 0));
         },
     });
     Object.defineProperty(HtmlElement.prototype, 'offsetTop', {
         get: function () {
             var b = boxOf(this);
             var o = offsetOrigin(this);
-            return b.top - (o.top || 0);
+            return Math.round(b.top - (o.top || 0));
         },
     });
     function borderBoxFrame(el) {

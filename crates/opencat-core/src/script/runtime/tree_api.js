@@ -396,8 +396,8 @@
             var b = boxOf(id);
             return { x: b.left, y: b.top, width: b.width, height: b.height };
         };
-        Object.defineProperty(target, 'offsetWidth', { get: function () { return boxOf(id).width; }, configurable: true });
-        Object.defineProperty(target, 'offsetHeight', { get: function () { return boxOf(id).height; }, configurable: true });
+        Object.defineProperty(target, 'offsetWidth', { get: function () { return Math.round(boxOf(id).width); }, configurable: true });
+        Object.defineProperty(target, 'offsetHeight', { get: function () { return Math.round(boxOf(id).height); }, configurable: true });
         Object.defineProperty(target, 'offsetParent', {
             get: function () { var d = globalThis.__ocDocument || globalThis.document; return parentHandle(id) || (d && d.body) || null; },
             configurable: true,

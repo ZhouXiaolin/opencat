@@ -331,10 +331,10 @@
                 return s[1] === null || s[1] === undefined ? null : globalThis.__ocTree.handleFor(String(s[1]));
             },
 
-            get offsetWidth() { return box(id).width; },
-            get offsetHeight() { return box(id).height; },
-            get offsetLeft() { return box(id).left; },
-            get offsetTop() { return box(id).top; },
+            get offsetWidth() { return Math.round(box(id).width); },
+            get offsetHeight() { return Math.round(box(id).height); },
+            get offsetLeft() { return Math.round(box(id).left); },
+            get offsetTop() { return Math.round(box(id).top); },
 
             get offsetParent() {
                 var parent = this.parentNode;

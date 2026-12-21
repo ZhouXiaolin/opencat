@@ -162,12 +162,11 @@ fn open_parsed_host_owned_with_fonts(
 
     for src in &requests.videos {
         let id = opencat_core::ir::asset_id::asset_id_for_video(src);
-        if let Some(handle) = loader.handle(&id) {
-            if let Ok(bytes) = handle.read_bytes() {
-                if let Ok(meta) = crate::probe::probe_video(&bytes) {
-                    inputs.insert_video(id, meta).map_err(prepare_err)?;
-                }
-            }
+        if let Some(handle) = loader.handle(&id)
+            && let Some(path) = handle.local_path()
+            && let Ok(meta) = crate::probe::probe_video_path(path)
+        {
+            inputs.insert_video(id, meta).map_err(prepare_err)?;
         }
     }
 

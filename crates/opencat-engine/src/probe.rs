@@ -1,4 +1,6 @@
 
+use std::path::Path;
+
 use anyhow::{Context, Result, anyhow};
 use nom_exif::{EntryValue, MediaParser, MediaSource, TrackInfoTag};
 use serde::Deserialize;
@@ -33,6 +35,15 @@ pub fn probe_image(bytes: &[u8]) -> Result<ImageMeta> {
 pub fn probe_video(bytes: &[u8]) -> Result<VideoInfoMeta> {
     let ms = MediaSource::from_memory(bytes.to_vec())
         .context("nom-exif: failed to wrap bytes as MediaSource")?;
+    video_info(ms)
+}
+
+pub fn probe_video_path(path: &Path) -> Result<VideoInfoMeta> {
+    let ms = MediaSource::open(path).context("nom-exif: failed to open video")?;
+    video_info(ms)
+}
+
+fn video_info<R: std::io::Read>(ms: MediaSource<R>) -> Result<VideoInfoMeta> {
     let mut parser = MediaParser::new();
     let info = parser
         .parse_track(ms)

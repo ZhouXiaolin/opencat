@@ -74,14 +74,14 @@ pub(crate) fn fetch_remote_bytes(base_dir: &Path, url: &str) -> Result<(PathBuf,
 }
 
 fn probe_video_dims(base: &Path, path: Option<&str>, url: Option<&str>) -> Option<(u32, u32)> {
-    let bytes = match (path, url) {
-        (Some(p), _) => std::fs::read(base.join(p)).ok()?,
+    let meta = match (path, url) {
+        (Some(p), _) => crate::probe::probe_video_path(&base.join(p)).ok()?,
         (None, Some(u)) if u.starts_with("http://") || u.starts_with("https://") => {
-            fetch_remote_bytes(base, u).ok().map(|(_, b)| b)?
+            let bytes = fetch_remote_bytes(base, u).ok().map(|(_, b)| b)?;
+            crate::probe::probe_video(&bytes).ok()?
         }
         _ => return None,
     };
-    let meta = crate::probe::probe_video(&bytes).ok()?;
     Some((meta.width, meta.height))
 }
 

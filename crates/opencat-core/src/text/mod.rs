@@ -1641,16 +1641,22 @@ pub(crate) fn chrome_query_weight(db: &fontdb::Database, family_name: &str, weig
     if weight != 400 {
         return weight;
     }
-    db.faces()
+    let family: Vec<u16> = db
+        .faces()
         .filter(|f| {
             f.families
                 .iter()
                 .any(|(n, _)| n.eq_ignore_ascii_case(family_name))
         })
         .map(|f| f.weight.0)
-        .filter(|w| *w > 400 && *w < 500)
-        .min()
-        .unwrap_or(weight)
+        .collect();
+    if let Some(w) = family.iter().copied().filter(|w| (400..500).contains(w)).min() {
+        return w;
+    }
+    if !family.contains(&400) && family.contains(&500) {
+        return 500;
+    }
+    weight
 }
 
 pub fn glyph_cache_key(cache_key: &cosmic_text::CacheKey) -> u64 {

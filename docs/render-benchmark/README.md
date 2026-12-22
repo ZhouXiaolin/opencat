@@ -1,6 +1,6 @@
 # HyperFrames 与 OpenCat 渲染耗时及画质对比
 
-日期：2026-12-22。OpenCat 提交：core `ea2f896f`（r61；fallback 字体目录元数据跨进程磁盘缓存，交错复测启动 open -4.8%、约省 15 ms/进程 parse，24 项 48 段输出与 r60 逐字节相同，见 2.14；r62 为无代码改动的诊断轮，inspector-launch halftone 点阵对齐变体实验负结果；r63 为无代码改动的性能诊断轮，liquid-brand-refraction CPU 腿首帧 23 s SwiftShader 编译成本无受支持落盘缓存路径、代码保留 r61，见 2.15、2.16。此前 r60 core `678f2135`、`c14e91c6` gsap innerText 补间路由修复与内联 SVG `filter: url(#id)` 各向异性模糊、r59 core `4ed4c245` font-variant-numeric 塑形、r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+日期：2026-12-22。OpenCat 提交：core `76c77527`、`f2daff8f`（r64；运行时 style.filter url(#id) 接入 SVG filter 注册表、CssFilterOp 保留 url_ref 回写、全部 style 代理 has() 排除 innerText/textContent，见 2.17。此前 r63 为无代码改动的性能诊断轮，liquid-brand-refraction CPU 腿首帧 23 s SwiftShader 编译成本无受支持落盘缓存路径；r62 为无代码改动的诊断轮，inspector-launch halftone 点阵对齐变体实验负结果；r61 core `ea2f896f` fallback 字体目录元数据跨进程磁盘缓存，见 2.14-2.16。此前 r60 core `678f2135`、`c14e91c6` gsap innerText 补间路由修复与内联 SVG `filter: url(#id)` 各向异性模糊、r59 core `4ed4c245` font-variant-numeric 塑形、r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
 
 ## 1. 测试范围与方法
 
@@ -277,20 +277,6 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 
 **残余与边界：** 指纹按路径排序，与 `read_dir` 枚举顺序无关；目录列表顺序不同则缓存文件名不同（各自成条目，仍正确）。非 UTF-8 路径经 `to_string_lossy`，极端情况下不同路径可映射同一字符串，失配时回退扫描、像素不变。字体文件内容变而大小/mtime 不变检测不到（与构建系统指纹同取舍）。缓存文件约 32 KB（156 文件/179 face）。
 
-### 2.16 r63 诊断：liquid-brand-refraction CPU 腿首帧 23 s（SwiftShader 编译）与 ANGLE blob cache 实验（无代码改动，负结果）
-
-本轮未改动代码（HEAD `df99e013`，core `ea2f896f`）。目标：消除 `liquid-brand-refraction` CPU 腿首帧 readback 约 23.5 s 的固定成本（r53 探测记录；该段 CPU 全程约 40 s，为 24 项 CPU 总耗时的最大单项，GPU 腿仅约 4.9 s）。
-
-**复现（`out/prof/r63_diag/`）：** HEAD 构建渲染段 75:105（`OC_GPU_PIPELINE=0 OC_ANGLE_SWIFTSHADER=1`），wall=43759 ms，首帧 readback=23516 ms，后续约 750-800 ms/帧；mp4 MD5=`2ce12d470ff6a57f78585c586f581299`，与 r61/r62 基线一致。
-
-**API 调查：** `libEGL.dll` 导出 `eglSetBlobCacheFuncsANDROID`，ANGLE 前端 `MemoryProgramCache` 在链接后 serialize→压缩→`BlobCache::put`、链接前 `getProgram`→get 回调→`loadBinary`，键含 shader 源哈希、ANGLE 版本与 GL_RENDERER，跨进程确定。但 SwiftShader `VkPipelineCache::getData` 只返回 initialData+header，内存 `spirvShaders` 缓存不序列化；23 s 主体在 SwiftShader 内部 `optimizeSpirv`（spirv-opt）与 Reactor JIT，`VK_KHR_pipeline_binary` 在该 `vk_swiftshader.dll` 无支持。受支持 API 只覆盖 ANGLE 翻译层，收益低于噪声。
-
-**受控实验（实现后已回滚）：** 动态解析 `eglSetBlobCacheFuncsANDROID` 注册持久化 blob cache（`~/.opencat/cache/angle-blob-<device>-<dllstamp>.bin`，OCAB v1、tmp+rename、64 MB 上限）。暖运行探针证实命中：加载 29 条、66 次 get 命中、0 miss、0 set。交错测量（base/mod 各 3 次中位数）：wall base 43784 → mod 43245 ms，首帧 readback 23361.6 → 23029.5 ms（-332 ms，-1.4%），小于 base 自身散布（±500-900 ms）；mod 3 次 MD5 与基线一致。无明确收益，按规则回滚，工作树与 HEAD 一致。
-
-**附带发现：** 本次 6 次基线/实验渲染中 `il_base_2` 出现一次 MP4 MD5 偏差（`08f05cec…`，其余 5 次 `2ce12d47…`），逐帧 PSNR≈62 dB，差异仅在文字/图形边缘，属既有罕见非确定性（base 无缓存代码），未处理。
-
-**回滚验证：** 回滚后 liquid CPU MD5 与 r61 基线一致；inspector-launch、variables-launch 的 CPU/GPU 输出 MD5 与 r62_verify 全等。证据位于 `out/prof/r63_diag/`。遗留方向：支持 pipeline binary/JIT 缓存的 SwiftShader 构建，或接受现状；不属最小安全改动。
-
 ### 2.15 r62 诊断：inspector-launch halftone 点阵对齐变体实验（无代码改动，负结果）
 
 本轮只跑受控实验，不改代码。目标对象：inspector-launch 段 660:690 的 halftone 点阵差异。该 canvas backing 1600x1220、CSS 4320x3300，`drawHalftone` 每帧约 7 万个全圆 arc（每点 rgba 颜色/alpha 各异），context2d 把全圆 arc 批为 `FillOvalBatch`，canvas_lower 降为 FillPattern tile + Linear 采样放大合成。帧 15 窗口外（无 UI 窗口遮挡的 halftone 区域）基线：CPU-HF MAE 2.027、GPU-HF 2.190、CPU-GPU 1.920；整段 vs HF：CPU MAE 2.119/PSNR 37.937/SSIM 0.97943，GPU 2.175/37.701/0.97841。基线 A 复跑输出与 r61 逐字节相同。
@@ -315,6 +301,36 @@ D 的整段指标：CPU MAE 2.119→2.110、PSNR 37.937→37.952；GPU MAE 2.175
 **发现三：颜色解析逻辑存在两份副本。** halftone 点所在 `@omp parallel for` 循环走 omp/protocol.rs 内嵌 worker 脚本的 `__ocBatchColor` 副本；只改 context2d.js 的 batchColor 时 inspector 输出逐字节不变（首次 D 实验因此无效）。任何取整/解析改动必须两处同步，本轮记录该重复点，不改。
 
 **回退验证：** 全部实验改动恢复后，24 项目 × 48 段全量复跑与 r61 逐字节相同（48/48 MD5 一致，`out/prof/r62_verify/`）。本轮不提交代码改动，保留 r61 基线；halftone 残差归因留待后续轮次引入 Chrome arc 表示与放大采样受控实验后再评估。实验证据（指标脚本、各变体 mp4、帧 15 点阵放大裁剪）位于 `out/prof/r62_diag/`。
+
+### 2.16 r63 诊断：liquid-brand-refraction CPU 腿首帧 23 s（SwiftShader 编译）与 ANGLE blob cache 实验（无代码改动，负结果）
+
+本轮未改动代码（HEAD `df99e013`，core `ea2f896f`）。目标：消除 `liquid-brand-refraction` CPU 腿首帧 readback 约 23.5 s 的固定成本（r53 探测记录；该段 CPU 全程约 40 s，为 24 项 CPU 总耗时的最大单项，GPU 腿仅约 4.9 s）。
+
+**复现（`out/prof/r63_diag/`）：** HEAD 构建渲染段 75:105（`OC_GPU_PIPELINE=0 OC_ANGLE_SWIFTSHADER=1`），wall=43759 ms，首帧 readback=23516 ms，后续约 750-800 ms/帧；mp4 MD5=`2ce12d470ff6a57f78585c586f581299`，与 r61/r62 基线一致。
+
+**API 调查：** `libEGL.dll` 导出 `eglSetBlobCacheFuncsANDROID`，ANGLE 前端 `MemoryProgramCache` 在链接后 serialize→压缩→`BlobCache::put`、链接前 `getProgram`→get 回调→`loadBinary`，键含 shader 源哈希、ANGLE 版本与 GL_RENDERER，跨进程确定。但 SwiftShader `VkPipelineCache::getData` 只返回 initialData+header，内存 `spirvShaders` 缓存不序列化；23 s 主体在 SwiftShader 内部 `optimizeSpirv`（spirv-opt）与 Reactor JIT，`VK_KHR_pipeline_binary` 在该 `vk_swiftshader.dll` 无支持。受支持 API 只覆盖 ANGLE 翻译层，收益低于噪声。
+
+**受控实验（实现后已回滚）：** 动态解析 `eglSetBlobCacheFuncsANDROID` 注册持久化 blob cache（`~/.opencat/cache/angle-blob-<device>-<dllstamp>.bin`，OCAB v1、tmp+rename、64 MB 上限）。暖运行探针证实命中：加载 29 条、66 次 get 命中、0 miss、0 set。交错测量（base/mod 各 3 次中位数）：wall base 43784 → mod 43245 ms，首帧 readback 23361.6 → 23029.5 ms（-332 ms，-1.4%），小于 base 自身散布（±500-900 ms）；mod 3 次 MD5 与基线一致。无明确收益，按规则回滚，工作树与 HEAD 一致。
+
+**附带发现：** 本次 6 次基线/实验渲染中 `il_base_2` 出现一次 MP4 MD5 偏差（`08f05cec…`，其余 5 次 `2ce12d47…`），逐帧 PSNR≈62 dB，差异仅在文字/图形边缘，属既有罕见非确定性（base 无缓存代码），未处理。
+
+**回滚验证：** 回滚后 liquid CPU MD5 与 r61 基线一致；inspector-launch、variables-launch 的 CPU/GPU 输出 MD5 与 r62_verify 全等。证据位于 `out/prof/r63_diag/`。遗留方向：支持 pipeline binary/JIT 缓存的 SwiftShader 构建，或接受现状；不属最小安全改动。
+
+### 2.17 r64 改动：运行时 style.filter url(#id)、CssFilterOp url_ref 与全部 style 代理 has() 对齐（r63 → r64）
+
+本轮只改 core（`76c77527`、`f2daff8f`），补齐 r60 SVG filter 支持遗留并统一 style 代理 `in` 语义；24 项输出与 r61 一致（liquid CPU 既有偶发非确定性另记，见下）。
+
+**A 运行时 `style.filter = url(#id)`（`76c77527`）：** `CssEngine::svg_filters()` 暴露解析期注册表；`resolve` 经 `ScriptHost::set_svg_filters` 传入 `ScriptRealm`，`apply_frame_ctx` 推入 `MutationStore/StyleStore`；`StyleStore` 的 `css_filter_from_value` 与 `style.rs` 的 `parse_css_filter_string` 接受注册表，新增共享 `blur_op_from_filter_url`（CSS 内联与运行时同一路径，支持 `stdDeviation` 各向异性）。受控页 `out/prof/r64_diag/html/combined.html` 帧 5：CSS 内联 `url(#aniso)` 与 JS 运行时 `el.style.filter` 像素 MAD=0.000，两者对锐利参考 MAD=25.864（模糊生效且一致）。
+
+**B 全部 style 代理 `has()`（`f2daff8f`）：** `node_style.js` 新增单源 `styleHas(prop)`（小写、去厂商前缀后排除 `innerText`/`textContent`）并导出 `__ocStyleHas`；`node_style.js`、`tree_api.js`（detachedStyle、styleProxy）、`dom_api.js`（rootStyle）四处代理统一调用。受控矩阵覆盖 9 属性 × 4 代理：新二进制全通过，旧 HEAD 在 4 个否定属性上返回 true；liquid 等 24 项无代码路径经 `has()`，回归不变。
+
+**C `CssFilterOp` 回写：** 新增 `url_ref: Option<String>`（Hash 同步，移除 Copy，`is_identity` 改 `&self`）；`to_css_string` 对带 `url_ref` 的 op 输出 `url(#id)`，roundtrip 保留定义中的 `sy`；渲染端 `css_filter_image_filter` 忽略 `url_ref`，像素不变。
+
+**D filter 区域百分比与多原语链：** 诊断确认渲染端已支持 `ImageFilterSpec::Chain`/`FilterChainSpec`/`source_crop` 与完整 SVG 原语，SVG 元素路径走 usvg 完整链；瓶颈在 CSS filter 提取侧只捕获单个 feGaussianBlur。完整实现需完整 SVG 解析入 core 表征与 bbox 坐标空间 plumbing，属大重构，按规则不做。heygen-01 单原语 sigma 2.1 在当前 layer bounds 内已匹配，无收益。
+
+**回归验证（`out/prof/r64_diag/`）：** 24 项 CPU/GPU 30 帧段对比 r61 base：GPU 24/24 逐字节一致；CPU 23/24 一致，唯一差异为 liquid-brand-refraction（批跑 MD5 `3f5aa85c…` vs base `2ce12d47…`），定向重跑新二进制 3/3、旧二进制 2/2 均复现 base MD5，属运行级既有非确定性（r63 已见 1/6，同签名全帧细微差异约 62 dB），非本轮代码所致。heygen-01-ui-sting 段 147:177 两腿 base vs new 原始像素 MAE=0.0000（无变化）。
+
+**遗留：** liquid-brand-refraction CPU 偶发非确定性（同一二进制不同 MD5，待查）；CSS filter 区域/多原语链（见 D）；r60 遗留项已全部收敛。
 
 ## 3. 画质对比
 
@@ -415,6 +431,7 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 - OpenCat GPU 硬腿对 WebGL 与高分辨率项目收益最大。OpenCat CPU 软腿在小尺寸项目中启动更轻。
 - HyperFrames 的 `--no-browser-gpu` 在本机未改变像素输出。23 个成功项目的 HF-normal 与 HF-soft 输出逐字节相同。
 - OpenCat 两条腿相对 HF-normal 的平均 SSIM 分别为 0.9900 和 0.9898。相对 SWGL 参考，HF-normal 略近，OpenCat CPU/GPU 平均 SSIM 分别为 0.9840 和 0.9838。
+- r64 改动（core `76c77527`、`f2daff8f`）：补齐 r60 SVG filter 遗留——运行时 `el.style.filter=url(#id)` 接入注册表（受控页 CSS/JS 路径 MAD=0.000）、`CssFilterOp` 保留 `url_ref` 回写 `url(#id)` 不丢 sy、全部四处 style 代理 `has()` 单源排除 innerText/textContent 对齐浏览器 `in`。24 项 GPU 24/24、CPU 23/24 与 r61 逐字节一致；liquid CPU 差异经新 3/3、旧 2/2 重跑复现 base MD5，归因既有运行级非确定性（r63 已见 1/6）。CSS filter 区域/多原语链需大重构，按规则不做。详见 2.17。
 - r63 诊断（无代码改动）：`liquid-brand-refraction` CPU 腿首帧 SwiftShader 编译约 23.5 s 的 ANGLE `EGL_ANDROID_blob_cache` 实验：机制可命中（29 条/66 次命中），但仅覆盖 ANGLE 翻译层，首帧 23.36→23.03 s（-1.4%，噪声内），无明确收益、已回滚。SwiftShader `VkPipelineCache` 不序列化、无 `VK_KHR_pipeline_binary`，23 s 主体（spirv-opt + Reactor JIT）无受支持落盘路径。另观测到一次既有罕见非确定性基线 MD5 偏差（1/6）。回滚后目标与抽检 4 腿 MD5 与 r62_verify 一致。详见 2.16。
 - r62 诊断（无代码改动）：inspector-launch halftone 点阵 `FillOvalBatch` 光栅化路径受控变体实验（统一贝塞尔、统一 `add_oval`、统一 draw_oval、GPU 去阈值、alpha 截断），均无净收益。CPU 偏好 draw_oval、GPU 偏好三次贝塞尔，现有按腿分裂为两腿各自最优；任一方向统一使一腿回退（CPU 窗口外 2.03→2.23 或 GPU 2.19→2.78）。窗口外残差约 2 MAE 含 +0.7~0.9/通道系统性亮度偏置，归因为点覆盖表示、放大采样与全局滤镜复合，无最小修复收敛；另发现颜色解析在 context2d.js 与 omp/protocol.rs 存在两份副本（`@omp` 并行循环走后者），改动须同步。回退实验代码后全量 48 段与 r61 逐字节相同（48/48 MD5）。详见 2.15。
 - r61（core `ea2f896f`）把 r57 的 fallback 字体目录扫描缓存扩展到跨进程：进程缓存未命中时读/写 `~/.opencat/cache/fontdirs-<指纹哈希>.json`（目录列表 + 字体文件路径/大小/mtime 指纹，确定性哈希命名，临时文件 + rename 原子写，任何失配/损坏回退扫描重建），命中按原序重建 FaceInfo（懒 mmap，不提前读字体字节）。24 项 48 段输出与 r60 逐字节相同（MD5 48/48 一致），失效测试（损坏/篡改指纹/重命名字体文件）均正确回退重建、渲染不变。公平交错复测：启动 open -4.8%（合计 15416→14682 ms，约 321→306 ms/项）、parse -5.4%，每进程省约 15 ms；r57 后单次 `load_fonts_dir` 实测约 25-35 ms，低于此前 100 ms 口径。全量单次 wall 差异由 liquid CPU 首帧 SwiftShader 方差与 vfx GPU base 离群主导，启动收益在全量计时中不可分辨。任务 B 诊断：warm frame meas≈191 ms × 108 为 driver 首 tick style 写与几何读交错的一次性 reflow 成本（稳态帧 meas=0，复用层已生效，约占该项 wall 3%），首帧 draw 为管线初始化固有成本，warm frame 机制已将其移出段帧，r55 已否决异步 readback，均记录不改。详见 2.14。
@@ -429,4 +446,4 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 - 本轮每项单次测量，未做多轮重复置信区间。机器温度、磁盘缓存和后台进程会带来小幅波动；跨轮次耗时对比以同条件复测为准。
 - HyperFrames 版本差异：本次使用本机缓存 v0.9.72。`liquid-brand-refraction` 的 `package.json` 固定 `0.7.94`；版本差异可能影响该项目的文件服务和 Three.js 加载。
 
-原始数据：计时位于 `out/prof/r52_compare/results.json`（直接 shell 串行干净测量），画质指标位于 `out/prof/r52_compare/`（`metrics_pair.json`、`metrics_ref.json`、`summary.json`）；r53 计时复测位于 `out/prof/r53_compare/results.json`，性能探测证据位于 `out/prof/r53_diag/`；r57 公平交错计时与 MD5 证据位于 `out/prof/r57_diag/interleave/`、先后串行全量对比位于 `out/prof/r57_compare/`；r61 全量套件与 base 复测位于 `out/prof/r61_compare/`、`out/prof/r61_compare_base/`（各 `results.json`，48 段 MD5 与 r60 一致），公平交错计时与缓存失效测试证据位于 `out/prof/r61_diag/`（`interleave/samples.json`）；r63 诊断证据位于 `out/prof/r63_diag/`（ANGLE/SwiftShader 源码副本、交错日志、基线二进制与差异图）；r62 变体实验证据位于 `out/prof/r62_diag/`（`metrics_diag.py`、base/b/c/d/e 各变体段 mp4 与帧 15 点阵放大裁剪），回退后全量验证位于 `out/prof/r62_verify/`（48/48 MD5 与 r61 一致）；诊断与判别实验证据位于 `out/prof/r52_diag/`；上一轮基线位于 `out/prof/r51_compare/`，HF 画质基线复用 `out/prof/r28_compare/mp4/hf_gpu/`。这些数据未纳入 Git。
+原始数据：计时位于 `out/prof/r52_compare/results.json`（直接 shell 串行干净测量），画质指标位于 `out/prof/r52_compare/`（`metrics_pair.json`、`metrics_ref.json`、`summary.json`）；r53 计时复测位于 `out/prof/r53_compare/results.json`，性能探测证据位于 `out/prof/r53_diag/`；r57 公平交错计时与 MD5 证据位于 `out/prof/r57_diag/interleave/`、先后串行全量对比位于 `out/prof/r57_compare/`；r61 全量套件与 base 复测位于 `out/prof/r61_compare/`、`out/prof/r61_compare_base/`（各 `results.json`，48 段 MD5 与 r60 一致），公平交错计时与缓存失效测试证据位于 `out/prof/r61_diag/`（`interleave/samples.json`）；r64 回归与受控证据位于 `out/prof/r64_diag/`；r63 诊断证据位于 `out/prof/r63_diag/`（ANGLE/SwiftShader 源码副本、交错日志、基线二进制与差异图）；r62 变体实验证据位于 `out/prof/r62_diag/`（`metrics_diag.py`、base/b/c/d/e 各变体段 mp4 与帧 15 点阵放大裁剪），回退后全量验证位于 `out/prof/r62_verify/`（48/48 MD5 与 r61 一致）；诊断与判别实验证据位于 `out/prof/r52_diag/`；上一轮基线位于 `out/prof/r51_compare/`，HF 画质基线复用 `out/prof/r28_compare/mp4/hf_gpu/`。这些数据未纳入 Git。

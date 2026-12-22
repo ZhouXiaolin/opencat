@@ -151,7 +151,11 @@
                 writeStyle(id(), prop, value);
                 return true;
             },
-            has() { return true; },
+            has(_t, prop) {
+                if (typeof prop !== 'string') return true;
+                var base = prop.toLowerCase().replace(/^(?:webkit|moz|ms|o)(?=[a-z])/, '');
+                return base !== 'innertext' && base !== 'textcontent';
+            },
         });
     }
 

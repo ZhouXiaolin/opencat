@@ -120,7 +120,7 @@ OC_GPU_PIPELINE=1 OC_ANGLE_GPU=1 OC_ANGLE_DIR=<ANGLE目录> \
 
 ## 性能与画质基准
 
-以下数据来自 2026-12-22 的四模式对比（r52 测量；r58 统一图像绘制采样对齐 Chrome，HF-heygen-stripe 段 CPU MAE 1.636→1.349、GPU 1.683→1.413，其余 21 项逐字节不变；r53/r57 输出与 r52 逐字节相同，见结果说明）。完整方法、逐项目画质表与异常说明见 [docs/render-benchmark/README.md](docs/render-benchmark/README.md)。
+以下数据来自 2026-12-22 的四模式对比（r52 测量；r59 font-variant-numeric tabular-nums 与 font-feature-settings 塑形支持，heygen-01-ui-sting 段 CPU MAE 2.096→1.865、GPU 2.137→1.909，其余 23 项逐字节不变；r58 统一图像绘制采样对齐 Chrome、r53/r57 输出与 r52 逐字节相同，见结果说明）。完整方法、逐项目画质表与异常说明见 [docs/render-benchmark/README.md](docs/render-benchmark/README.md)。
 
 ### 测试方法
 
@@ -204,6 +204,7 @@ HF-normal 与 HF-soft 在 23 个成功项目上的输出逐字节相同，MD5 �
 - `spacex-launch` 的 CPU 对 HF-normal MAE 为 3.296，SSIM 为 0.9821。r45 布局量化与 r46 显式行高量化后剩余差异来自字体光栅化与 caret 相位。
 - `claude-paper-launch` 缺少 `typenew.mp3`、`click.mp3`、`toggle.mp3`。HyperFrames 两种模式均因 `audio_processing_failed` 退出。OpenCat 跳过缺失音频并完成渲染。
 - `liquid-brand-refraction` 的 HyperFrames 日志报 Three.js 模块 404。其 HyperFrames 输出缺少 Three.js 内容。该项目耗时保留，画质对比单独标注并排除均值。
+- r59（core `4ed4c245`）支持 `font-variant-numeric: tabular-nums` 与 `font-feature-settings`：CSS 解析→继承字段 `font_features`→cosmic-text 塑形传 OpenType feature（tnum 等），修复 heygen-01-ui-sting `#d-amt` 大数字计数器按比例数字布局导致 `#d-tail` 横向错位。段 147:177 vs HF：CPU MAE 2.096→1.865、GPU 2.137→1.909，数字 bbox 帧 0/2 对齐 HF；其余 23 项逐字节不变、无回退；同段两次 MD5 一致。`filter: url(#vsmear)` 各向异性模糊因横切 DOM/CSS/样式风险未采用（见 2.12）。详见 docs/render-benchmark/README.md 2.12 节。
 - r58（engine `c52d9f72`）统一 `DrawOp::ImageRect` 采样为自适应规则（identity→Nearest、scale≤1→Linear、否则→Mitchell），修复 `Static`/`Generated` 图恒用 Nearest 导致缩小静态图与 Chrome 线性重采样的条纹差异。HF-heygen-stripe 段 565:595 vs HF：CPU MAE 1.636→1.349、GPU 1.683→1.413；heygen-03-message-sting CPU 1.059→0.932；其余 21 项逐字节不变、无回退；同段两次 MD5 一致。GPU 耗时持平、CPU 在噪声内。预缩放核/mipmap 方向受控实验无效（约 0.01），未采用。详见 docs/render-benchmark/README.md 2.11 节。
 - r57（core `5d8e7fc1`、engine `8e46e471`）优化启动固定成本：core 进程级缓存系统 fallback 字体目录扫描（消除 engine 解析与 core prepare 对同批目录的重复扫描），engine 视频内禀宽高探测改流式 `MediaSource::open`（消除整文件读取与拷贝）。24 项 48 段输出与 r52 逐字节相同（MD5 48/48），无画质变化。公平交错复测：启动 open -11.9%（约 346→305 ms/项），probe_insert -61.9%、parse -3.7%；帧渲染编码不变，全量总耗时降幅等于 open 降幅（约 41 ms/项，对 r52 基线约 CPU -1.0%、GPU -1.8%、合计 -1.3%）。详见 docs/render-benchmark/README.md 2.10 节。
 - r56 为诊断轮，无代码改动。1/64 量化 rect 系统实验（variables-launch 段 639:669 vs HF MAE，CPU 腿）：基线 2.237，A1 全量 1/64 2.690、B x/y 整数 w/h 1/64 2.748、C x/y 1/64 w 整数 2.540，三变体 30 帧逐帧全部恶化，按规则回退。像素边缘测量：基线整数网格与 Chrome 卡片左边缘差 <0.05px 已对齐，1/64 保留 taffy 相对 Blink 约 0.8px 的系统性偏移、边缘左移约 0.8px，1/64 方向证伪；真实残余为 taffy 算法级布局偏移，非最小安全改动。输出逐字节同 r52/r53，画质与耗时沿用 r52。详见 docs/render-benchmark/README.md 2.9 节。

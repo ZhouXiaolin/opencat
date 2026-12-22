@@ -1,6 +1,6 @@
 # HyperFrames 与 OpenCat 渲染耗时及画质对比
 
-日期：2026-12-22。OpenCat 提交：`c52d9f72`（engine）（r58；图像绘制采样统一自适应规则，缩小静态图改用线性采样对齐 Chrome，HF-heygen-stripe 段 CPU MAE 1.636→1.349、GPU 1.683→1.413，见 2.11。此前 r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r53 一行清理、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+日期：2026-12-22。OpenCat 提交：`4ed4c245`（core）（r59；font-variant-numeric tabular-nums 与 font-feature-settings 塑形支持，heygen-01-ui-sting 段 CPU MAE 2.096→1.865、GPU 2.137→1.909，见 2.12。此前 r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
 
 ## 1. 测试范围与方法
 
@@ -219,6 +219,22 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 **计时（直接 Bash 串行，两次复测）：** 23 项 CPU 总耗时 97.38/96.98 s、GPU 53.84/52.71 s（r57/r52 基线 CPU 95.11、GPU 52.67）。GPU 与基线持平（+0.1%）；CPU 总增幅约 +2% 主要由 liquid-brand-refraction 首帧 SwiftShader 编译方差贡献（+2.09 s，该项输出逐字节不变），并被 variables/vfx/codex 等多项负偏移抵消，属单次测量噪声。改动仅把 Nearest 换为 Linear/自适应，无逐帧显著开销。
 
 **否决的替代方案：** 预缩放核与 mipmap 方案（见上，改善约 0.01，不提交）；预缩放目标改为布局尺寸（模拟 Chrome 合成层光栅化）因影响全部图像、风险大且无受控收益，未采用。
+
+### 2.12 r59 改动：font-variant-numeric tabular-nums 与 font-feature-settings 塑形特性支持（r58 → r59）
+
+本轮只改 core（`4ed4c245`）。目标是收敛 heygen-01-ui-sting 段 147:177 大数字计数器 `#d-amt` 的数字宽度差异（r58 残余 CPU MAE 2.096 / GPU 2.137）。
+
+**根因定位：** `#d-amt` 设 `font-variant-numeric: tabular-nums`（字体 HGDisplay=ABCSolarDisplay-Bold.woff2，62px，letter-spacing -2px），JS 每帧改 `#d-head`/`#d-tail` 的 innerText。OpenCat 未实现 tabular-nums：`font-variant-numeric`/`font-feature-settings` 在 lightningcss（alpha.72）属性表中无类型化变体，落到 `Property::Custom` 后被 `apply_custom_property` 的 fallback 分支丢弃，文本塑形也未传 OpenType feature，数字按比例宽度布局，`#d-head` 偏宽导致 `#d-tail` 横向错位。实测帧 0 数字 bbox：OC x=141..310（宽 169）vs HF 139..288（宽 149）；帧 2 同样偏宽。
+
+**改动（core `4ed4c245`）：** `apply_custom_property` 新增 `font-variant-numeric`（识别 `tabular-nums`→tnum=1，其余关键字忽略）与 `font-feature-settings`（通用解析 `"tag" [on|off|<number>]` 列表、`normal`→空、CSS 全局关键字跳过）；`NodeStyle`/`ComputedTextStyle` 增加继承字段 `font_features`（含 fp_struct 维度、全量 Hash、Default、继承合并与 `shape_line_key`/`shape_text_key` 塑形缓存键，避免缓存串味）；`text_attrs` 把特性列表传入 cosmic-text `FontFeatures`，测量与绘制共用同一塑形路径。
+
+**逐帧/全量验证（段 vs HF）：** heygen-01-ui-sting 147:177：CPU MAE 2.096→1.865、SSIM 0.9964→0.9980、PSNR 32.77→37.99；GPU MAE 2.137→1.909、SSIM 0.9961→0.9978、PSNR 32.61→37.46。数字 bbox 帧 0/2：r59 宽 149/148 vs HF 148/148（r58 为 169/163）。其余 23 项与 r58 逐字节相同（MD5 一致，如 spacex），无回退。24 项全量平均 vs HF：CPU 2.7512→2.7411、GPU 2.7274→2.7174。同段两次渲染 MD5 一致（确定性无回退）。
+
+**计时（直接 Bash 串行）：** 24 项 CPU 总耗时 103.82 s、GPU 57.35 s（r58 基线 CPU 99.5、GPU 55.1）。增幅主要由 liquid-brand-refraction CPU 首帧 SwiftShader 编译方差贡献（+2.31 s，该项输出逐字节不变），其余为逐项噪声；本轮仅在 CSS 声明解析与塑形时遍历特性列表（空列表零开销），无逐帧显著成本。
+
+**B（`filter: url(#vsmear)`）诊断与未采用：** `#d-tail` 的 `filter: url(#vsmear)` 引用内联 SVG `<filter><feGaussianBlur stdDeviation="0 2.1">`（纵向各向异性模糊）。lightningcss 将其解析为 `Filter::Url`，`filter_list_to_css_filter` 直接丢弃；解析器亦无 `<filter>` defs 收集逻辑。支持需：收集内联 SVG filter defs 建 id 注册表、把注册表传入 CSS 求值、`CssFilterOp` 扩展各向异性 sigma_x/sigma_y（渲染端 `ImageFilterSpec::Blur` 已支持各向异性）。该改动横切 DOM 解析→CSS 级联→样式，`CssFilterOp` 被 Hash/序列化广泛引用，全量回退风险不可控，且视觉收益仅为尾字纵向柔化，本轮不采用；r59 尾字仍无模糊（HF 有），为 heygen-01 的主要残余差异。
+
+**遗留：** 部分帧（如帧 5）OpenCat `#d-amt` 文本内容与 HF 不一致（多出一个数字字符），为既有问题（r58 同样），与本轮字体特性改动无关，未处理。
 
 ## 3. 画质对比
 

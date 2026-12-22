@@ -616,12 +616,35 @@ fn text_prefers_emoji(text: &str) -> bool {
         .any(|ch| is_emoji_presentation(ch) || ch == VARIATION_SELECTOR_16)
 }
 
+const SYMBOL_FALLBACK_RANGES: &[(u32, u32)] = &[(0x2300, 0x23FF), (0x2700, 0x27BF)];
+
+fn is_symbol_fallback_char(cp: char) -> bool {
+    let c = cp as u32;
+    SYMBOL_FALLBACK_RANGES
+        .binary_search_by(|(lo, hi)| {
+            if c < *lo {
+                std::cmp::Ordering::Greater
+            } else if c > *hi {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+fn text_needs_symbol_fallback(text: &str) -> bool {
+    !text_prefers_emoji(text) && text.chars().any(is_symbol_fallback_char)
+}
+
 struct ShapingFallback {
     generic: Option<GenericFamily>,
     emoji_first: bool,
+    symbol_fallback: bool,
 }
 
 const EMOJI_FALLBACK: &str = "Noto Color Emoji";
+const SYMBOL_FALLBACK: &str = "Segoe UI Symbol";
 const SANS_FIRST: &[&str] = &[
     "Noto Sans",
     "Liberation Sans",
@@ -633,6 +656,19 @@ const SANS_FIRST: &[&str] = &[
     "FreeMono",
     "Noto Sans Symbols",
     "Noto Sans Symbols2",
+];
+const SANS_FIRST_SYMBOL: &[&str] = &[
+    "Noto Sans",
+    "Liberation Sans",
+    "DejaVu Sans",
+    "FreeSans",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
+    "FreeMono",
+    "Noto Sans Symbols",
+    "Noto Sans Symbols2",
+    SYMBOL_FALLBACK,
 ];
 const SANS_FIRST_EMOJI: &[&str] = &[
     EMOJI_FALLBACK,
@@ -754,13 +790,14 @@ const MONO_FORBIDDEN: &[&str] = &[
 
 impl Fallback for ShapingFallback {
     fn common_fallback(&self) -> &'static [&'static str] {
-        match (self.generic, self.emoji_first) {
-            (Some(GenericFamily::Monospace), true) => MONO_FIRST_EMOJI,
-            (Some(GenericFamily::Monospace), false) => MONO_FIRST,
-            (Some(GenericFamily::Serif), true) => SERIF_FIRST_EMOJI,
-            (Some(GenericFamily::Serif), false) => SERIF_FIRST,
-            (_, true) => SANS_FIRST_EMOJI,
-            (_, false) => SANS_FIRST,
+        match (self.generic, self.emoji_first, self.symbol_fallback) {
+            (Some(GenericFamily::Monospace), true, _) => MONO_FIRST_EMOJI,
+            (Some(GenericFamily::Monospace), false, _) => MONO_FIRST,
+            (Some(GenericFamily::Serif), true, _) => SERIF_FIRST_EMOJI,
+            (Some(GenericFamily::Serif), false, _) => SERIF_FIRST,
+            (_, true, _) => SANS_FIRST_EMOJI,
+            (_, false, true) => SANS_FIRST_SYMBOL,
+            (_, false, false) => SANS_FIRST,
         }
     }
 
@@ -805,7 +842,7 @@ fn shape_font_db(db: &fontdb::Database, emoji_first: bool) -> fontdb::Database {
 
 struct FontSystemCache {
     db_ptr: usize,
-    entries: Vec<(Option<GenericFamily>, bool, FontSystem)>,
+    entries: Vec<(Option<GenericFamily>, bool, bool, FontSystem)>,
 }
 
 thread_local! {
@@ -816,6 +853,7 @@ fn with_shape_font_system<R>(
     db: &fontdb::Database,
     generic: Option<GenericFamily>,
     emoji_first: bool,
+    symbol_fallback: bool,
     f: impl FnOnce(&mut FontSystem) -> R,
 ) -> R {
     let ptr = db as *const fontdb::Database as usize;
@@ -827,6 +865,7 @@ fn with_shape_font_system<R>(
                 ShapingFallback {
                     generic,
                     emoji_first,
+                    symbol_fallback,
                 },
             );
             return f(&mut system);
@@ -843,7 +882,7 @@ fn with_shape_font_system<R>(
         let idx = match cache
             .entries
             .iter()
-            .position(|(g, e, _)| *g == generic && *e == emoji_first)
+            .position(|(g, e, s, _)| *g == generic && *e == emoji_first && *s == symbol_fallback)
         {
             Some(i) => i,
             None => {
@@ -853,13 +892,14 @@ fn with_shape_font_system<R>(
                     ShapingFallback {
                         generic,
                         emoji_first,
+                        symbol_fallback,
                     },
                 );
-                cache.entries.push((generic, emoji_first, system));
+                cache.entries.push((generic, emoji_first, symbol_fallback, system));
                 cache.entries.len() - 1
             }
         };
-        f(&mut cache.entries[idx].2)
+        f(&mut cache.entries[idx].3)
     })
 }
 
@@ -911,6 +951,7 @@ pub fn measure_text(
         &font_db,
         style.font_generic,
         text_prefers_emoji(text),
+        text_needs_symbol_fallback(text),
         |font_system| {
             let explicit = style.resolved_line_height_px().map(quantize_line_height);
             let mut buffer = Buffer::new(
@@ -1016,6 +1057,7 @@ pub fn measure_line(
         font_db,
         style.font_generic,
         text_prefers_emoji(text),
+        text_needs_symbol_fallback(text),
         |font_system| {
             let explicit = style.resolved_line_height_px().map(quantize_line_height);
             let mut buffer = Buffer::new(
@@ -1209,6 +1251,7 @@ pub fn rasterize_glyphs(
         &font_db,
         style.font_generic,
         text_prefers_emoji(&rendered),
+        text_needs_symbol_fallback(&rendered),
         |font_system| {
             let explicit = style.resolved_line_height_px().map(quantize_line_height);
             let mut buffer = Buffer::new(
@@ -1516,17 +1559,23 @@ pub fn measure_script_text_width(text: &str, font_size: f32, scale_x: f32) -> f3
     let metrics = Metrics::new(font_size, line_height);
     let font_db = font_db_for_script();
     let attrs = Attrs::new().family(cosmic_text::Family::SansSerif);
-    with_shape_font_system(&font_db, None, text_prefers_emoji(text), |font_system| {
-        let mut buffer = Buffer::new(font_system, metrics);
-        buffer.set_size(None, None);
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(font_system, false);
-        let mut width: f32 = 0.0;
-        for run in buffer.layout_runs() {
-            width = width.max(run.line_w);
-        }
-        (width * scale_x).max(0.0)
-    })
+    with_shape_font_system(
+        &font_db,
+        None,
+        text_prefers_emoji(text),
+        text_needs_symbol_fallback(text),
+        |font_system| {
+            let mut buffer = Buffer::new(font_system, metrics);
+            buffer.set_size(None, None);
+            buffer.set_text(text, &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(font_system, false);
+            let mut width: f32 = 0.0;
+            for run in buffer.layout_runs() {
+                width = width.max(run.line_w);
+            }
+            (width * scale_x).max(0.0)
+        },
+    )
 }
 
 

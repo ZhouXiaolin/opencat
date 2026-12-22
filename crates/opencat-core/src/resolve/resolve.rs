@@ -838,6 +838,20 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
                     shrink_inline_level_child(child, computed.text.text_align);
                 }
             }
+            if computed
+                .css_layout
+                .as_ref()
+                .is_some_and(|css| {
+                    matches!(
+                        css.0.display,
+                        taffy::prelude::Display::Flex | taffy::prelude::Display::Grid
+                    )
+                })
+            {
+                for child in &mut children {
+                    child.style.layout.inline_level = false;
+                }
+            }
             if computed.layout.inline_flow {
                 for child in &mut children {
                     size_inline_flow_child(child);

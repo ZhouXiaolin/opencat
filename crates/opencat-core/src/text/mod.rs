@@ -781,6 +781,28 @@ impl Fallback for ShapingFallback {
     }
 }
 
+fn shape_font_db(db: &fontdb::Database, emoji_first: bool) -> fontdb::Database {
+    let mut next = db.clone();
+    if emoji_first {
+        return next;
+    }
+    let ids: Vec<fontdb::ID> = next
+        .faces()
+        .filter(|face| {
+            face.post_script_name.contains("Emoji")
+                || face
+                    .families
+                    .iter()
+                    .any(|(name, _)| name.contains("Emoji"))
+        })
+        .map(|face| face.id)
+        .collect();
+    for id in ids {
+        next.remove_face(id);
+    }
+    next
+}
+
 struct FontSystemCache {
     db_ptr: usize,
     entries: Vec<(Option<GenericFamily>, bool, FontSystem)>,
@@ -801,7 +823,7 @@ fn with_shape_font_system<R>(
         if crate::ablate::ablated(crate::ablate::Ablation::FontSystem) {
             let mut system = FontSystem::new_with_locale_and_db_and_fallback(
                 "en-US".to_string(),
-                db.clone(),
+                shape_font_db(db, emoji_first),
                 ShapingFallback {
                     generic,
                     emoji_first,
@@ -827,7 +849,7 @@ fn with_shape_font_system<R>(
             None => {
                 let system = FontSystem::new_with_locale_and_db_and_fallback(
                     "en-US".to_string(),
-                    db.clone(),
+                    shape_font_db(db, emoji_first),
                     ShapingFallback {
                         generic,
                         emoji_first,

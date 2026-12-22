@@ -19,7 +19,7 @@ pub fn from_extract(
 ) -> Result<ParsedComposition> {
     let meta = extract.get("meta").cloned().unwrap_or(Value::Null);
     let font_manifest = font_manifest_from_extract(extract, &meta)?;
-    let css_engine = match extract.get("css").and_then(Value::as_str) {
+    let mut css_engine = match extract.get("css").and_then(Value::as_str) {
         Some(css_text) => Some(crate::css::CssEngine::from_css_text(
             css_text,
             crate::css::EvalContext {
@@ -30,6 +30,7 @@ pub fn from_extract(
                 query_container: None,
                 rem_base: 16.0,
                 em_base: 16.0,
+                svg_filters: None,
             },
         )?),
         None => None,
@@ -66,8 +67,83 @@ pub fn from_extract(
         doc.global_scripts
             .push(DeclaredScript::Inline(driver.to_string()));
     }
+    if let Some(engine) = css_engine.as_mut() {
+        let mut defs = std::collections::HashMap::new();
+        collect_svg_blur_filters(doc.root.as_ref(), &mut defs);
+        if !defs.is_empty() {
+            engine.set_svg_filters(defs);
+        }
+    }
 
     composition_from_dom(doc, base_dir, Some(&font_manifest), css_engine.as_ref())
+}
+
+fn collect_svg_blur_filters(el: Option<&DomElement>, out: &mut std::collections::HashMap<String, (f32, f32)>) {
+    let Some(el) = el else { return };
+    if let DomElement::Svg {
+        inline: Some(markup),
+        ..
+    } = el
+    {
+        parse_svg_blur_filters(markup, out);
+    }
+    match el {
+        DomElement::Div { children, .. } | DomElement::Timeline { children, .. } => {
+            for child in children {
+                collect_svg_blur_filters(Some(child), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_svg_blur_filters(markup: &str, out: &mut std::collections::HashMap<String, (f32, f32)>) {
+    let lower = markup.to_ascii_lowercase();
+    let mut search = 0;
+    while let Some(rel) = lower[search..].find("<fegaussianblur") {
+        let start = search + rel;
+        let Some(tag_end) = markup[start..].find('>') else {
+            break;
+        };
+        let tag_lower = &lower[start..start + tag_end];
+        search = start + tag_end;
+        let Some(sd_rel) = tag_lower.find("stddeviation=") else {
+            continue;
+        };
+        let value_start = start + sd_rel + "stddeviation=".len();
+        let Some(value) = quoted_attr(&markup[value_start..]) else {
+            continue;
+        };
+        let mut sigmas = value.split_whitespace().filter_map(|t| t.parse::<f32>().ok());
+        let Some(sx) = sigmas.next() else { continue };
+        let sy = sigmas.next().unwrap_or(sx);
+        let Some(id) = filter_id_before(&lower, markup, start) else {
+            continue;
+        };
+        out.entry(id)
+            .or_insert_with(|| (sx.max(0.0), sy.max(0.0)));
+    }
+}
+
+fn filter_id_before(lower: &str, markup: &str, pos: usize) -> Option<String> {
+    let open = lower[..pos].rfind("<filter")?;
+    let tag_end = markup[open..].find('>')?;
+    let tag_lower = &lower[open..open + tag_end];
+    let id_rel = tag_lower.find("id=")?;
+    let id = quoted_attr(&markup[open + id_rel + "id=".len()..])?;
+    if id.is_empty() {
+        return None;
+    }
+    Some(id.to_string())
+}
+
+fn quoted_attr(s: &str) -> Option<&str> {
+    let quote = s.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let end = s[1..].find(quote)?;
+    Some(&s[1..1 + end])
 }
 
 fn tree_audio_from_extract(extract: &Value) -> Result<Vec<DomAudio>> {

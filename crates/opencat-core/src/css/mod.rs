@@ -24,12 +24,13 @@ use lightningcss::properties::custom::{CustomPropertyName, TokenList};
 
 pub type CssVars = HashMap<String, lightningcss::properties::custom::TokenList<'static>>;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EvalContext {
     pub viewport: (f32, f32),
     pub query_container: Option<(f32, f32)>,
     pub rem_base: f32,
     pub em_base: f32,
+    pub svg_filters: Option<Arc<HashMap<String, (f32, f32)>>>,
 }
 
 impl Default for EvalContext {
@@ -39,6 +40,7 @@ impl Default for EvalContext {
             query_container: None,
             rem_base: 16.0,
             em_base: 16.0,
+            svg_filters: None,
         }
     }
 }
@@ -166,7 +168,7 @@ impl VarDeps {
             own: Arc::new(own),
             own_text,
             replay,
-            ctx: *ctx,
+            ctx: ctx.clone(),
             parent_font_px,
         })
     }
@@ -271,7 +273,7 @@ pub fn replay_var_deps<V: VarSource + ?Sized>(style: &mut NodeStyle, deps: &VarD
     if deps.resets_backgrounds {
         style.background_layers.clear();
     }
-    let mut ctx = deps.ctx;
+    let mut ctx = deps.ctx.clone();
     let early = |p: &&Property<'static>| deps.parent_font_px.is_some() && is_font_size(p);
     if let Some(parent) = deps.parent_font_px {
         ctx.em_base = parent;
@@ -307,7 +309,7 @@ fn apply_declarations(
     base: &EvalContext,
     parent_font_px: Option<f32>,
 ) {
-    let mut ctx = *base;
+    let mut ctx = base.clone();
     if let Some(parent) = parent_font_px {
         ctx.em_base = parent;
     }
@@ -352,6 +354,10 @@ impl CssEngine {
 
     pub fn viewport(&self) -> (f32, f32) {
         self.ctx.viewport
+    }
+
+    pub fn set_svg_filters(&mut self, defs: HashMap<String, (f32, f32)>) {
+        self.ctx.svg_filters = Some(Arc::new(defs));
     }
 }
 
@@ -431,15 +437,16 @@ impl CssEngine {
                     .chain(block.important_declarations.iter())
             }))
             .collect();
+        let eval_ctx = EvalContext {
+            query_container: ctx.query_container,
+            ..self.ctx.clone()
+        };
         apply_declarations(
             &mut style,
             &mut taffy_style,
             &decls,
             &mut vars,
-            &EvalContext {
-                query_container: ctx.query_container,
-                ..self.ctx
-            },
+            &eval_ctx,
             ctx.parent_font_px,
         );
         for decl in &marker_decls {
@@ -453,10 +460,7 @@ impl CssEngine {
             style.var_deps = VarDeps::capture(
                 &decls,
                 ctx.tree_root.then_some(&self.sheet.root_vars),
-                &EvalContext {
-                    query_container: ctx.query_container,
-                    ..self.ctx
-                },
+                &eval_ctx,
                 ctx.parent_font_px,
             )
             .map(Arc::new);

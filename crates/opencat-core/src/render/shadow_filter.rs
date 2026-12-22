@@ -154,7 +154,7 @@ pub(crate) fn css_filter_image_filter(filter: &CssFilter) -> Option<ImageFilterS
         let next = match op.kind {
             CssFilterKind::Blur => ImageFilterSpec::Blur {
                 sigma_x: op.value,
-                sigma_y: op.value,
+                sigma_y: op.sy.unwrap_or(op.value),
                 crop_rect: None,
                 decal: true,
             },

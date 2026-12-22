@@ -1327,7 +1327,17 @@ fn filter_list_to_css_filter(list: &FilterList<'static>, ctx: &EvalContext) -> C
                         color,
                     })
                 }
-                Filter::Opacity(_) | Filter::Url(_) => continue,
+                Filter::Opacity(_) => continue,
+                Filter::Url(url) => {
+                    let blur = ctx.svg_filters.as_ref().and_then(|defs| {
+                        let raw = url.url.trim().trim_matches(|c| c == '"' || c == '\'');
+                        defs.get(raw.strip_prefix('#')?)
+                    });
+                    match blur {
+                        Some((sx, sy)) => CssFilterOp::new_blur_aniso(*sx, *sy),
+                        None => continue,
+                    }
+                }
             };
             ops.push(op);
         }

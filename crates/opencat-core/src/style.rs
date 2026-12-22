@@ -1587,6 +1587,8 @@ pub struct CssFilterOp {
     pub kind: CssFilterKind,
     pub value: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sy: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<DropShadow>,
 }
 
@@ -1595,6 +1597,7 @@ impl CssFilterOp {
         Self {
             kind,
             value: kind.clamp_value(value),
+            sy: None,
             shadow: None,
         }
     }
@@ -1603,13 +1606,23 @@ impl CssFilterOp {
         Self {
             kind: CssFilterKind::DropShadow,
             value: 0.0,
+            sy: None,
             shadow: Some(shadow),
+        }
+    }
+
+    pub fn new_blur_aniso(sx: f32, sy: f32) -> Self {
+        Self {
+            kind: CssFilterKind::Blur,
+            value: sx.max(0.0),
+            sy: Some(sy.max(0.0)),
+            shadow: None,
         }
     }
 
     pub fn is_identity(self) -> bool {
         match self.kind {
-            CssFilterKind::Blur => self.value <= 0.0,
+            CssFilterKind::Blur => self.value <= 0.0 && self.sy.unwrap_or(self.value) <= 0.0,
             CssFilterKind::DropShadow => self.shadow.is_none_or(|s| {
                 s.color.rgba().3 == 0
                     || (s.offset_x == 0.0 && s.offset_y == 0.0 && s.blur_sigma <= 0.0)
@@ -1623,6 +1636,7 @@ impl std::hash::Hash for CssFilterOp {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.kind.hash(state);
         self.value.to_bits().hash(state);
+        self.sy.map(f32::to_bits).hash(state);
         self.shadow.hash(state);
     }
 }

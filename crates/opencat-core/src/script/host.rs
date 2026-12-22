@@ -60,6 +60,11 @@ pub trait ScriptHost {
         current_node_id: Option<&str>,
     ) -> Result<Vec<StyleMutations>>;
     fn set_target_registry(&mut self, registry: ScriptTargetRegistry);
+    fn set_svg_filters(
+        &mut self,
+        _defs: Option<std::sync::Arc<std::collections::HashMap<String, (f32, f32)>>>,
+    ) {
+    }
     fn ensure_target_registry(&mut self, _root_key: u64) -> bool {
         false
     }

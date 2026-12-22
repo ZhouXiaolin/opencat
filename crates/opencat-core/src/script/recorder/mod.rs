@@ -71,6 +71,12 @@ pub trait MutationRecorder {
 
     fn set_viewport(&mut self, _width: f32, _height: f32) {}
 
+    fn set_svg_filters(
+        &mut self,
+        _defs: Option<std::sync::Arc<std::collections::HashMap<String, (f32, f32)>>>,
+    ) {
+    }
+
     fn text_leaf_ranges(&mut self, _id: &str) -> Vec<(Vec<String>, usize, usize)> {
         Vec::new()
     }

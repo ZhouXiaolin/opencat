@@ -1582,12 +1582,14 @@ impl CssFilterKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CssFilterOp {
     pub kind: CssFilterKind,
     pub value: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sy: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<DropShadow>,
 }
@@ -1598,6 +1600,7 @@ impl CssFilterOp {
             kind,
             value: kind.clamp_value(value),
             sy: None,
+            url_ref: None,
             shadow: None,
         }
     }
@@ -1607,6 +1610,7 @@ impl CssFilterOp {
             kind: CssFilterKind::DropShadow,
             value: 0.0,
             sy: None,
+            url_ref: None,
             shadow: Some(shadow),
         }
     }
@@ -1616,11 +1620,12 @@ impl CssFilterOp {
             kind: CssFilterKind::Blur,
             value: sx.max(0.0),
             sy: Some(sy.max(0.0)),
+            url_ref: None,
             shadow: None,
         }
     }
 
-    pub fn is_identity(self) -> bool {
+    pub fn is_identity(&self) -> bool {
         match self.kind {
             CssFilterKind::Blur => self.value <= 0.0 && self.sy.unwrap_or(self.value) <= 0.0,
             CssFilterKind::DropShadow => self.shadow.is_none_or(|s| {
@@ -1637,6 +1642,7 @@ impl std::hash::Hash for CssFilterOp {
         self.kind.hash(state);
         self.value.to_bits().hash(state);
         self.sy.map(f32::to_bits).hash(state);
+        self.url_ref.hash(state);
         self.shadow.hash(state);
     }
 }
@@ -1674,28 +1680,36 @@ impl CssFilter {
     pub fn to_css_string(&self) -> String {
         self.ops
             .iter()
-            .map(|op| match (op.kind, op.shadow) {
-                (CssFilterKind::DropShadow, Some(s)) => {
-                    let (r, g, b, a) = s.color.rgba();
-                    format!(
-                        "drop-shadow(rgba({r}, {g}, {b}, {}) {} {} {})",
-                        a as f32 / 255.0,
-                        px(s.offset_x),
-                        px(s.offset_y),
-                        px(s.blur_sigma * 2.0)
-                    )
+            .map(|op| {
+                if let Some(id) = op.url_ref.as_deref() {
+                    return format!("url(#{id})");
                 }
-                _ => format!(
-                    "{}({})",
-                    op.kind.css_name(),
-                    format_css_filter_value(op.kind, op.value)
-                ),
+                match (op.kind, op.shadow) {
+                    (CssFilterKind::DropShadow, Some(s)) => {
+                        let (r, g, b, a) = s.color.rgba();
+                        format!(
+                            "drop-shadow(rgba({r}, {g}, {b}, {}) {} {} {})",
+                            a as f32 / 255.0,
+                            px(s.offset_x),
+                            px(s.offset_y),
+                            px(s.blur_sigma * 2.0)
+                        )
+                    }
+                    _ => format!(
+                        "{}({})",
+                        op.kind.css_name(),
+                        format_css_filter_value(op.kind, op.value)
+                    ),
+                }
             })
             .collect::<Vec<_>>()
             .join(" ")
     }
 
-    pub fn parse_css_filter_string(value: &str) -> Self {
+    pub fn parse_css_filter_string(
+        value: &str,
+        svg_filters: Option<&std::collections::HashMap<String, (f32, f32)>>,
+    ) -> Self {
         let mut filter = Self::default();
         let mut rest = value.trim();
         while let Some(open) = rest.find('(') {
@@ -1716,7 +1730,11 @@ impl CssFilter {
                 break;
             };
             let raw_value = after_open[..close].trim();
-            if let Some(kind) = CssFilterKind::from_property(name) {
+            if name.eq_ignore_ascii_case("url") {
+                if let Some(op) = blur_op_from_filter_url(raw_value, svg_filters) {
+                    filter.ops.push(op);
+                }
+            } else if let Some(kind) = CssFilterKind::from_property(name) {
                 if kind == CssFilterKind::DropShadow {
                     if let Some(shadow) = parse_drop_shadow_args(raw_value) {
                         filter.push_drop_shadow(shadow);
@@ -1729,6 +1747,19 @@ impl CssFilter {
         }
         filter
     }
+}
+
+pub fn blur_op_from_filter_url(
+    url: &str,
+    defs: Option<&std::collections::HashMap<String, (f32, f32)>>,
+) -> Option<CssFilterOp> {
+    let defs = defs?;
+    let raw = url.trim().trim_matches(|c| c == '"' || c == '\'');
+    let id = raw.strip_prefix('#')?;
+    let (sx, sy) = defs.get(id)?;
+    let mut op = CssFilterOp::new_blur_aniso(*sx, *sy);
+    op.url_ref = Some(id.to_string());
+    Some(op)
 }
 
 impl std::hash::Hash for CssFilter {

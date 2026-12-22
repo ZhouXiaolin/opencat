@@ -31,9 +31,12 @@ pub struct GpuStreamRecord {
 
 const OFFSCREEN_CANVAS_CAP: usize = 64;
 
-fn css_filter_from_value(value: &serde_json::Value) -> Option<CssFilter> {
+fn css_filter_from_value(
+    value: &serde_json::Value,
+    svg_filters: Option<&HashMap<String, (f32, f32)>>,
+) -> Option<CssFilter> {
     if let Some(filter) = value.as_str() {
-        return Some(CssFilter::parse_css_filter_string(filter));
+        return Some(CssFilter::parse_css_filter_string(filter, svg_filters));
     }
 
     if let Some(ops) = value.get("ops").and_then(|ops| ops.as_array()) {
@@ -300,6 +303,7 @@ struct StyleStore {
     transform_cache: std::cell::RefCell<HashMap<String, (u32, u32, String)>>,
     text_writes: u64,
     persistent: bool,
+    svg_filters: Option<std::sync::Arc<HashMap<String, (f32, f32)>>>,
 }
 
 impl StyleStore {
@@ -976,7 +980,7 @@ impl StyleStore {
                 entry.font_weight = num_from_value(&value).map(|v| FontWeight(v as u16));
             }
             "filter" => {
-                if let Some(filter) = css_filter_from_value(&value) {
+                if let Some(filter) = css_filter_from_value(&value, self.svg_filters.as_deref()) {
                     entry.css_filter = filter;
                 }
             }
@@ -1975,6 +1979,12 @@ impl MutationRecorder for MutationStore {
     }
     fn set_viewport(&mut self, width: f32, height: f32) {
         self.viewport = (width, height);
+    }
+    fn set_svg_filters(
+        &mut self,
+        defs: Option<std::sync::Arc<HashMap<String, (f32, f32)>>>,
+    ) {
+        self.style.svg_filters = defs;
     }
     fn text_style(&self, id: &str) -> Option<&crate::style::ComputedTextStyle> {
         self.tree_text.text_styles.get(id)

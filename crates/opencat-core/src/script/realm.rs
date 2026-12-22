@@ -28,6 +28,7 @@ pub struct ScriptRealm<C: JsContext> {
     apply_sync: bool,
     document_base: Option<String>,
     pending_gpu: Option<crate::ir::GpuSection>,
+    svg_filters: Option<std::sync::Arc<HashMap<String, (f32, f32)>>>,
 }
 
 impl<C: JsContext> ScriptRealm<C> {
@@ -44,6 +45,7 @@ impl<C: JsContext> ScriptRealm<C> {
             apply_sync: false,
             document_base: None,
             pending_gpu: None,
+            svg_filters: None,
         })
     }
 
@@ -130,6 +132,9 @@ impl<C: JsContext> ScriptRealm<C> {
         }
         self.ctx
             .with_store_mut(|s| s.set_viewport(frame_ctx.width as f32, frame_ctx.height as f32));
+        let svg_filters = self.svg_filters.clone();
+        self.ctx
+            .with_store_mut(|s| s.set_svg_filters(svg_filters));
 
         self.ctx.with_store_mut(|s| {
             s.clear_text_sources();
@@ -366,6 +371,13 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
         self.target_registry = Some(registry);
         self.cache_sync = false;
         self.apply_sync = false;
+    }
+
+    fn set_svg_filters(
+        &mut self,
+        defs: Option<std::sync::Arc<HashMap<String, (f32, f32)>>>,
+    ) {
+        self.svg_filters = defs;
     }
 
     fn ensure_target_registry(&mut self, root_key: u64) -> bool {

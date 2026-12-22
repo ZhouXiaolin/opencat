@@ -359,6 +359,10 @@ impl CssEngine {
     pub fn set_svg_filters(&mut self, defs: HashMap<String, (f32, f32)>) {
         self.ctx.svg_filters = Some(Arc::new(defs));
     }
+
+    pub fn svg_filters(&self) -> Option<Arc<HashMap<String, (f32, f32)>>> {
+        self.ctx.svg_filters.clone()
+    }
 }
 
 const UA_CSS: &str = concat!(

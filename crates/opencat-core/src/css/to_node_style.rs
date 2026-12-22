@@ -1328,16 +1328,12 @@ fn filter_list_to_css_filter(list: &FilterList<'static>, ctx: &EvalContext) -> C
                     })
                 }
                 Filter::Opacity(_) => continue,
-                Filter::Url(url) => {
-                    let blur = ctx.svg_filters.as_ref().and_then(|defs| {
-                        let raw = url.url.trim().trim_matches(|c| c == '"' || c == '\'');
-                        defs.get(raw.strip_prefix('#')?)
-                    });
-                    match blur {
-                        Some((sx, sy)) => CssFilterOp::new_blur_aniso(*sx, *sy),
-                        None => continue,
-                    }
-                }
+                Filter::Url(url) => match
+                    crate::style::blur_op_from_filter_url(&url.url, ctx.svg_filters.as_deref())
+                {
+                    Some(op) => op,
+                    None => continue,
+                },
             };
             ops.push(op);
         }

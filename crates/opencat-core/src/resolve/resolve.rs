@@ -353,6 +353,11 @@ pub fn resolve_ui_tree_with_script_cache(
         }
         script_runtime.clear_text_sources();
     });
+    let svg_filters = html_build
+        .as_ref()
+        .and_then(|hb| hb.css.as_ref())
+        .and_then(|css| css.svg_filters());
+    script_runtime.set_svg_filters(svg_filters);
     let mut cx = ResolveContext {
         frame_ctx,
         script_frame_ctx,

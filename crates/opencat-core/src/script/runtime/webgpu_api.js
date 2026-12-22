@@ -786,6 +786,13 @@
             set label(v) { void v; },
         };
 
+        function createDescRes(ctor, kind, opcode, desc) {
+            var tid = target();
+            var id = alloc(kind);
+            emit(tid, opcode, new Encoder(8).u32(id).u32(internDesc(tid, desc)).done(opcode));
+            return makeStub(ctor, kind, id);
+        }
+
         device.createBuffer = function (descriptor) {
             var tid = target();
             var id = alloc('buffer');
@@ -833,10 +840,8 @@
         };
 
         device.createTexture = function (descriptor) {
-            var tid = target();
-            var id = alloc('texture');
-            emit(tid, W.TEXTURE_CREATE, new Encoder(8).u32(id).u32(internDesc(tid, descriptor)).done(W.TEXTURE_CREATE));
-            var stub = makeStub(GPUTexture, 'texture', id);
+            var stub = createDescRes(GPUTexture, 'texture', W.TEXTURE_CREATE, descriptor);
+            var id = stub.__gpuId;
             var esz = descriptor.size;
             stub.width = Array.isArray(esz) ? esz[0] : (esz ? esz.width : descriptor.width);
             stub.height = Array.isArray(esz) ? esz[1] : (esz ? esz.height : descriptor.height);
@@ -859,10 +864,7 @@
         };
 
         device.createSampler = function (descriptor) {
-            var tid = target();
-            var id = alloc('sampler');
-            emit(tid, W.SAMPLER_CREATE, new Encoder(8).u32(id).u32(internDesc(tid, descriptor || {})).done(W.SAMPLER_CREATE));
-            var stub = makeStub(GPUSampler, 'sampler', id);
+            var stub = createDescRes(GPUSampler, 'sampler', W.SAMPLER_CREATE, descriptor || {});
             stub.destroy = function () {};
             return stub;
         };
@@ -871,10 +873,7 @@
             throw new Error('webgpu recording: importExternalTexture unsupported');
         };
         device.createQuerySet = function (descriptor) {
-            var tid = target();
-            var id = alloc('querySet');
-            emit(tid, W.QUERY_SET_CREATE, new Encoder(8).u32(id).u32(internDesc(tid, descriptor)).done(W.QUERY_SET_CREATE));
-            var stub = makeStub(GPUQuerySet, 'querySet', id);
+            var stub = createDescRes(GPUQuerySet, 'querySet', W.QUERY_SET_CREATE, descriptor);
             stub.destroy = destroyStub('querySet.destroy');
             return stub;
         };
@@ -898,24 +897,16 @@
         };
 
         device.createBindGroupLayout = function (descriptor) {
-            var tid = target();
-            var id = alloc('bindGroupLayout');
-            emit(tid, W.BIND_GROUP_LAYOUT_CREATE, new Encoder(8).u32(id).u32(internDesc(tid, descriptor)).done(W.BIND_GROUP_LAYOUT_CREATE));
-            return makeStub(GPUBindGroupLayout, 'bindGroupLayout', id);
+            return createDescRes(GPUBindGroupLayout, 'bindGroupLayout', W.BIND_GROUP_LAYOUT_CREATE, descriptor);
         };
 
         device.createPipelineLayout = function (descriptor) {
-            var tid = target();
-            var id = alloc('pipelineLayout');
-            emit(tid, W.PIPELINE_LAYOUT_CREATE, new Encoder(8).u32(id).u32(internDesc(tid, descriptor)).done(W.PIPELINE_LAYOUT_CREATE));
-            return makeStub(GPUPipelineLayout, 'pipelineLayout', id);
+            return createDescRes(GPUPipelineLayout, 'pipelineLayout', W.PIPELINE_LAYOUT_CREATE, descriptor);
         };
 
         function makePipeline(ctor, kind, opcode, descriptor) {
-            var tid = target();
-            var id = alloc(kind);
-            emit(tid, opcode, new Encoder(8).u32(id).u32(internDesc(tid, descriptor)).done(opcode));
-            var stub = makeStub(ctor, kind, id);
+            var stub = createDescRes(ctor, kind, opcode, descriptor);
+            var id = stub.__gpuId;
             var derivedLayouts = [];
             stub.getBindGroupLayout = function (index) {
                 var i = index | 0;
@@ -942,10 +933,7 @@
         };
 
         device.createBindGroup = function (descriptor) {
-            var tid = target();
-            var id = alloc('bindGroup');
-            emit(tid, W.BIND_GROUP_CREATE, new Encoder(8).u32(id).u32(internDesc(tid, descriptor)).done(W.BIND_GROUP_CREATE));
-            return makeStub(GPUBindGroup, 'bindGroup', id);
+            return createDescRes(GPUBindGroup, 'bindGroup', W.BIND_GROUP_CREATE, descriptor);
         };
 
         device.createRenderBundleEncoder = function (descriptor) {
@@ -976,21 +964,14 @@
                     .u32(id).u32(stubId(src, 'copyBufferToBuffer')).u64(srcOffset || 0)
                     .u32(stubId(dst, 'copyBufferToBuffer')).u64(dstOffset || 0).u64(size));
             };
-            enc.copyTextureToTexture = function (src, dst, size) {
+            function emitTexCopy(opcode, src, dst, size) {
                 var tid2 = target();
                 var r = internString(tid2, JSON.stringify({ source: wrapHandles(src), destination: wrapHandles(dst), size: size }));
-                emit(tid2, W.ENC_COPY_TEXTURE_TO_TEXTURE, new Encoder(8).u32(id).u32(r).done(W.ENC_COPY_TEXTURE_TO_TEXTURE));
-            };
-            enc.copyTextureToBuffer = function (src, dst, size) {
-                var tid2 = target();
-                var r = internString(tid2, JSON.stringify({ source: wrapHandles(src), destination: wrapHandles(dst), size: size }));
-                emit(tid2, W.ENC_COPY_TEXTURE_TO_BUFFER, new Encoder(8).u32(id).u32(r).done(W.ENC_COPY_TEXTURE_TO_BUFFER));
-            };
-            enc.copyBufferToTexture = function (src, dst, size) {
-                var tid2 = target();
-                var r = internString(tid2, JSON.stringify({ source: wrapHandles(src), destination: wrapHandles(dst), size: size }));
-                emit(tid2, W.ENC_COPY_BUFFER_TO_TEXTURE, new Encoder(8).u32(id).u32(r).done(W.ENC_COPY_BUFFER_TO_TEXTURE));
-            };
+                emit(tid2, opcode, new Encoder(8).u32(id).u32(r).done(opcode));
+            }
+            enc.copyTextureToTexture = function (src, dst, size) { emitTexCopy(W.ENC_COPY_TEXTURE_TO_TEXTURE, src, dst, size); };
+            enc.copyTextureToBuffer = function (src, dst, size) { emitTexCopy(W.ENC_COPY_TEXTURE_TO_BUFFER, src, dst, size); };
+            enc.copyBufferToTexture = function (src, dst, size) { emitTexCopy(W.ENC_COPY_BUFFER_TO_TEXTURE, src, dst, size); };
             enc.finish = function (descriptor) {
                 void descriptor;
                 var tid2 = target();

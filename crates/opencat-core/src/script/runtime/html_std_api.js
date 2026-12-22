@@ -95,13 +95,9 @@
                 if (prop === 'removeProperty') {
                     return function (name) {
                         var n = String(name);
-                        if (custom(n)) {
-                            delete el.__styleBag[n];
-                            bakeCustom(n, undefined);
-                        } else {
-                            delete el.__styleBag[n];
-                            if (id()) writeStyle(id(), n, '');
-                        }
+                        delete el.__styleBag[n];
+                        if (custom(n)) bakeCustom(n, undefined);
+                        else if (id()) writeStyle(id(), n, '');
                         return '';
                     };
                 }
@@ -1437,13 +1433,7 @@
         Object.defineProperty(this, 'outerHTML', {
             get: function () {
                 var tag = elTag(self);
-                var s = '<' + tag;
-                if (self.__payload.className) s += ' class="' + escapeHtmlAttr(self.__payload.className) + '"';
-                if (self.__payload.style) s += ' style="' + escapeHtmlAttr(self.__payload.style) + '"';
-                for (var an in self.__attrs) {
-                    if (an === 'id' || an === 'class' || an === 'style') continue;
-                    s += ' ' + an + '="' + escapeHtmlAttr(self.__attrs[an]) + '"';
-                }
+                var s = openTagOf(self);
                 if (tag === 'br' || tag === 'img' || tag === 'hr' || tag === 'input') return s + '>';
                 s += '>';
                 s += serializeHtml(self);
@@ -1953,21 +1943,11 @@
         var slot = id + ':t';
         if ((box.width === 0 || box.height === 0) && typeof __read_layout_box === 'function') {
             var slotLaid = __read_layout_box(slot);
-            if (slotLaid) {
-                box.left = Number(slotLaid.left) || 0;
-                box.top = Number(slotLaid.top) || 0;
-                box.width = Number(slotLaid.width) || 0;
-                box.height = Number(slotLaid.height) || 0;
-            }
+            if (slotLaid) Object.assign(box, ocBox4(slotLaid));
         }
         if ((box.width === 0 || box.height === 0) && typeof __text_element_boxes === 'function') {
             var slotInk = (__text_element_boxes(slot, []) || [])[0];
-            if (slotInk) {
-                box.left = Number(slotInk.left) || 0;
-                box.top = Number(slotInk.top) || 0;
-                box.width = Number(slotInk.width) || 0;
-                box.height = Number(slotInk.height) || 0;
-            }
+            if (slotInk) Object.assign(box, ocBox4(slotInk));
         }
         return box;
     }
@@ -2028,20 +2008,13 @@
         }
         return { left: 0, top: 0 };
     }
-    Object.defineProperty(HtmlElement.prototype, 'offsetLeft', {
-        get: function () {
-            var b = boxOf(this);
-            var o = offsetOrigin(this);
-            return Math.round(b.left - (o.left || 0));
-        },
-    });
-    Object.defineProperty(HtmlElement.prototype, 'offsetTop', {
-        get: function () {
-            var b = boxOf(this);
-            var o = offsetOrigin(this);
-            return Math.round(b.top - (o.top || 0));
-        },
-    });
+    function offsetDim(el, axis) {
+        var b = boxOf(el);
+        var o = offsetOrigin(el);
+        return Math.round(b[axis] - (o[axis] || 0));
+    }
+    Object.defineProperty(HtmlElement.prototype, 'offsetLeft', { get: function () { return offsetDim(this, 'left'); } });
+    Object.defineProperty(HtmlElement.prototype, 'offsetTop', { get: function () { return offsetDim(this, 'top'); } });
     function borderBoxFrame(el) {
         var id = el.__payload && el.__payload.id;
         if (!id || typeof __read_style_value !== 'function') return [0, 0];
@@ -2141,6 +2114,16 @@
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;');
     }
+    function openTagOf(el) {
+        var s = '<' + elTag(el);
+        if (el.__payload.className) s += ' class="' + escapeHtmlAttr(el.__payload.className) + '"';
+        if (el.__payload.style) s += ' style="' + escapeHtmlAttr(el.__payload.style) + '"';
+        for (var an in el.__attrs) {
+            if (an === 'id' || an === 'class' || an === 'style') continue;
+            s += ' ' + an + '="' + escapeHtmlAttr(el.__attrs[an]) + '"';
+        }
+        return s;
+    }
     function serializeHtml(el) {
         var s = escapeHtmlText(el.__payload.text || '');
         el.__kids.forEach(function (k) {
@@ -2156,13 +2139,7 @@
                 }
                 var tag = elTag(k);
                 var voidTag = tag === 'br' || tag === 'img' || tag === 'hr' || tag === 'input';
-                s += '<' + tag;
-                if (k.__payload.className) s += ' class="' + escapeHtmlAttr(k.__payload.className) + '"';
-                if (k.__payload.style) s += ' style="' + escapeHtmlAttr(k.__payload.style) + '"';
-                for (var an in k.__attrs) {
-                    if (an === 'id' || an === 'class' || an === 'style') continue;
-                    s += ' ' + an + '="' + escapeHtmlAttr(k.__attrs[an]) + '"';
-                }
+                s += openTagOf(k);
                 if (voidTag) {
                     s += '>';
                     return;
@@ -2235,38 +2212,18 @@
     HtmlElement.prototype.getContext = function (kind) {
         var self = this;
         var k = String(kind).toLowerCase();
-        if (k === 'webgl2' || k === 'webgl' || k === 'experimental-webgl') {
-            if (self.__glCtx) return self.__glCtx;
+        function gpuContext(cacheKey, type) {
+            if (self[cacheKey]) return self[cacheKey];
             if (typeof ctx === 'undefined' || !ctx || typeof ctx.getContext !== 'function') return null;
             var gw = Math.max(1, Number(self.__payload.width) || 300);
             var gh = Math.max(1, Number(self.__payload.height) || 150);
-            self.__glCtx = ctx.getContext(
-                self.__payload.id,
-                k === 'webgl2' ? 'webgl2' : 'webgl',
-                {},
-                gw,
-                gh,
-                0,
-                0
-            );
-            return self.__glCtx;
+            self[cacheKey] = ctx.getContext(self.__payload.id, type, {}, gw, gh, 0, 0);
+            return self[cacheKey];
         }
-        if (k === 'webgpu') {
-            if (self.__wgpuCtx) return self.__wgpuCtx;
-            if (typeof ctx === 'undefined' || !ctx || typeof ctx.getContext !== 'function') return null;
-            var ww = Math.max(1, Number(self.__payload.width) || 300);
-            var wh = Math.max(1, Number(self.__payload.height) || 150);
-            self.__wgpuCtx = ctx.getContext(
-                self.__payload.id,
-                'webgpu',
-                {},
-                ww,
-                wh,
-                0,
-                0
-            );
-            return self.__wgpuCtx;
+        if (k === 'webgl2' || k === 'webgl' || k === 'experimental-webgl') {
+            return gpuContext('__glCtx', k === 'webgl2' ? 'webgl2' : 'webgl');
         }
+        if (k === 'webgpu') return gpuContext('__wgpuCtx', 'webgpu');
         if (k !== '2d') return null;
         if (self.__ctx2d) return self.__ctx2d;
         if (typeof ctx === 'undefined' || !ctx || typeof ctx.getContext !== 'function') return null;
@@ -2370,22 +2327,18 @@
         if (face && typeof face.__ocResetBitmap === 'function') face.__ocResetBitmap();
         htmlOffscreenReset(el);
     }
-    Object.defineProperty(HtmlElement.prototype, 'width', {
-        get: function () { return Number(this.__payload.width) || (this.__payload.type === 'canvas' ? 300 : undefined); },
-        set: function (v) {
-            this.__payload.width = Number(v);
-            resetCanvasBitmap(this);
-            forwardCanvasSurfaceResize(this);
-        },
-    });
-    Object.defineProperty(HtmlElement.prototype, 'height', {
-        get: function () { return Number(this.__payload.height) || (this.__payload.type === 'canvas' ? 150 : undefined); },
-        set: function (v) {
-            this.__payload.height = Number(v);
-            resetCanvasBitmap(this);
-            forwardCanvasSurfaceResize(this);
-        },
-    });
+    function defCanvasDim(key, canvasDefault) {
+        Object.defineProperty(HtmlElement.prototype, key, {
+            get: function () { return Number(this.__payload[key]) || (this.__payload.type === 'canvas' ? canvasDefault : undefined); },
+            set: function (v) {
+                this.__payload[key] = Number(v);
+                resetCanvasBitmap(this);
+                forwardCanvasSurfaceResize(this);
+            },
+        });
+    }
+    defCanvasDim('width', 300);
+    defCanvasDim('height', 150);
     function forwardCanvasSurfaceResize(el) {
         var ctx = el.__wgpuCtx;
         if (ctx && typeof ctx.__ocResize === 'function') {
@@ -2675,6 +2628,15 @@
         function svgValue(name) {
             return svgComputedValue(el, name);
         }
+        function resolveStyleValue(name) {
+            if (id) {
+                var v = readStyle(id, name);
+                if (v !== '') return String(v);
+            }
+            var sv = svgValue(name);
+            if (sv !== '') return sv;
+            return Object.prototype.hasOwnProperty.call(defaults, name) ? defaults[name] : '';
+        }
         return new Proxy({}, {
             get(_t, prop) {
                 if (typeof prop !== 'string') return undefined;
@@ -2682,15 +2644,7 @@
                     return function (name) {
                         var n = String(name);
                         if (n.indexOf('--') === 0) return customValue(n);
-                        if (id) {
-                            var v = readStyle(id, n);
-                            if (v !== '') return String(v);
-                        }
-                        var sv = svgValue(n);
-                        if (sv !== '') return sv;
-                        return Object.prototype.hasOwnProperty.call(defaults, n)
-                            ? defaults[n]
-                            : '';
+                        return resolveStyleValue(n);
                     };
                 }
                 if (prop.indexOf('--') === 0) return customValue(prop);
@@ -2703,18 +2657,7 @@
                         if (snap !== undefined) return snap;
                     }
                 }
-                var __ret;
-                if (id) {
-                    var v = readStyle(id, prop);
-                    if (v !== '') __ret = String(v);
-                }
-                if (__ret === undefined) {
-                    var sv = svgValue(prop);
-                    if (sv !== '') __ret = sv;
-                }
-                if (__ret === undefined) {
-                    __ret = Object.prototype.hasOwnProperty.call(defaults, prop) ? defaults[prop] : '';
-                }
+                var __ret = resolveStyleValue(prop);
                 if (prop === 'opacity' && id && !seekStarted) {
                     (globalThis.__ocOpSnap || (globalThis.__ocOpSnap = {}))[id] = __ret;
                 }
@@ -2836,21 +2779,13 @@
     if (!globalThis.sessionStorage) globalThis.sessionStorage = makeStorage();
 
     if (ocWin) {
-        if (!ocWin.requestAnimationFrame) ocWin.requestAnimationFrame = globalThis.requestAnimationFrame;
-        if (!ocWin.cancelAnimationFrame) ocWin.cancelAnimationFrame = globalThis.cancelAnimationFrame;
-        if (!ocWin.setTimeout) ocWin.setTimeout = globalThis.setTimeout;
-        if (!ocWin.clearTimeout) ocWin.clearTimeout = globalThis.clearTimeout;
-        if (!ocWin.setInterval) ocWin.setInterval = globalThis.setInterval;
-        if (!ocWin.clearInterval) ocWin.clearInterval = globalThis.clearInterval;
-        if (!ocWin.queueMicrotask) ocWin.queueMicrotask = globalThis.queueMicrotask;
-        if (!ocWin.MessageChannel) ocWin.MessageChannel = globalThis.MessageChannel;
-        if (!ocWin.matchMedia) ocWin.matchMedia = globalThis.matchMedia;
-        if (!ocWin.requestIdleCallback) ocWin.requestIdleCallback = globalThis.requestIdleCallback;
-        if (!ocWin.cancelIdleCallback) ocWin.cancelIdleCallback = globalThis.cancelIdleCallback;
-        if (!ocWin.BroadcastChannel) ocWin.BroadcastChannel = globalThis.BroadcastChannel;
+        ['requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout',
+            'setInterval', 'clearInterval', 'queueMicrotask', 'MessageChannel', 'matchMedia',
+            'requestIdleCallback', 'cancelIdleCallback', 'BroadcastChannel',
+            'localStorage', 'sessionStorage'].forEach(function (n) {
+            if (!ocWin[n]) ocWin[n] = globalThis[n];
+        });
         if (!ocWin.self) ocWin.self = ocWin;
-        if (!ocWin.localStorage) ocWin.localStorage = globalThis.localStorage;
-        if (!ocWin.sessionStorage) ocWin.sessionStorage = globalThis.sessionStorage;
         if (!ocWin.reportError) {
             ocWin.reportError = function (e) {
                 var m = e && e.stack || String(e);

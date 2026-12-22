@@ -299,6 +299,18 @@
         var streamId = canvasId;
         var self = Object.create(WebGL2RenderingContext.prototype);
 
+        function emitU16(opcode, v) { var e = new Encoder(2); e.u16(v); emit(streamId, opcode, e.done(opcode)); }
+        function emitH32(opcode, v) { var e = new Encoder(4); e.u32(v); emit(streamId, opcode, e.done(opcode)); }
+        function emitU16U32(opcode, t, v) { var e = new Encoder(6); e.u16(t).u32(v); emit(streamId, opcode, e.done(opcode)); }
+        function emitU32U32(opcode, a, b) { var e = new Encoder(8); e.u32(a).u32(b); emit(streamId, opcode, e.done(opcode)); }
+        function emitU16U16U32(opcode, a, b, c) { var e = new Encoder(8); e.u16(a).u16(b).u32(c); emit(streamId, opcode, e.done(opcode)); }
+        function createRes(opcode, kind) { var id = __gl_alloc_handle(); emitH32(opcode, id); return glRes(kind, id); }
+        function maskBits(mask) {
+            return (mask & GL.COLOR_BUFFER_BIT ? 1 : 0) |
+                (mask & GL.DEPTH_BUFFER_BIT ? 2 : 0) |
+                (mask & GL.STENCIL_BUFFER_BIT ? 4 : 0);
+        }
+
         var programInfo = {};
         var curProgramId = 0;
         var shaderSource = {}; // shader handle → source text
@@ -319,32 +331,16 @@
             var defShader = function (sid) {
                 if (sid === undefined || emittedShaders[sid]) return;
                 emittedShaders[sid] = true;
-                var e0 = new Encoder(6);
-                e0.u16(shaderKind[sid] === 'v' ? GL.VERTEX_SHADER : GL.FRAGMENT_SHADER).u32(sid);
-                emit(streamId, GLOP.SHADER_CREATE, e0.done(GLOP.SHADER_CREATE));
+                emitU16U32(GLOP.SHADER_CREATE, shaderKind[sid] === 'v' ? GL.VERTEX_SHADER : GL.FRAGMENT_SHADER, sid);
                 var range = internString(streamId, shaderSource[sid] || '');
-                var e1 = new Encoder(8);
-                e1.u32(sid).u32(range);
-                emit(streamId, GLOP.SHADER_SOURCE, e1.done(GLOP.SHADER_SOURCE));
-                var e2 = new Encoder(4);
-                e2.u32(sid);
-                emit(streamId, GLOP.COMPILE_SHADER, e2.done(GLOP.COMPILE_SHADER));
+                emitU32U32(GLOP.SHADER_SOURCE, sid, range);
+                emitH32(GLOP.COMPILE_SHADER, sid);
             };
             defShader(sv);
             defShader(sf);
-            var ec = new Encoder(4);
-            ec.u32(pid);
-            emit(streamId, GLOP.PROGRAM_CREATE, ec.done(GLOP.PROGRAM_CREATE));
-            if (sv !== undefined) {
-                var ev = new Encoder(8);
-                ev.u32(pid).u32(sv);
-                emit(streamId, GLOP.PROGRAM_ATTACH, ev.done(GLOP.PROGRAM_ATTACH));
-            }
-            if (sf !== undefined) {
-                var eft = new Encoder(8);
-                eft.u32(pid).u32(sf);
-                emit(streamId, GLOP.PROGRAM_ATTACH, eft.done(GLOP.PROGRAM_ATTACH));
-            }
+            emitH32(GLOP.PROGRAM_CREATE, pid);
+            if (sv !== undefined) emitU32U32(GLOP.PROGRAM_ATTACH, pid, sv);
+            if (sf !== undefined) emitU32U32(GLOP.PROGRAM_ATTACH, pid, sf);
             var binds = attribBinds[pid];
             if (binds) {
                 for (var i = 0; i < binds.length; i++) {
@@ -353,9 +349,7 @@
                     emit(streamId, GLOP.BIND_ATTRIB_LOCATION, eb.done(GLOP.BIND_ATTRIB_LOCATION));
                 }
             }
-            var el = new Encoder(4);
-            el.u32(pid);
-            emit(streamId, GLOP.PROGRAM_LINK, el.done(GLOP.PROGRAM_LINK));
+            emitH32(GLOP.PROGRAM_LINK, pid);
         };
 
         function surfaceSize() {
@@ -379,14 +373,10 @@
                 if (programShaders[curProgramId + ':v'] !== undefined
                     || programShaders[curProgramId + ':f'] !== undefined) {
                     ensureProgramDefined(curProgramId);
-                    var eu = new Encoder(4);
-                    eu.u32(curProgramId);
-                    emit(streamId, GLOP.PROGRAM_USE, eu.done(GLOP.PROGRAM_USE));
+                    emitH32(GLOP.PROGRAM_USE, curProgramId);
                 }
             } else {
-                var eu0 = new Encoder(4);
-                eu0.u32(0xffffffff);
-                emit(streamId, GLOP.PROGRAM_USE, eu0.done(GLOP.PROGRAM_USE));
+                emitH32(GLOP.PROGRAM_USE, 0xffffffff);
             }
         };
         self.__beginFrameStream();
@@ -486,9 +476,7 @@
 
         self.createShader = function (type) {
             var id = __gl_alloc_handle();
-            var e = new Encoder(6);
-            e.u16(type).u32(id);
-            emit(streamId, GLOP.SHADER_CREATE, e.done(GLOP.SHADER_CREATE));
+            emitU16U32(GLOP.SHADER_CREATE, type, id);
             shaderKind[id] = type === GL.VERTEX_SHADER ? 'v' : 'f';
             return glRes('shader', id);
         };
@@ -497,43 +485,24 @@
             var id = resId(shader, 'shaderSource');
             shaderSource[id] = String(source);
             var range = internString(streamId, shaderSource[id]);
-            var e = new Encoder(8);
-            e.u32(id).u32(range);
-            emit(streamId, GLOP.SHADER_SOURCE, e.done(GLOP.SHADER_SOURCE));
+            emitU32U32(GLOP.SHADER_SOURCE, id, range);
         };
 
         self.getShaderSource = function () {
             badToken('getShaderSource', 'sources live in the stream, not in core');
         };
 
-        self.compileShader = function (shader) {
-            var e = new Encoder(4);
-            e.u32(resId(shader, 'compileShader'));
-            emit(streamId, GLOP.COMPILE_SHADER, e.done(GLOP.COMPILE_SHADER));
-        };
+        self.compileShader = function (shader) { emitH32(GLOP.COMPILE_SHADER, resId(shader, 'compileShader')); };
 
-        self.deleteShader = function (shader) {
-            if (!shader) return;
-            var e = new Encoder(4);
-            e.u32(resId(shader, 'deleteShader'));
-            emit(streamId, GLOP.SHADER_DELETE, e.done(GLOP.SHADER_DELETE));
-        };
+        self.deleteShader = function (shader) { if (!shader) return; emitH32(GLOP.SHADER_DELETE, resId(shader, 'deleteShader')); };
 
-        self.createProgram = function () {
-            var id = __gl_alloc_handle();
-            var e = new Encoder(4);
-            e.u32(id);
-            emit(streamId, GLOP.PROGRAM_CREATE, e.done(GLOP.PROGRAM_CREATE));
-            return glRes('program', id);
-        };
+        self.createProgram = function () { return createRes(GLOP.PROGRAM_CREATE, 'program'); };
 
         self.attachShader = function (program, shader) {
             var pid = resId(program, 'attachShader');
             var sid = resId(shader, 'attachShader');
             programShaders[pid + ':' + shaderKind[sid]] = sid;
-            var e = new Encoder(8);
-            e.u32(pid).u32(sid);
-            emit(streamId, GLOP.PROGRAM_ATTACH, e.done(GLOP.PROGRAM_ATTACH));
+            emitU32U32(GLOP.PROGRAM_ATTACH, pid, sid);
         };
 
         self.detachShader = function () {
@@ -542,9 +511,7 @@
 
         self.linkProgram = function (program) {
             var pid = resId(program, 'linkProgram');
-            var e = new Encoder(4);
-            e.u32(pid);
-            emit(streamId, GLOP.PROGRAM_LINK, e.done(GLOP.PROGRAM_LINK));
+            emitH32(GLOP.PROGRAM_LINK, pid);
             var vsSrc = shaderSource[programShaders[pid + ':v']] || '';
             var fsSrc = shaderSource[programShaders[pid + ':f']] || '';
             programInfo[pid] = typeof __opencatGlslReflect === 'function'
@@ -555,18 +522,14 @@
         self.deleteProgram = function (program) {
             if (!program) return;
             var id = resId(program, 'deleteProgram');
-            var e = new Encoder(4);
-            e.u32(id);
-            emit(streamId, GLOP.PROGRAM_DELETE, e.done(GLOP.PROGRAM_DELETE));
+            emitH32(GLOP.PROGRAM_DELETE, id);
             delete programInfo[id];
         };
 
         self.useProgram = function (program) {
             curProgramId = program === null || program === undefined ? 0 : resId(program, 'useProgram');
             ensureProgramDefined(curProgramId);
-            var e = new Encoder(4);
-            e.u32(resId(program, 'useProgram'));
-            emit(streamId, GLOP.PROGRAM_USE, e.done(GLOP.PROGRAM_USE));
+            emitH32(GLOP.PROGRAM_USE, resId(program, 'useProgram'));
         };
 
         self.getShaderParameter = function (shader, pname) {
@@ -623,20 +586,12 @@
         var bufferShadow = Object.create(null);
         var boundBuffers = Object.create(null);
 
-        self.createBuffer = function () {
-            var id = __gl_alloc_handle();
-            var e = new Encoder(4);
-            e.u32(id);
-            emit(streamId, GLOP.BUFFER_CREATE, e.done(GLOP.BUFFER_CREATE));
-            return glRes('buffer', id);
-        };
+        self.createBuffer = function () { return createRes(GLOP.BUFFER_CREATE, 'buffer'); };
 
         self.bindBuffer = function (target, buffer) {
             var id = buffer ? resId(buffer, 'bindBuffer') : NULL_HANDLE();
             boundBuffers[target] = id;
-            var e = new Encoder(6);
-            e.u16(target).u32(id);
-            emit(streamId, GLOP.BUFFER_BIND, e.done(GLOP.BUFFER_BIND));
+            emitU16U32(GLOP.BUFFER_BIND, target, id);
         };
 
         self.bufferData = function (target, srcData, usage) {
@@ -644,9 +599,7 @@
             if (srcData === null || srcData === undefined || typeof srcData === 'number') {
                 var size = srcData >>> 0;
                 if (id !== undefined && id !== NULL_HANDLE()) bufferShadow[id] = { size: size, usage: usage };
-                var e2 = new Encoder(8);
-                e2.u16(target).u16(usage).u32(size);
-                emit(streamId, GLOP.BUFFER_DATA_NULL, e2.done(GLOP.BUFFER_DATA_NULL));
+                emitU16U16U32(GLOP.BUFFER_DATA_NULL, target, usage, size);
                 return;
             }
             var bytes = typedBytes(srcData);
@@ -655,9 +608,7 @@
                 bufferShadow[id] = { bytes: new Uint8Array(bytes), usage: usage };
             }
             var range = intern(streamId, bytes);
-            var e = new Encoder(8);
-            e.u16(target).u16(usage).u32(range);
-            emit(streamId, GLOP.BUFFER_DATA, e.done(GLOP.BUFFER_DATA));
+            emitU16U16U32(GLOP.BUFFER_DATA, target, usage, range);
         };
 
         self.bufferSubData = function (target, dstByteOffset, srcData, srcOffset, length) {
@@ -683,41 +634,22 @@
             }
             entry.bytes.set(src.subarray(from, from + count), dst);
             var range = intern(streamId, entry.bytes);
-            var e = new Encoder(8);
-            e.u16(target).u16(entry.usage).u32(range);
-            emit(streamId, GLOP.BUFFER_DATA, e.done(GLOP.BUFFER_DATA));
+            emitU16U16U32(GLOP.BUFFER_DATA, target, entry.usage, range);
         };
 
         self.deleteBuffer = function (buffer) {
             if (!buffer) return;
             var id = resId(buffer, 'deleteBuffer');
             delete bufferShadow[id];
-            var e = new Encoder(4);
-            e.u32(id);
-            emit(streamId, GLOP.BUFFER_DELETE, e.done(GLOP.BUFFER_DELETE));
+            emitH32(GLOP.BUFFER_DELETE, id);
         };
 
 
-        self.createSampler = function () {
-            var id = __gl_alloc_handle();
-            var e = new Encoder(4);
-            e.u32(id);
-            emit(streamId, GLOP.SAMPLER_CREATE, e.done(GLOP.SAMPLER_CREATE));
-            return glRes('sampler', id);
-        };
+        self.createSampler = function () { return createRes(GLOP.SAMPLER_CREATE, 'sampler'); };
 
-        self.deleteSampler = function (sampler) {
-            if (!sampler) return;
-            var e = new Encoder(4);
-            e.u32(resId(sampler, 'deleteSampler'));
-            emit(streamId, GLOP.SAMPLER_DELETE, e.done(GLOP.SAMPLER_DELETE));
-        };
+        self.deleteSampler = function (sampler) { if (!sampler) return; emitH32(GLOP.SAMPLER_DELETE, resId(sampler, 'deleteSampler')); };
 
-        self.bindSampler = function (unit, sampler) {
-            var e = new Encoder(8);
-            e.u32(unit >>> 0).u32(sampler ? resId(sampler, 'bindSampler') : NULL_HANDLE());
-            emit(streamId, GLOP.SAMPLER_BIND, e.done(GLOP.SAMPLER_BIND));
-        };
+        self.bindSampler = function (unit, sampler) { emitU32U32(GLOP.SAMPLER_BIND, unit >>> 0, sampler ? resId(sampler, 'bindSampler') : NULL_HANDLE()); };
 
         self.samplerParameteri = function (sampler, pname, value) {
             var e = new Encoder(10);
@@ -847,26 +779,11 @@
         };
 
 
-        self.createVertexArray = function () {
-            var id = __gl_alloc_handle();
-            var e = new Encoder(4);
-            e.u32(id);
-            emit(streamId, GLOP.VAO_CREATE, e.done(GLOP.VAO_CREATE));
-            return glRes('vao', id);
-        };
+        self.createVertexArray = function () { return createRes(GLOP.VAO_CREATE, 'vao'); };
 
-        self.bindVertexArray = function (vao) {
-            var e = new Encoder(4);
-            e.u32(vao ? resId(vao, 'bindVertexArray') : NULL_HANDLE());
-            emit(streamId, GLOP.VAO_BIND, e.done(GLOP.VAO_BIND));
-        };
+        self.bindVertexArray = function (vao) { emitH32(GLOP.VAO_BIND, vao ? resId(vao, 'bindVertexArray') : NULL_HANDLE()); };
 
-        self.deleteVertexArray = function (vao) {
-            if (!vao) return;
-            var e = new Encoder(4);
-            e.u32(resId(vao, 'deleteVertexArray'));
-            emit(streamId, GLOP.VAO_DELETE, e.done(GLOP.VAO_DELETE));
-        };
+        self.deleteVertexArray = function (vao) { if (!vao) return; emitH32(GLOP.VAO_DELETE, resId(vao, 'deleteVertexArray')); };
 
 
         function skipBadAttrib(nameOrIndex) {
@@ -935,46 +852,20 @@
             badToken(api, 'not a uniform location');
         }
 
-        self.uniform1f = function (loc, x) {
-            var name = uniName(loc, 'uniform1f');
+        function emitUniform(opcode, size, loc, api, fill) {
+            var name = uniName(loc, api);
             if (name === null) return;
-            var range = internString(streamId, name);
-            var e = new Encoder(8);
-            e.u32(range).f32(x);
-            emit(streamId, GLOP.UNIFORM_1F, e.done(GLOP.UNIFORM_1F));
-        };
-        self.uniform2f = function (loc, x, y) {
-            var name = uniName(loc, 'uniform2f');
-            if (name === null) return;
-            var range = internString(streamId, name);
-            var e = new Encoder(12);
-            e.u32(range).f32(x).f32(y);
-            emit(streamId, GLOP.UNIFORM_2F, e.done(GLOP.UNIFORM_2F));
-        };
-        self.uniform3f = function (loc, x, y, z) {
-            var name = uniName(loc, 'uniform3f');
-            if (name === null) return;
-            var range = internString(streamId, name);
-            var e = new Encoder(16);
-            e.u32(range).f32(x).f32(y).f32(z);
-            emit(streamId, GLOP.UNIFORM_3F, e.done(GLOP.UNIFORM_3F));
-        };
-        self.uniform4f = function (loc, x, y, z, w) {
-            var name = uniName(loc, 'uniform4f');
-            if (name === null) return;
-            var range = internString(streamId, name);
-            var e = new Encoder(20);
-            e.u32(range).f32(x).f32(y).f32(z).f32(w);
-            emit(streamId, GLOP.UNIFORM_4F, e.done(GLOP.UNIFORM_4F));
-        };
-        self.uniform1i = function (loc, v) {
-            var name = uniName(loc, 'uniform1i');
-            if (name === null) return;
-            var range = internString(streamId, name);
-            var e = new Encoder(8);
-            e.u32(range).i32(v);
-            emit(streamId, GLOP.UNIFORM_1I, e.done(GLOP.UNIFORM_1I));
-        };
+            var e = new Encoder(size);
+            e.u32(internString(streamId, name));
+            fill(e);
+            emit(streamId, opcode, e.done(opcode));
+        }
+
+        self.uniform1f = function (loc, x) { emitUniform(GLOP.UNIFORM_1F, 8, loc, 'uniform1f', function (e) { e.f32(x); }); };
+        self.uniform2f = function (loc, x, y) { emitUniform(GLOP.UNIFORM_2F, 12, loc, 'uniform2f', function (e) { e.f32(x).f32(y); }); };
+        self.uniform3f = function (loc, x, y, z) { emitUniform(GLOP.UNIFORM_3F, 16, loc, 'uniform3f', function (e) { e.f32(x).f32(y).f32(z); }); };
+        self.uniform4f = function (loc, x, y, z, w) { emitUniform(GLOP.UNIFORM_4F, 20, loc, 'uniform4f', function (e) { e.f32(x).f32(y).f32(z).f32(w); }); };
+        self.uniform1i = function (loc, v) { emitUniform(GLOP.UNIFORM_1I, 8, loc, 'uniform1i', function (e) { e.i32(v); }); };
 
         self.uniform2i = function (loc, x, y) {
             var name = uniName(loc, 'uniform2i');
@@ -1121,20 +1012,9 @@
         };
 
 
-        self.createTexture = function () {
-            var id = __gl_alloc_handle();
-            var e = new Encoder(4);
-            e.u32(id);
-            emit(streamId, GLOP.TEXTURE_CREATE, e.done(GLOP.TEXTURE_CREATE));
-            return glRes('texture', id);
-        };
+        self.createTexture = function () { return createRes(GLOP.TEXTURE_CREATE, 'texture'); };
 
-        self.deleteTexture = function (texture) {
-            if (!texture) return;
-            var e = new Encoder(4);
-            e.u32(resId(texture, 'deleteTexture'));
-            emit(streamId, GLOP.TEXTURE_DELETE, e.done(GLOP.TEXTURE_DELETE));
-        };
+        self.deleteTexture = function (texture) { if (!texture) return; emitH32(GLOP.TEXTURE_DELETE, resId(texture, 'deleteTexture')); };
 
         self.activeTexture = function (unit) {
             var idx = unit - GL.TEXTURE0;
@@ -1143,11 +1023,7 @@
             emit(streamId, GLOP.TEXTURE_ACTIVE, e.done(GLOP.TEXTURE_ACTIVE));
         };
 
-        self.bindTexture = function (target, texture) {
-            var e = new Encoder(6);
-            e.u16(target).u32(texture ? resId(texture, 'bindTexture') : NULL_HANDLE());
-            emit(streamId, GLOP.TEXTURE_BIND, e.done(GLOP.TEXTURE_BIND));
-        };
+        self.bindTexture = function (target, texture) { emitU16U32(GLOP.TEXTURE_BIND, target, texture ? resId(texture, 'bindTexture') : NULL_HANDLE()); };
 
         self.texParameteri = function (target, pname, value) {
             var e = new Encoder(8);
@@ -1270,11 +1146,7 @@
         };
         self.compressedTexSubImage2D = self.compressedTexImage2D;
 
-        self.generateMipmap = function (target) {
-            var e = new Encoder(2);
-            e.u16(target);
-            emit(streamId, GLOP.GENERATE_MIPMAP, e.done(GLOP.GENERATE_MIPMAP));
-        };
+        self.generateMipmap = function (target) { emitU16(GLOP.GENERATE_MIPMAP, target); };
 
         self.pixelStorei = function (pname, value) {
             var e = new Encoder(6);
@@ -1283,26 +1155,11 @@
         };
 
 
-        self.createFramebuffer = function () {
-            var id = __gl_alloc_handle();
-            var e = new Encoder(4);
-            e.u32(id);
-            emit(streamId, GLOP.FRAMEBUFFER_CREATE, e.done(GLOP.FRAMEBUFFER_CREATE));
-            return glRes('fbo', id);
-        };
+        self.createFramebuffer = function () { return createRes(GLOP.FRAMEBUFFER_CREATE, 'fbo'); };
 
-        self.deleteFramebuffer = function (fbo) {
-            if (!fbo) return;
-            var e = new Encoder(4);
-            e.u32(resId(fbo, 'deleteFramebuffer'));
-            emit(streamId, GLOP.FRAMEBUFFER_DELETE, e.done(GLOP.FRAMEBUFFER_DELETE));
-        };
+        self.deleteFramebuffer = function (fbo) { if (!fbo) return; emitH32(GLOP.FRAMEBUFFER_DELETE, resId(fbo, 'deleteFramebuffer')); };
 
-        self.bindFramebuffer = function (target, framebuffer) {
-            var e = new Encoder(6);
-            e.u16(target).u32(framebuffer ? resId(framebuffer, 'bindFramebuffer') : NULL_HANDLE());
-            emit(streamId, GLOP.BIND_FRAMEBUFFER, e.done(GLOP.BIND_FRAMEBUFFER));
-        };
+        self.bindFramebuffer = function (target, framebuffer) { emitU16U32(GLOP.BIND_FRAMEBUFFER, target, framebuffer ? resId(framebuffer, 'bindFramebuffer') : NULL_HANDLE()); };
 
         self.framebufferTexture2D = function (target, attachment, textarget, texture, level) {
             var e = new Encoder(14);
@@ -1315,32 +1172,17 @@
         };
 
         self.framebufferRenderbuffer = function (target, attachment, renderbuffertarget, renderbuffer) {
-            var e = new Encoder(8);
-            e.u16(target).u16(attachment).u32(renderbuffer ? resId(renderbuffer, 'framebufferRenderbuffer') : NULL_HANDLE());
-            emit(streamId, GLOP.FRAMEBUFFER_RENDERBUFFER, e.done(GLOP.FRAMEBUFFER_RENDERBUFFER));
+            emitU16U16U32(GLOP.FRAMEBUFFER_RENDERBUFFER, target, attachment, renderbuffer ? resId(renderbuffer, 'framebufferRenderbuffer') : NULL_HANDLE());
         };
-        self.createRenderbuffer = function () {
-            var id = __gl_alloc_handle();
-            var e = new Encoder(4);
-            e.u32(id);
-            emit(streamId, GLOP.RENDERBUFFER_CREATE, e.done(GLOP.RENDERBUFFER_CREATE));
-            return glRes('renderbuffer', id);
-        };
-        self.bindRenderbuffer = function (target, renderbuffer) {
-            var e = new Encoder(6);
-            e.u16(target).u32(resId(renderbuffer, 'bindRenderbuffer'));
-            emit(streamId, GLOP.BIND_RENDERBUFFER, e.done(GLOP.BIND_RENDERBUFFER));
-        };
+        self.createRenderbuffer = function () { return createRes(GLOP.RENDERBUFFER_CREATE, 'renderbuffer'); };
+        self.bindRenderbuffer = function (target, renderbuffer) { emitU16U32(GLOP.BIND_RENDERBUFFER, target, resId(renderbuffer, 'bindRenderbuffer')); };
         self.renderbufferStorage = function (target, internalformat, width, height) {
             var e = new Encoder(16);
             e.u32(0).i32(internalformat).u32(width).u32(height);
             emit(streamId, GLOP.RENDERBUFFER_STORAGE, e.done(GLOP.RENDERBUFFER_STORAGE));
         };
         self.blitFramebuffer = function (sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter) {
-            var bits =
-                (mask & GL.COLOR_BUFFER_BIT ? 1 : 0) |
-                (mask & GL.DEPTH_BUFFER_BIT ? 2 : 0) |
-                (mask & GL.STENCIL_BUFFER_BIT ? 4 : 0);
+            var bits = maskBits(mask);
             var e = new Encoder(36);
             e.i32(sx0).i32(sy0).i32(sx1).i32(sy1)
                 .i32(dx0).i32(dy0).i32(dx1).i32(dy1);
@@ -1368,34 +1210,20 @@
         };
 
         self.clear = function (mask) {
-            var bits =
-                (mask & GL.COLOR_BUFFER_BIT ? 1 : 0) |
-                (mask & GL.DEPTH_BUFFER_BIT ? 2 : 0) |
-                (mask & GL.STENCIL_BUFFER_BIT ? 4 : 0);
             var e = new Encoder(1);
-            e.u8(bits);
+            e.u8(maskBits(mask));
             emit(streamId, GLOP.CLEAR, e.done(GLOP.CLEAR));
         };
 
         self.enable = function (cap) {
             if (cap === 0x0be2) globalThis.__ocCurBlend = 1;
             if (cap === 0x0b71) globalThis.__ocCurDepth = 1;
-            var e = new Encoder(2);
-            e.u16(cap);
-            emit(streamId, GLOP.ENABLE, e.done(GLOP.ENABLE));
+            emitU16(GLOP.ENABLE, cap);
         };
 
-        self.disable = function (cap) {
-            var e = new Encoder(2);
-            e.u16(cap);
-            emit(streamId, GLOP.DISABLE, e.done(GLOP.DISABLE));
-        };
+        self.disable = function (cap) { emitU16(GLOP.DISABLE, cap); };
 
-        self.depthFunc = function (func) {
-            var e = new Encoder(2);
-            e.u16(func);
-            emit(streamId, GLOP.DEPTH_FUNC, e.done(GLOP.DEPTH_FUNC));
-        };
+        self.depthFunc = function (func) { emitU16(GLOP.DEPTH_FUNC, func); };
 
         self.colorMask = function (r, g, b, a) {
             var e = new Encoder(4);
@@ -1430,11 +1258,7 @@
             emit(streamId, GLOP.BLEND_EQUATION_SEPARATE, e.done(GLOP.BLEND_EQUATION_SEPARATE));
         };
 
-        self.blendEquation = function (mode) {
-            var e = new Encoder(2);
-            e.u16(mode);
-            emit(streamId, GLOP.BLEND_EQUATION, e.done(GLOP.BLEND_EQUATION));
-        };
+        self.blendEquation = function (mode) { emitU16(GLOP.BLEND_EQUATION, mode); };
 
         self.blendColor = function (r, g, b, a) {
             var e = new Encoder(16);
@@ -1442,17 +1266,9 @@
             emit(streamId, GLOP.BLEND_COLOR, e.done(GLOP.BLEND_COLOR));
         };
 
-        self.cullFace = function (mode) {
-            var e = new Encoder(2);
-            e.u16(mode);
-            emit(streamId, GLOP.CULL_FACE, e.done(GLOP.CULL_FACE));
-        };
+        self.cullFace = function (mode) { emitU16(GLOP.CULL_FACE, mode); };
 
-        self.frontFace = function (mode) {
-            var e = new Encoder(2);
-            e.u16(mode);
-            emit(streamId, GLOP.FRONT_FACE, e.done(GLOP.FRONT_FACE));
-        };
+        self.frontFace = function (mode) { emitU16(GLOP.FRONT_FACE, mode); };
 
         self.clearDepth = function (d) {
             var e = new Encoder(4);
@@ -1487,11 +1303,7 @@
             e.u16(sfail).u16(dpfail).u16(dppass);
             emit(streamId, GLOP.STENCIL_OP, e.done(GLOP.STENCIL_OP));
         };
-        self.stencilMask = function (mask) {
-            var e = new Encoder(4);
-            e.u32(mask >>> 0);
-            emit(streamId, GLOP.STENCIL_MASK, e.done(GLOP.STENCIL_MASK));
-        };
+        self.stencilMask = function (mask) { emitH32(GLOP.STENCIL_MASK, mask >>> 0); };
         self.hint = function () {};
         self.lineWidth = function () {};
 

@@ -1,6 +1,6 @@
 # HyperFrames 与 OpenCat 渲染耗时及画质对比
 
-日期：2026-12-22。OpenCat 提交：core `ea2f896f`（r61；fallback 字体目录元数据跨进程磁盘缓存，交错复测启动 open -4.8%、约省 15 ms/进程 parse，24 项 48 段输出与 r60 逐字节相同，见 2.14。此前 r60 core `678f2135`、`c14e91c6` gsap innerText 补间路由修复与内联 SVG `filter: url(#id)` 各向异性模糊、r59 core `4ed4c245` font-variant-numeric 塑形、r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+日期：2026-12-22。OpenCat 提交：core `ea2f896f`（r61；fallback 字体目录元数据跨进程磁盘缓存，交错复测启动 open -4.8%、约省 15 ms/进程 parse，24 项 48 段输出与 r60 逐字节相同，见 2.14；r62 为无代码改动的诊断轮，inspector-launch halftone 点阵对齐变体实验负结果、代码保留 r61，见 2.15。此前 r60 core `678f2135`、`c14e91c6` gsap innerText 补间路由修复与内联 SVG `filter: url(#id)` 各向异性模糊、r59 core `4ed4c245` font-variant-numeric 塑形、r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
 
 ## 1. 测试范围与方法
 
@@ -277,6 +277,31 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 
 **残余与边界：** 指纹按路径排序，与 `read_dir` 枚举顺序无关；目录列表顺序不同则缓存文件名不同（各自成条目，仍正确）。非 UTF-8 路径经 `to_string_lossy`，极端情况下不同路径可映射同一字符串，失配时回退扫描、像素不变。字体文件内容变而大小/mtime 不变检测不到（与构建系统指纹同取舍）。缓存文件约 32 KB（156 文件/179 face）。
 
+### 2.15 r62 诊断：inspector-launch halftone 点阵对齐变体实验（无代码改动，负结果）
+
+本轮只跑受控实验，不改代码。目标对象：inspector-launch 段 660:690 的 halftone 点阵差异。该 canvas backing 1600x1220、CSS 4320x3300，`drawHalftone` 每帧约 7 万个全圆 arc（每点 rgba 颜色/alpha 各异），context2d 把全圆 arc 批为 `FillOvalBatch`，canvas_lower 降为 FillPattern tile + Linear 采样放大合成。帧 15 窗口外（无 UI 窗口遮挡的 halftone 区域）基线：CPU-HF MAE 2.027、GPU-HF 2.190、CPU-GPU 1.920；整段 vs HF：CPU MAE 2.119/PSNR 37.937/SSIM 0.97943，GPU 2.175/37.701/0.97841。基线 A 复跑输出与 r61 逐字节相同。
+
+**变体与结果（每个变体单独构建，渲染 inspector CPU+GPU 660:690，与 HF 基线对比；窗口外 MAE 取帧 15）：**
+
+| 变体 | FillOvalBatch 光栅化 | CPU 帧15 窗口外 | GPU 帧15 窗口外 | 判定 |
+| --- | --- | ---: | ---: | --- |
+| A 基线 | CPU draw_oval；GPU 且 rx≤1.75 走 4 段三次贝塞尔 draw_path | 2.027 | 2.190 | 现状 |
+| B | CPU+GPU 统一 4 段三次贝塞尔 draw_path | 2.231 | 2.190（与 A 逐字节同） | CPU 回退，否决 |
+| C | CPU+GPU 统一 Skia `Path::add_oval` + draw_path | 2.027（与 A 逐字节同） | 2.778 | GPU 回退，否决 |
+| E | CPU+GPU 统一 draw_oval（回退 c8179646） | 2.027（与 A 逐字节同） | 2.778（与 C 逐字节同） | GPU 回退，否决 |
+| C2 | 仅 GPU 去 ≤1.75 阈值（全尺寸贝塞尔） | 同 A | 同 A（B 的 GPU 输出与 A 逐字节同，证明本段无 rx>1.75 的点） | 本段无变化，否决 |
+| D | batchColor alpha 取整改截断（context2d.js 与 omp/protocol.rs 两份同步） | 2.016 | 2.186 | 噪声级，否决 |
+
+D 的整段指标：CPU MAE 2.119→2.110、PSNR 37.937→37.952；GPU MAE 2.175→2.176、PSNR 37.701→37.694、SSIM 0.97841→0.97837。改善与回退同在 ±0.015 量级，不满足"明确改善"门槛。
+
+**发现一：CPU 与 GPU 的路径优劣次序相反。** CPU 上 draw_oval 优于贝塞尔（2.027 vs 2.231）；GPU 上贝塞尔优于 draw_oval（2.190 vs 2.778）。GPU 的 draw_oval 对小椭圆覆盖不足（c8179646 引入贝塞尔分支的动机），GPU 贝塞尔补偿了该损失；CPU 的 draw_oval 更接近 HF。现有按腿分裂（CPU draw_oval、GPU 小椭圆贝塞尔）已是路径变体中两腿各自的最优组合，向任一方向统一都会使一腿回退。另测得 Skia 内部表示关系：CPU 上 `add_oval` 路径与 `draw_oval` 输出逐字节相同，GPU 上二者亦逐字节相同。
+
+**发现二：窗口外残差约 2 MAE 非椭圆路径选择主因。** 符号分解：帧 15 窗口外 CPU-HF 带 +0.69/+0.93/+0.67（RGB）系统性亮度偏置，GPU-HF +0.28/+0.48/+0.31；窗口内（无 halftone）区域 CPU 偏置 −0.60/+0.65/−0.17、GPU −1.58/−0.32/−1.20，且窗口内 CPU-GPU 亦差 1.4-1.6 MAE。残差为点覆盖/形状表示差异（Chrome 的 arc 路径表示）、放大采样与全局滤镜等多因素复合，本轮变体中无单一最小改动能收敛。
+
+**发现三：颜色解析逻辑存在两份副本。** halftone 点所在 `@omp parallel for` 循环走 omp/protocol.rs 内嵌 worker 脚本的 `__ocBatchColor` 副本；只改 context2d.js 的 batchColor 时 inspector 输出逐字节不变（首次 D 实验因此无效）。任何取整/解析改动必须两处同步，本轮记录该重复点，不改。
+
+**回退验证：** 全部实验改动恢复后，24 项目 × 48 段全量复跑与 r61 逐字节相同（48/48 MD5 一致，`out/prof/r62_verify/`）。本轮不提交代码改动，保留 r61 基线；halftone 残差归因留待后续轮次引入 Chrome arc 表示与放大采样受控实验后再评估。实验证据（指标脚本、各变体 mp4、帧 15 点阵放大裁剪）位于 `out/prof/r62_diag/`。
+
 ## 3. 画质对比
 
 ### 3.1 OpenCat 与 HyperFrames 正常渲染的差异
@@ -376,6 +401,7 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 - OpenCat GPU 硬腿对 WebGL 与高分辨率项目收益最大。OpenCat CPU 软腿在小尺寸项目中启动更轻。
 - HyperFrames 的 `--no-browser-gpu` 在本机未改变像素输出。23 个成功项目的 HF-normal 与 HF-soft 输出逐字节相同。
 - OpenCat 两条腿相对 HF-normal 的平均 SSIM 分别为 0.9900 和 0.9898。相对 SWGL 参考，HF-normal 略近，OpenCat CPU/GPU 平均 SSIM 分别为 0.9840 和 0.9838。
+- r62 诊断（无代码改动）：inspector-launch halftone 点阵 `FillOvalBatch` 光栅化路径受控变体实验（统一贝塞尔、统一 `add_oval`、统一 draw_oval、GPU 去阈值、alpha 截断），均无净收益。CPU 偏好 draw_oval、GPU 偏好三次贝塞尔，现有按腿分裂为两腿各自最优；任一方向统一使一腿回退（CPU 窗口外 2.03→2.23 或 GPU 2.19→2.78）。窗口外残差约 2 MAE 含 +0.7~0.9/通道系统性亮度偏置，归因为点覆盖表示、放大采样与全局滤镜复合，无最小修复收敛；另发现颜色解析在 context2d.js 与 omp/protocol.rs 存在两份副本（`@omp` 并行循环走后者），改动须同步。回退实验代码后全量 48 段与 r61 逐字节相同（48/48 MD5）。详见 2.15。
 - r61（core `ea2f896f`）把 r57 的 fallback 字体目录扫描缓存扩展到跨进程：进程缓存未命中时读/写 `~/.opencat/cache/fontdirs-<指纹哈希>.json`（目录列表 + 字体文件路径/大小/mtime 指纹，确定性哈希命名，临时文件 + rename 原子写，任何失配/损坏回退扫描重建），命中按原序重建 FaceInfo（懒 mmap，不提前读字体字节）。24 项 48 段输出与 r60 逐字节相同（MD5 48/48 一致），失效测试（损坏/篡改指纹/重命名字体文件）均正确回退重建、渲染不变。公平交错复测：启动 open -4.8%（合计 15416→14682 ms，约 321→306 ms/项）、parse -5.4%，每进程省约 15 ms；r57 后单次 `load_fonts_dir` 实测约 25-35 ms，低于此前 100 ms 口径。全量单次 wall 差异由 liquid CPU 首帧 SwiftShader 方差与 vfx GPU base 离群主导，启动收益在全量计时中不可分辨。任务 B 诊断：warm frame meas≈191 ms × 108 为 driver 首 tick style 写与几何读交错的一次性 reflow 成本（稳态帧 meas=0，复用层已生效，约占该项 wall 3%），首帧 draw 为管线初始化固有成本，warm frame 机制已将其移出段帧，r55 已否决异步 readback，均记录不改。详见 2.14。
 - r57（core `5d8e7fc1`、engine `8e46e471`）优化启动固定成本：core 进程级缓存系统 fallback 字体目录扫描（消除 engine 解析阶段与 core prepare 阶段对同批目录的重复 `load_fonts_dir`），engine 视频内禀宽高探测改 `MediaSource::open` 流式读取（消除整文件读取与 Vec 拷贝）。24 项 48 段输出与 r52 逐字节相同（MD5 48/48 一致），无画质变化。公平交错复测（单段 1 帧、base/mod 相邻、3 次中位数）：启动 open 阶段 -11.9%（约 346→305 ms/项），其中 probe_insert -61.9%（字体重复扫描消除为主）、parse -3.7%（视频流式探测）；CPU 与 GPU 腿降幅一致，此前先后串行 CPU 腿 open +89% 为暖缓存假象。帧渲染编码逐字节不变，全量总耗时降幅等于 open 降幅（约 41 ms/项），对 r52 基线约 CPU -1.0%、GPU -1.8%、合计 -1.3%。详见 2.10。
 - r53（engine `cb485547`）移除 `execute_render` 中 `take_prev` 后冗余的 `make_current` 调用（一行清理）。24 项 48 段输出与 r52 逐字节相同（MD5 一致），无画质变化。全量复测 CPU 97.45 s（对 r52 -0.3%）、GPU 55.35 s（+0.5%）（24 项口径），在单次测量噪声内。性能探测（`out/prof/r53_diag/`）：启动 open 阶段平均约 343 ms/项（parse 约 275 ms、probe_insert 约 104 ms）；liquid-brand-refraction CPU 腿首帧 SwiftShader shader 编译/readback 约 23.5 s、后续约 0.7 s/帧；variables-launch GPU 腿编码 eofdrain 约 778 ms；inspector-launch GPU 腿 FPpat 约 715 ms/31 帧。本轮只保留一行冗余调用删除，探测结论留待后续轮次。详见 2.8。
@@ -388,4 +414,4 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 - 本轮每项单次测量，未做多轮重复置信区间。机器温度、磁盘缓存和后台进程会带来小幅波动；跨轮次耗时对比以同条件复测为准。
 - HyperFrames 版本差异：本次使用本机缓存 v0.9.72。`liquid-brand-refraction` 的 `package.json` 固定 `0.7.94`；版本差异可能影响该项目的文件服务和 Three.js 加载。
 
-原始数据：计时位于 `out/prof/r52_compare/results.json`（直接 shell 串行干净测量），画质指标位于 `out/prof/r52_compare/`（`metrics_pair.json`、`metrics_ref.json`、`summary.json`）；r53 计时复测位于 `out/prof/r53_compare/results.json`，性能探测证据位于 `out/prof/r53_diag/`；r57 公平交错计时与 MD5 证据位于 `out/prof/r57_diag/interleave/`、先后串行全量对比位于 `out/prof/r57_compare/`；r61 全量套件与 base 复测位于 `out/prof/r61_compare/`、`out/prof/r61_compare_base/`（各 `results.json`，48 段 MD5 与 r60 一致），公平交错计时与缓存失效测试证据位于 `out/prof/r61_diag/`（`interleave/samples.json`）；诊断与判别实验证据位于 `out/prof/r52_diag/`；上一轮基线位于 `out/prof/r51_compare/`，HF 画质基线复用 `out/prof/r28_compare/mp4/hf_gpu/`。这些数据未纳入 Git。
+原始数据：计时位于 `out/prof/r52_compare/results.json`（直接 shell 串行干净测量），画质指标位于 `out/prof/r52_compare/`（`metrics_pair.json`、`metrics_ref.json`、`summary.json`）；r53 计时复测位于 `out/prof/r53_compare/results.json`，性能探测证据位于 `out/prof/r53_diag/`；r57 公平交错计时与 MD5 证据位于 `out/prof/r57_diag/interleave/`、先后串行全量对比位于 `out/prof/r57_compare/`；r61 全量套件与 base 复测位于 `out/prof/r61_compare/`、`out/prof/r61_compare_base/`（各 `results.json`，48 段 MD5 与 r60 一致），公平交错计时与缓存失效测试证据位于 `out/prof/r61_diag/`（`interleave/samples.json`）；r62 变体实验证据位于 `out/prof/r62_diag/`（`metrics_diag.py`、base/b/c/d/e 各变体段 mp4 与帧 15 点阵放大裁剪），回退后全量验证位于 `out/prof/r62_verify/`（48/48 MD5 与 r61 一致）；诊断与判别实验证据位于 `out/prof/r52_diag/`；上一轮基线位于 `out/prof/r51_compare/`，HF 画质基线复用 `out/prof/r28_compare/mp4/hf_gpu/`。这些数据未纳入 Git。

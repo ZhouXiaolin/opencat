@@ -1,6 +1,6 @@
 # HyperFrames 与 OpenCat 渲染耗时及画质对比
 
-日期：2026-12-22。OpenCat 提交：`4ed4c245`（core）（r59；font-variant-numeric tabular-nums 与 font-feature-settings 塑形支持，heygen-01-ui-sting 段 CPU MAE 2.096→1.865、GPU 2.137→1.909，见 2.12。此前 r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+日期：2026-12-22。OpenCat 提交：core `678f2135`、core `c14e91c6`（r60；gsap innerText 补间路由修复与内联 SVG `filter: url(#id)` 各向异性模糊，heygen-01-ui-sting 段 CPU MAE 1.865→1.835、GPU 1.909→1.879，见 2.13。此前 r59 core `4ed4c245` font-variant-numeric 塑形、r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
 
 ## 1. 测试范围与方法
 
@@ -235,6 +235,20 @@ OpenCat 在 24 个项目上全部成功。计入 `claude-paper-launch` 后，Ope
 **B（`filter: url(#vsmear)`）诊断与未采用：** `#d-tail` 的 `filter: url(#vsmear)` 引用内联 SVG `<filter><feGaussianBlur stdDeviation="0 2.1">`（纵向各向异性模糊）。lightningcss 将其解析为 `Filter::Url`，`filter_list_to_css_filter` 直接丢弃；解析器亦无 `<filter>` defs 收集逻辑。支持需：收集内联 SVG filter defs 建 id 注册表、把注册表传入 CSS 求值、`CssFilterOp` 扩展各向异性 sigma_x/sigma_y（渲染端 `ImageFilterSpec::Blur` 已支持各向异性）。该改动横切 DOM 解析→CSS 级联→样式，`CssFilterOp` 被 Hash/序列化广泛引用，全量回退风险不可控，且视觉收益仅为尾字纵向柔化，本轮不采用；r59 尾字仍无模糊（HF 有），为 heygen-01 的主要残余差异。
 
 **遗留：** 部分帧（如帧 5）OpenCat `#d-amt` 文本内容与 HF 不一致（多出一个数字字符），为既有问题（r58 同样），与本轮字体特性改动无关，未处理。
+
+### 2.13 r60 改动：gsap innerText 补间路由修复与内联 SVG filter 各向异性模糊（r59 → r60）
+
+本轮只改 core（`678f2135`、`c14e91c6`）。收敛 heygen-01-ui-sting 段 147:177 的两处差异：帧 5 数字串多字符（r59 遗留）与 `#d-tail` 尾字缺纵向模糊（2.12 中诊断未采用，本轮实现）。
+
+**A 根因（core `678f2135`）：** gsap CSSPlugin 以 `p in style` 选择补间路径；真实浏览器对 `innerText` 返回 false，走 `_addComplexStringPropTween`（无单位后缀逻辑）。OpenCat 的 style 代理 `has()` 恒真，且 `_checkPropPrefix` 还会探测 `WebkitInnerText` 变体，导致改走 CSS 路径：起始 token 前导零（"04" 等）被 `parseFloat` 后误判为单位后缀，并追加到结束串末尾，补间结束值被污染（"1,17"→"1,174"），帧 152 渲染出 "5,1416"（宽 176px vs HF 143px）。证据链：OC_TRACE_JS 的 `[tc-set]` 写入长度异常 → gsap 缓存副本插桩确认 `[ace2]` 入口正确而 `_renderComplexString` 的结束串已污染 → 对照浏览器 `in` 语义定位路由分叉。修复：`has()` 小写去厂商前缀后排除 `innerText`/`textContent`。修复后帧 152 数字串宽 144px = HF，tc-set 写入 108 次、无 WebkitInnerText 误路由。
+
+**B 改动（core `c14e91c6`）：** extract 解析树后扫描 `svg` inline 标记，收集 `<filter id>` 内首个 `<feGaussianBlur stdDeviation>`（标签与属性大小写不敏感，支持单值与 `sx sy`）建 id→(sx, sy) 注册表；`EvalContext` 由 Copy 改 Clone 并携带注册表（无 defs 的项目注册表为 None，行为不变），`filter_list_to_css_filter` 将 `Filter::Url(#id)` 映射为各向异性 blur op；`CssFilterOp` 增加 `sy: Option<f32>`（构造、Hash、is_identity 同步），`css_filter_image_filter` 以 `sy` 作 sigma_y（渲染端 `ImageFilterSpec::Blur` 原生支持各向异性）。filter 区域百分比（x/y/width/height）未实现：溢出受 layer bounds 约束，本例纵向 sigma 2.1 的柔化落在 bounds 内，与 HF 目视一致。
+
+**逐帧/全量验证（段 vs HF，本轮统一逐帧统计口径）：** heygen-01-ui-sting 147:177：CPU MAE 1.865→1.835、SSIM 0.9980→0.9982、PSNR 40.13→40.69；GPU MAE 1.909→1.879、SSIM 0.9978→0.9980、PSNR 39.47→40.01。帧 5（全局 152）CPU vs HF：MAE 2.070→1.406、PSNR 29.74→42.33、SSIM 0.9936→0.9974。其余 23 项与 r59 指标差 0.0（22 项输出逐字节一致；claude-paper-launch 无 HF 基线，与 r59 同口径排除）。24 项全量平均 vs HF：CPU 2.7411→2.7398、GPU 2.7174→2.7161。同段 CPU/GPU 各两次独立渲染 MD5 一致（确定性无回退）。
+
+**计时（直接 Bash 串行）：** 24 项 CPU 总耗时 102.92 s、GPU 56.77 s（r59 103.82/57.35、r58 99.5/55.1、r52 97.74/55.1）。r59 的 CPU 抬升主要由 liquid-brand-refraction CPU 首帧 SwiftShader 编译方差贡献（r58 42.24 / r59 44.55 / r60 43.86 s），r60 其余逐项差在噪声内双向分布；本轮新增成本仅解析期一次 svg 标记扫描与每 filter 声明一次哈希查表，无逐帧开销。
+
+**遗留：** 运行时 `el.style.filter = url(#id)` 与 `node_style.js` 中第二处 style 代理 `has()` 恒真未处理；`CssFilterOp` 回写 CSS 文本（`blur(px)`）丢失 sy；filter 区域百分比与多滤镜原语链式合成未实现。
 
 ## 3. 画质对比
 

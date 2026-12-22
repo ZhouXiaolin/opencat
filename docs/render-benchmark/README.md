@@ -1,6 +1,6 @@
 # HyperFrames 与 OpenCat 渲染耗时及画质对比
 
-日期：2026-12-22。OpenCat 提交：core `76c77527`、`f2daff8f`（r64；运行时 style.filter url(#id) 接入 SVG filter 注册表、CssFilterOp 保留 url_ref 回写、全部 style 代理 has() 排除 innerText/textContent，见 2.17；r65 为无代码改动的诊断轮，liquid-brand-refraction CPU 偶发像素差异定位于 SwiftShader 执行/readback 侧外部库非确定性，见 2.18；r66 为无代码改动的性能诊断轮，四个 CPU 腿高耗时项目热点均为必要栅格化/媒体工作，无最小安全优化，见 2.19。此前 r63 为无代码改动的性能诊断轮，liquid-brand-refraction CPU 腿首帧 23 s SwiftShader 编译成本无受支持落盘缓存路径；r62 为无代码改动的诊断轮，inspector-launch halftone 点阵对齐变体实验负结果；r61 core `ea2f896f` fallback 字体目录元数据跨进程磁盘缓存，见 2.14-2.16。此前 r60 core `678f2135`、`c14e91c6` gsap innerText 补间路由修复与内联 SVG `filter: url(#id)` 各向异性模糊、r59 core `4ed4c245` font-variant-numeric 塑形、r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+日期：2026-12-22。OpenCat 提交：core `76c77527`、`f2daff8f`（r64；运行时 style.filter url(#id) 接入 SVG filter 注册表、CssFilterOp 保留 url_ref 回写、全部 style 代理 has() 排除 innerText/textContent，见 2.17；r67 core `80b19acc` 提取运行时共享助手合并精确重复代码，净减 201 行，48 段输出与 r64 逐字节一致，见 2.20；r65 为无代码改动的诊断轮，liquid-brand-refraction CPU 偶发像素差异定位于 SwiftShader 执行/readback 侧外部库非确定性，见 2.18；r66 为无代码改动的性能诊断轮，四个 CPU 腿高耗时项目热点均为必要栅格化/媒体工作，无最小安全优化，见 2.19。此前 r63 为无代码改动的性能诊断轮，liquid-brand-refraction CPU 腿首帧 23 s SwiftShader 编译成本无受支持落盘缓存路径；r62 为无代码改动的诊断轮，inspector-launch halftone 点阵对齐变体实验负结果；r61 core `ea2f896f` fallback 字体目录元数据跨进程磁盘缓存，见 2.14-2.16。此前 r60 core `678f2135`、`c14e91c6` gsap innerText 补间路由修复与内联 SVG `filter: url(#id)` 各向异性模糊、r59 core `4ed4c245` font-variant-numeric 塑形、r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
 
 ## 1. 测试范围与方法
 
@@ -363,6 +363,20 @@ D 的整段指标：CPU MAE 2.119→2.110、PSNR 37.937→37.952；GPU MAE 2.175
 
 **结论：** inspector 半调 canvas 动画驱动 FillPattern 每帧必重放（CPU Skia vs GPU SwiftShader 差异非冗余）；variables 解码为必要媒体工作；vfx GPU 流模拟为 CPU 腿特有路径，优化需重构；raster 并行度与 `CpuRenderTarget::execute` 缓冲复用已最优（无冗余拷贝）。按规则不硬改，无代码改动。进一步方向属架构改进（CPU 腿复用 Vulkan 栅格化后端、重构 GPU 流执行、解码算法优化），需独立评估。
 
+### 2.20 r67 改动：运行时共享助手合并精确重复代码（r66 → r67）
+
+本轮只改 core（`80b19acc`），范围限定 `script/runtime/` 10 个 JS 文件。目标：规则 7 代码量收缩（多则删之），只做语义完全等价的重复代码合并。实测 `git diff --numstat` +356/−557，**净减 201 行**（目标 250 行未达，剩余候选经核实不可等价合并，如实报告）。
+
+**单一来源 `globalThis.__ocShared`（shared_api.js，+150 行）：** `makeEncoder(table,label)` 合并 webgl/webgpu 逐字重复的 Encoder 与 done() 漂移检查（label 区分 `gl stream`/`wgpu stream`；webgl 不用的 u64、webgpu 不用的 u16 为超集且两路径均不调用）；`utf8`/`typedBytes`/`internBytes` 合并 webgl/webgpu/asset 副本；`plainStyle` 合并 dom rootStyle 与 tree detachedStyle；`siblingAfter`/`siblingBefore` 合并 tree/dom SVG getter；`pngDataUrl` 合并 dom toDataURL 与 html_std attachCanvasExportFace 尾部。
+
+**`node_style.js` 导出（+56/−54）：** `__ocStyleKey`、`__ocStyleMethodAccessor`、`__ocApplyCssText`、`__ocRect4`、`__ocAssertVisualTarget` 供 tree/dom/canvas 复用；内部 box/wrapperBox/rectOf 改 `rect4`，textContent/innerText/innerHTML setter 合并为 `setTextValue`。
+
+**其余等价合并：** `context2d` 两份 addColorStop 合 `makeAddColorStop`、flushPath/beginPath 待处理块合 `flushPendingPath`；`canvas_api` setColorComponents 改用既有 `CanvasKit.Color4f`（≡ clamp 数组）、transform 的 addRect/addRRect 孪生分支合单分支；`webgpu_api` resolveSize 提升复用；`html_std_api` document defineProperty 改既有 `defineMutable`；asset bytesOf 改 typedBytes。
+
+**跳过的相似项：** dom shimWindow querySelector（引用未定义 node 的既有 ReferenceError 行为不可改）、webgl/webgpu resolveSize（sizeFace 步骤不同）、node_style 两处代理陷阱、dom/tree insertBefore/fillInnerHtml、context2d/html_std clipped 块、canvas 各 draw/stroke 前言、html_std RO/IO 观察器骨架（合并需重排控制流）、zeroRect 键序、utf8Decode/TextDecoder 等语义不同项。
+
+**验证（`out/prof/r67_diag/`）：** 构建成功；24 项 CPU+GPU 30 帧段 48/48 MD5 与 r64 基线逐字节一致（liquid CPU 首跑即一致，未触发 r65 已知非确定性）。受控验证：style has() 网格图与 r64 字节相同、node 线束 4 阶段 OK；context2d batchColor 32 个输入（hex 3/4/6/8、rgba 边界/越界/alpha/非法/null 等）结果与原实现逐一相同；gl/wgpu Encoder 链式写入 38 项 done() 字节与漂移错误消息 old/new 完全一致；综合线束 22 阶段（plainStyle、siblings、attrQueryMembers、rect4、setTextValue、cssText、pngDataUrl、addColorStop、flushPath、setColorComponents、transform、resolveSize、defineMutable、intern 错误等）全部 ALL-OK。
+
 ## 3. 画质对比
 
 ### 3.1 OpenCat 与 HyperFrames 正常渲染的差异
@@ -462,6 +476,7 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 - OpenCat GPU 硬腿对 WebGL 与高分辨率项目收益最大。OpenCat CPU 软腿在小尺寸项目中启动更轻。
 - HyperFrames 的 `--no-browser-gpu` 在本机未改变像素输出。23 个成功项目的 HF-normal 与 HF-soft 输出逐字节相同。
 - OpenCat 两条腿相对 HF-normal 的平均 SSIM 分别为 0.9900 和 0.9898。相对 SWGL 参考，HF-normal 略近，OpenCat CPU/GPU 平均 SSIM 分别为 0.9840 和 0.9838。
+- r67 改动（core `80b19acc`）：运行时共享助手去重，净减 **201 行**（+356/−557，10 个 JS 文件）：`__ocShared` 合并 Encoder/utf8/typedBytes/internBytes/plainStyle/siblings/pngDataUrl，`node_style` 导出 styleKey/方法访问器/applyCssText/rect4/目标校验供 tree/dom/canvas 复用，context2d/canvas/html_std/asset/webgpu 等价合并。48/48 MD5 与 r64 一致；受控线束 22 阶段、颜色 32 输入、Encoder 38 项全部通过。目标 250 行未达，剩余相似块语义不同不合并。详见 2.20。
 - r66 诊断（无代码改动）：liquid 外 CPU 腿高耗时四项目 profiling。variables 视频解码（90 帧/9 资产，4 prefetch）、vfx CPU 腿 GPU 流模拟 1646 ms+warmup 2564 ms、inspector 半调 FillPattern 5480 ms/30 帧（动画每帧变化）、codex restore 1127 ms；调参 raster 并行/媒体缓存/prefetch 线程均回退，无最小安全优化。证据 `out/prof/r66_diag/`。详见 2.19。
 - r65 诊断（无代码改动）：liquid-brand-refraction CPU 段 75:105 偶发像素差异。定向 10 次 0/10 复现（仅批跑/交错出现），3 个偏差样本两两不同且 MEA 0.0065-0.055/max 61，局限 WebGL 液滴带。rawvideo 重编码两次逐字节相同、GPU 流 dump 除 8 字节 GeneratedImageId 外相同、JS 无随机、帧序强制；仅 CPU 腿（SwiftShader），结论为外部库执行/readback 非确定性，无受支持开关，不硬改。证据 `out/prof/r65_diag/`。详见 2.18。
 - r64 改动（core `76c77527`、`f2daff8f`）：补齐 r60 SVG filter 遗留——运行时 `el.style.filter=url(#id)` 接入注册表（受控页 CSS/JS 路径 MAD=0.000）、`CssFilterOp` 保留 `url_ref` 回写 `url(#id)` 不丢 sy、全部四处 style 代理 `has()` 单源排除 innerText/textContent 对齐浏览器 `in`。24 项 GPU 24/24、CPU 23/24 与 r61 逐字节一致；liquid CPU 差异经新 3/3、旧 2/2 重跑复现 base MD5，归因既有运行级非确定性（r63 已见 1/6）。CSS filter 区域/多原语链需大重构，按规则不做。详见 2.17。
@@ -479,4 +494,4 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 - 本轮每项单次测量，未做多轮重复置信区间。机器温度、磁盘缓存和后台进程会带来小幅波动；跨轮次耗时对比以同条件复测为准。
 - HyperFrames 版本差异：本次使用本机缓存 v0.9.72。`liquid-brand-refraction` 的 `package.json` 固定 `0.7.94`；版本差异可能影响该项目的文件服务和 Three.js 加载。
 
-原始数据：计时位于 `out/prof/r52_compare/results.json`（直接 shell 串行干净测量），画质指标位于 `out/prof/r52_compare/`（`metrics_pair.json`、`metrics_ref.json`、`summary.json`）；r53 计时复测位于 `out/prof/r53_compare/results.json`，性能探测证据位于 `out/prof/r53_diag/`；r57 公平交错计时与 MD5 证据位于 `out/prof/r57_diag/interleave/`、先后串行全量对比位于 `out/prof/r57_compare/`；r61 全量套件与 base 复测位于 `out/prof/r61_compare/`、`out/prof/r61_compare_base/`（各 `results.json`，48 段 MD5 与 r60 一致），公平交错计时与缓存失效测试证据位于 `out/prof/r61_diag/`（`interleave/samples.json`）；r66 诊断证据位于 `out/prof/r66_diag/`；r65 诊断证据位于 `out/prof/r65_diag/`；r64 回归与受控证据位于 `out/prof/r64_diag/`；r63 诊断证据位于 `out/prof/r63_diag/`（ANGLE/SwiftShader 源码副本、交错日志、基线二进制与差异图）；r62 变体实验证据位于 `out/prof/r62_diag/`（`metrics_diag.py`、base/b/c/d/e 各变体段 mp4 与帧 15 点阵放大裁剪），回退后全量验证位于 `out/prof/r62_verify/`（48/48 MD5 与 r61 一致）；诊断与判别实验证据位于 `out/prof/r52_diag/`；上一轮基线位于 `out/prof/r51_compare/`，HF 画质基线复用 `out/prof/r28_compare/mp4/hf_gpu/`。这些数据未纳入 Git。
+原始数据：计时位于 `out/prof/r52_compare/results.json`（直接 shell 串行干净测量），画质指标位于 `out/prof/r52_compare/`（`metrics_pair.json`、`metrics_ref.json`、`summary.json`）；r53 计时复测位于 `out/prof/r53_compare/results.json`，性能探测证据位于 `out/prof/r53_diag/`；r57 公平交错计时与 MD5 证据位于 `out/prof/r57_diag/interleave/`、先后串行全量对比位于 `out/prof/r57_compare/`；r61 全量套件与 base 复测位于 `out/prof/r61_compare/`、`out/prof/r61_compare_base/`（各 `results.json`，48 段 MD5 与 r60 一致），公平交错计时与缓存失效测试证据位于 `out/prof/r61_diag/`（`interleave/samples.json`）；r67 证据位于 `out/prof/r67_diag/`；r66 诊断证据位于 `out/prof/r66_diag/`；r65 诊断证据位于 `out/prof/r65_diag/`；r64 回归与受控证据位于 `out/prof/r64_diag/`；r63 诊断证据位于 `out/prof/r63_diag/`（ANGLE/SwiftShader 源码副本、交错日志、基线二进制与差异图）；r62 变体实验证据位于 `out/prof/r62_diag/`（`metrics_diag.py`、base/b/c/d/e 各变体段 mp4 与帧 15 点阵放大裁剪），回退后全量验证位于 `out/prof/r62_verify/`（48/48 MD5 与 r61 一致）；诊断与判别实验证据位于 `out/prof/r52_diag/`；上一轮基线位于 `out/prof/r51_compare/`，HF 画质基线复用 `out/prof/r28_compare/mp4/hf_gpu/`。这些数据未纳入 Git。

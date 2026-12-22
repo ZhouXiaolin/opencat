@@ -1,6 +1,6 @@
 # HyperFrames 与 OpenCat 渲染耗时及画质对比
 
-日期：2026-12-22。OpenCat 提交：core `76c77527`、`f2daff8f`（r64；运行时 style.filter url(#id) 接入 SVG filter 注册表、CssFilterOp 保留 url_ref 回写、全部 style 代理 has() 排除 innerText/textContent，见 2.17；r69 core `resolve.rs` flex/grid 子项 blockify（清除 inline_level），修正 span flex item 背景/字形锚定偏移，pr-to-video-launch CPU MAE 1.3184→1.2451、SSIM 0.975016→0.976334，见 2.22；r68 为无代码改动的对齐诊断轮，pr-to-video-launch 段 435:465 SSIM 低由占位符预卷回调、flex 容器盒高差约 12px、回退字形行盒度量与窗口 AA 叠加，均未找到最小安全修复，见 2.21；r67 core `80b19acc` 提取运行时共享助手合并精确重复代码，净减 201 行，48 段输出与 r64 逐字节一致，见 2.20；r65 为无代码改动的诊断轮，liquid-brand-refraction CPU 偶发像素差异定位于 SwiftShader 执行/readback 侧外部库非确定性，见 2.18；r66 为无代码改动的性能诊断轮，四个 CPU 腿高耗时项目热点均为必要栅格化/媒体工作，无最小安全优化，见 2.19。此前 r63 为无代码改动的性能诊断轮，liquid-brand-refraction CPU 腿首帧 23 s SwiftShader 编译成本无受支持落盘缓存路径；r62 为无代码改动的诊断轮，inspector-launch halftone 点阵对齐变体实验负结果；r61 core `ea2f896f` fallback 字体目录元数据跨进程磁盘缓存，见 2.14-2.16。此前 r60 core `678f2135`、`c14e91c6` gsap innerText 补间路由修复与内联 SVG `filter: url(#id)` 各向异性模糊、r59 core `4ed4c245` font-variant-numeric 塑形、r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
+日期：2026-12-22。OpenCat 提交：core `76c77527`、`f2daff8f`（r64；运行时 style.filter url(#id) 接入 SVG filter 注册表、CssFilterOp 保留 url_ref 回写、全部 style 代理 has() 排除 innerText/textContent，见 2.17；r70 core `text/mod.rs` 非 emoji 文本塑形过滤 Emoji 字体面，符号回退单色字体度量（pr-to-video-launch CPU MAE 1.2451→1.2272、SSIM 0.976334→0.976947，HF-heygen-stripe 亦微降，见 2.23）；r69 core `resolve.rs` flex/grid 子项 blockify（清除 inline_level），修正 span flex item 背景/字形锚定偏移，pr-to-video-launch CPU MAE 1.3184→1.2451、SSIM 0.975016→0.976334，见 2.22；r68 为无代码改动的对齐诊断轮，pr-to-video-launch 段 435:465 SSIM 低由占位符预卷回调、flex 容器盒高差约 12px、回退字形行盒度量与窗口 AA 叠加，均未找到最小安全修复，见 2.21；r67 core `80b19acc` 提取运行时共享助手合并精确重复代码，净减 201 行，48 段输出与 r64 逐字节一致，见 2.20；r65 为无代码改动的诊断轮，liquid-brand-refraction CPU 偶发像素差异定位于 SwiftShader 执行/readback 侧外部库非确定性，见 2.18；r66 为无代码改动的性能诊断轮，四个 CPU 腿高耗时项目热点均为必要栅格化/媒体工作，无最小安全优化，见 2.19。此前 r63 为无代码改动的性能诊断轮，liquid-brand-refraction CPU 腿首帧 23 s SwiftShader 编译成本无受支持落盘缓存路径；r62 为无代码改动的诊断轮，inspector-launch halftone 点阵对齐变体实验负结果；r61 core `ea2f896f` fallback 字体目录元数据跨进程磁盘缓存，见 2.14-2.16。此前 r60 core `678f2135`、`c14e91c6` gsap innerText 补间路由修复与内联 SVG `filter: url(#id)` 各向异性模糊、r59 core `4ed4c245` font-variant-numeric 塑形、r58 engine `c52d9f72` 图像绘制采样统一、r57 core `5d8e7fc1`/engine `8e46e471` 启动优化、r52 修复 texture-launch-video 切点边界帧）。机器：Windows x64，16 逻辑核，31.8 GB 内存，NVIDIA GeForce MX250 与 Intel UHD Graphics 630。
 
 ## 1. 测试范围与方法
 
@@ -409,6 +409,22 @@ SSIM 低因 1-3 类造成文本/细线双影边缘。按规则无最小安全改
 
 **遗留：** blockify 影响所有 flex/grid 中 inline-level 子项背景/字形锚定，24 项中 23 项逐字节不变证明现网无此类依赖，新页面向 Chrome 对齐；r68 根因 1（占位符预卷回调）、3（回退字形行盒）、4（窗口 AA）未动。
 
+### 2.23 r70 改动：非 emoji 文本塑形过滤 Emoji 字体面，符号回退单色字体度量（r69 → r70）
+
+本轮只改 core（`text/mod.rs`，`shape_font_db` +24/−2）。目标：修复 r68 根因 3 中 `pr-to-video-launch` feed 的 think/l0 行盒与符号字形度量差。
+
+**根因：** feed 中 text-default 符号 U+2733（✳）、U+23FA（⏺）无 FE0F，cosmic-text "other" 回退阶段排序偏好 Emoji 字体面，OC 命中 color emoji 字体（Chromium 用单色符号字体度量）。夹具量测（`out/prof/r70_diag/`）：Chrome `.think` 行盒 42.0px vs OC 基线 35px（栈短约 7px）；cmd/urow 墨迹 OC 下移 5-6px；符号行墨迹 OC 29 行 vs Chrome 20 行。用例排除了 line-height normal 度量/stride 分配/padding 累计。
+
+**改动：** `shape_font_db(db, emoji_first)` 在非 emoji-preferred 文本时克隆 db 并删除 post_script_name 或 family 名含 "Emoji" 的字体面；`with_shape_font_system` 两处 `db.clone()` 改调用它。`text_prefers_emoji` 为真的文本（含 emoji presentation 字符或 VS16）保留 emoji 字体。不改 engine、不加 crate。
+
+**候选与门槛：** v4（db 过滤 + SANS_FIRST 加 Segoe UI Symbol）目标段 CPU 1.0870/GPU 1.1935、夹具 urow 对齐，但 claude-design-send MAE 1.3597→1.8177（+0.458，回退）被拒。基线拉丁回退赢家已与 Chrome 一致（墨迹 540 = Chrome），列表机制无法区分拉丁与符号，按字符切换回退 db 属文本布局重构，超出边界。收敛到 v8（仅 db 过滤），夹具 urow 仍偏约 6px 属遗留。
+
+**目标段 435:465 vs HF-normal：** CPU MAE 1.2451→1.2272（-0.0179）、SSIM 0.976334→0.976947；GPU MAE 1.3472→1.3275（-0.0197）、SSIM 0.975956→0.976520。新二进制目标段三次 CPU / 两次 GPU MD5 一致。
+
+**48 段全量回归：** 24 项 CPU+GPU 与 r69 对比，仅 2 项变化：pr-to-video-launch（改善如上）、HF-heygen-stripe CPU 1.3488→1.3457 / GPU 1.4129→1.4098。claude-design-send 渲染字节相同。平均 MAE CPU -0.0009、GPU -0.0010，最大项目回退 0.0000。表见 `out/prof/r70_diag/metrics_all_v8.txt`。
+
+**遗留与风险：** U+2733/U+23FA 仍不取 Segoe UI Symbol 度量（夹具 urow 偏约 6px），安全修复需按字符切换回退 db 或 cosmic-text 族匹配容忍 weight 差（外部 crate）；`shape_font_db` 剔除 Emoji 面会影响显式指定 Emoji 字体渲染 text-presentation 字符的页面（24 项未观测，纯 emoji 文本由 `text_prefers_emoji` 保留 color emoji）；msgothic 剔除测过对 48 段零影响，未纳入以保持最小 diff。
+
 ## 3. 画质对比
 
 ### 3.1 OpenCat 与 HyperFrames 正常渲染的差异
@@ -508,6 +524,7 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 - OpenCat GPU 硬腿对 WebGL 与高分辨率项目收益最大。OpenCat CPU 软腿在小尺寸项目中启动更轻。
 - HyperFrames 的 `--no-browser-gpu` 在本机未改变像素输出。23 个成功项目的 HF-normal 与 HF-soft 输出逐字节相同。
 - OpenCat 两条腿相对 HF-normal 的平均 SSIM 分别为 0.9900 和 0.9898。相对 SWGL 参考，HF-normal 略近，OpenCat CPU/GPU 平均 SSIM 分别为 0.9840 和 0.9838。
+- r70 改动（core `text/mod.rs`）：非 emoji-preferred 文本塑形用克隆 db 剔除 Emoji 字体面（`shape_font_db`）；修复 text-default 符号 U+2733/U+23FA 命中 color emoji 字体导致 think 行盒 35 vs Chrome 42px、cmd 下移 5-6px。pr-to-video-launch 435:465 CPU MAE 1.2451→1.2272 / SSIM 0.976334→0.976947，GPU 1.3472→1.3275 / 0.975956→0.976520；HF-heygen-stripe -0.0031；48 段仅 2 项变化、无回退（平均 MAE CPU -0.0009 / GPU -0.0010）。v4 加 Segoe UI Symbol 令 claude-design-send 回退 +0.458 被拒。详见 2.23。
 - r69 改动（core `resolve.rs`）：flex/grid 子项 blockify 清除 `inline_level`，修复 span flex item 因 `inline_bg` 忽略 padding-top 导致背景/字形整体上移约 8.8-12px。probe 夹具 chip 顶 701-702→709-710（Chrome 712-713），chips 带 MAE 3.03→2.08；pr-to-video-launch 段 435:465 CPU MAE 1.3184→1.2451、SSIM 0.975016→0.976334，GPU 1.4274→1.3472、0.974618→0.975956。48 段全量仅该项目变化、无回退，平均 MAE CPU 2.7398→2.7366、GPU 2.7161→2.7126。详见 2.22。
 - r68 诊断（无代码改动）：pr-to-video-launch 段 435:465（MAE 1.318 / SSIM 0.9750 CPU，0.9746 GPU）块级热点为 cmd 文本、chips 行、think 行；像素剖面 chips 高 12px/inputbar 上移 3px/cmd 下移 6px。静态探针 `probe.html` 复现，排除时间线/空白节点/cqw/字体尺寸/窗口几何。根因：占位符预卷回调（0.021）、`.chips` flex 容器盒高差 12px（0.146+0.318）、回退字形行盒度量（0.396+0.060）、窗口 AA。无最小安全修复，留 flex 交叉尺寸/行盒度量候选。证据 `out/prof/r68_diag/`。详见 2.21。
 - r67 改动（core `80b19acc`）：运行时共享助手去重，净减 **201 行**（+356/−557，10 个 JS 文件）：`__ocShared` 合并 Encoder/utf8/typedBytes/internBytes/plainStyle/siblings/pngDataUrl，`node_style` 导出 styleKey/方法访问器/applyCssText/rect4/目标校验供 tree/dom/canvas 复用，context2d/canvas/html_std/asset/webgpu 等价合并。48/48 MD5 与 r64 一致；受控线束 22 阶段、颜色 32 输入、Encoder 38 项全部通过。目标 250 行未达，剩余相似块语义不同不合并。详见 2.20。
@@ -528,4 +545,4 @@ HF-normal 平均更接近 SWGL 参考：HF-normal SSIM 为 0.9874，OpenCat CPU 
 - 本轮每项单次测量，未做多轮重复置信区间。机器温度、磁盘缓存和后台进程会带来小幅波动；跨轮次耗时对比以同条件复测为准。
 - HyperFrames 版本差异：本次使用本机缓存 v0.9.72。`liquid-brand-refraction` 的 `package.json` 固定 `0.7.94`；版本差异可能影响该项目的文件服务和 Three.js 加载。
 
-原始数据：计时位于 `out/prof/r52_compare/results.json`（直接 shell 串行干净测量），画质指标位于 `out/prof/r52_compare/`（`metrics_pair.json`、`metrics_ref.json`、`summary.json`）；r53 计时复测位于 `out/prof/r53_compare/results.json`，性能探测证据位于 `out/prof/r53_diag/`；r57 公平交错计时与 MD5 证据位于 `out/prof/r57_diag/interleave/`、先后串行全量对比位于 `out/prof/r57_compare/`；r61 全量套件与 base 复测位于 `out/prof/r61_compare/`、`out/prof/r61_compare_base/`（各 `results.json`，48 段 MD5 与 r60 一致），公平交错计时与缓存失效测试证据位于 `out/prof/r61_diag/`（`interleave/samples.json`）；r69 证据位于 `out/prof/r69_diag/`；r68 证据位于 `out/prof/r68_diag/`；r67 证据位于 `out/prof/r67_diag/`；r66 诊断证据位于 `out/prof/r66_diag/`；r65 诊断证据位于 `out/prof/r65_diag/`；r64 回归与受控证据位于 `out/prof/r64_diag/`；r63 诊断证据位于 `out/prof/r63_diag/`（ANGLE/SwiftShader 源码副本、交错日志、基线二进制与差异图）；r62 变体实验证据位于 `out/prof/r62_diag/`（`metrics_diag.py`、base/b/c/d/e 各变体段 mp4 与帧 15 点阵放大裁剪），回退后全量验证位于 `out/prof/r62_verify/`（48/48 MD5 与 r61 一致）；诊断与判别实验证据位于 `out/prof/r52_diag/`；上一轮基线位于 `out/prof/r51_compare/`，HF 画质基线复用 `out/prof/r28_compare/mp4/hf_gpu/`。这些数据未纳入 Git。
+原始数据：计时位于 `out/prof/r52_compare/results.json`（直接 shell 串行干净测量），画质指标位于 `out/prof/r52_compare/`（`metrics_pair.json`、`metrics_ref.json`、`summary.json`）；r53 计时复测位于 `out/prof/r53_compare/results.json`，性能探测证据位于 `out/prof/r53_diag/`；r57 公平交错计时与 MD5 证据位于 `out/prof/r57_diag/interleave/`、先后串行全量对比位于 `out/prof/r57_compare/`；r61 全量套件与 base 复测位于 `out/prof/r61_compare/`、`out/prof/r61_compare_base/`（各 `results.json`，48 段 MD5 与 r60 一致），公平交错计时与缓存失效测试证据位于 `out/prof/r61_diag/`（`interleave/samples.json`）；r70 证据位于 `out/prof/r70_diag/`；r69 证据位于 `out/prof/r69_diag/`；r68 证据位于 `out/prof/r68_diag/`；r67 证据位于 `out/prof/r67_diag/`；r66 诊断证据位于 `out/prof/r66_diag/`；r65 诊断证据位于 `out/prof/r65_diag/`；r64 回归与受控证据位于 `out/prof/r64_diag/`；r63 诊断证据位于 `out/prof/r63_diag/`（ANGLE/SwiftShader 源码副本、交错日志、基线二进制与差异图）；r62 变体实验证据位于 `out/prof/r62_diag/`（`metrics_diag.py`、base/b/c/d/e 各变体段 mp4 与帧 15 点阵放大裁剪），回退后全量验证位于 `out/prof/r62_verify/`（48/48 MD5 与 r61 一致）；诊断与判别实验证据位于 `out/prof/r52_diag/`；上一轮基线位于 `out/prof/r51_compare/`，HF 画质基线复用 `out/prof/r28_compare/mp4/hf_gpu/`。这些数据未纳入 Git。

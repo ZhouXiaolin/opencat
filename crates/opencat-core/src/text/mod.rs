@@ -114,11 +114,7 @@ pub(crate) fn push_font_dirs_cached(db: &mut fontdb::Database, dirs: &[&str]) {
     let faces = match cached {
         Some(faces) => faces,
         None => {
-            let mut scan = fontdb::Database::new();
-            for dir in dirs {
-                scan.load_fonts_dir(dir);
-            }
-            let faces: Vec<fontdb::FaceInfo> = scan.faces().cloned().collect();
+            let faces = load_fallback_faces(&key);
             fallback_font_face_cache()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -130,6 +126,215 @@ pub(crate) fn push_font_dirs_cached(db: &mut fontdb::Database, dirs: &[&str]) {
     for face in faces {
         db.push_face_info(face);
     }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct DiskFace {
+    p: String,
+    i: u32,
+    f: Vec<String>,
+    n: String,
+    s: u8,
+    w: u16,
+    t: u16,
+    m: bool,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct DiskCache {
+    v: u8,
+    d: Vec<String>,
+    i: Vec<(String, u64, i64)>,
+    c: Vec<DiskFace>,
+}
+
+impl DiskFace {
+    fn from_face_info(face: &fontdb::FaceInfo) -> Option<Self> {
+        let fontdb::Source::File(path) = &face.source else {
+            return None;
+        };
+        Some(Self {
+            p: path.to_string_lossy().into_owned(),
+            i: face.index,
+            f: face.families.iter().map(|(name, _)| name.clone()).collect(),
+            n: face.post_script_name.clone(),
+            s: match face.style {
+                fontdb::Style::Normal => 0,
+                fontdb::Style::Italic => 1,
+                fontdb::Style::Oblique => 2,
+            },
+            w: face.weight.0,
+            t: face.stretch.to_number(),
+            m: face.monospaced,
+        })
+    }
+
+    fn to_face_info(&self) -> fontdb::FaceInfo {
+        fontdb::FaceInfo {
+            id: fontdb::ID::dummy(),
+            source: fontdb::Source::File(self.p.clone().into()),
+            index: self.i,
+            families: self
+                .f
+                .iter()
+                .map(|name| (name.clone(), fontdb::Language::English_UnitedStates))
+                .collect(),
+            post_script_name: self.n.clone(),
+            style: match self.s {
+                1 => fontdb::Style::Italic,
+                2 => fontdb::Style::Oblique,
+                _ => fontdb::Style::Normal,
+            },
+            weight: fontdb::Weight(self.w),
+            stretch: match self.t {
+                1 => fontdb::Stretch::UltraCondensed,
+                2 => fontdb::Stretch::ExtraCondensed,
+                3 => fontdb::Stretch::Condensed,
+                4 => fontdb::Stretch::SemiCondensed,
+                5 => fontdb::Stretch::Normal,
+                6 => fontdb::Stretch::SemiExpanded,
+                7 => fontdb::Stretch::Expanded,
+                8 => fontdb::Stretch::ExtraExpanded,
+                _ => fontdb::Stretch::UltraExpanded,
+            },
+            monospaced: self.m,
+        }
+    }
+}
+
+fn dir_font_files(
+    dir: &std::path::Path,
+    seen: &mut std::collections::HashSet<std::path::PathBuf>,
+    out: &mut Vec<(String, u64, i64)>,
+) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        let (path, file_type) = if file_type.is_symlink() {
+            let Ok(stat) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if stat.is_symlink() {
+                continue;
+            }
+            let Ok(canon) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if seen.contains(&canon) {
+                continue;
+            }
+            seen.insert(canon.clone());
+            (canon, stat.file_type())
+        } else {
+            if !seen.is_empty() {
+                if seen.contains(&path) {
+                    continue;
+                }
+                seen.insert(path.clone());
+            }
+            (path, file_type)
+        };
+        if file_type.is_file() {
+            if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("ttf") | Some("ttc") | Some("TTF") | Some("TTC") | Some("otf")
+                    | Some("otc") | Some("OTF") | Some("OTC")
+            ) && let Ok(md) = std::fs::metadata(&path)
+            {
+                let mtime = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(-1, |d| d.as_nanos() as i64);
+                out.push((path.to_string_lossy().into_owned(), md.len(), mtime));
+            }
+        } else if file_type.is_dir() {
+            dir_font_files(&path, seen, out);
+        }
+    }
+}
+
+fn load_fallback_faces(dirs: &[String]) -> Vec<fontdb::FaceInfo> {
+    let mut files = Vec::new();
+    for dir in dirs {
+        dir_font_files(
+            std::path::Path::new(dir),
+            &mut std::collections::HashSet::new(),
+            &mut files,
+        );
+    }
+    files.sort();
+    let mut fp = String::new();
+    for dir in dirs {
+        fp.push_str(dir);
+        fp.push('\n');
+    }
+    for (p, s, m) in &files {
+        fp.push_str(p);
+        fp.push('\t');
+        fp.push_str(&s.to_string());
+        fp.push('\t');
+        fp.push_str(&m.to_string());
+        fp.push('\n');
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    fp.hash(&mut hasher);
+    let cache_path = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".opencat")
+        .join("cache")
+        .join(format!("fontdirs-{:016x}.json", hasher.finish()));
+    if let Ok(raw) = std::fs::read(&cache_path)
+        && let Ok(cache) = serde_json::from_slice::<DiskCache>(&raw)
+        && cache.v == 1
+        && cache.d.as_slice() == dirs
+        && cache.i == files
+    {
+        return cache.c.iter().map(DiskFace::to_face_info).collect();
+    }
+    let mut scan = fontdb::Database::new();
+    for dir in dirs {
+        scan.load_fonts_dir(dir);
+    }
+    let faces: Vec<fontdb::FaceInfo> = scan.faces().cloned().collect();
+    let mut disk = Vec::with_capacity(faces.len());
+    let mut cacheable = true;
+    for face in &faces {
+        match DiskFace::from_face_info(face) {
+            Some(entry) => disk.push(entry),
+            None => {
+                cacheable = false;
+                break;
+            }
+        }
+    }
+    if cacheable
+        && let Some(parent) = cache_path.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        let cache = DiskCache {
+            v: 1,
+            d: dirs.to_vec(),
+            i: files,
+            c: disk,
+        };
+        if let Ok(json) = serde_json::to_vec(&cache) {
+            let tmp = cache_path.with_extension(format!("json.{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, json).is_ok()
+                && std::fs::rename(&tmp, &cache_path).is_err()
+            {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+    faces
 }
 
 pub fn extend_font_db_with_dirs(db: &fontdb::Database, dirs: &[&str]) -> fontdb::Database {

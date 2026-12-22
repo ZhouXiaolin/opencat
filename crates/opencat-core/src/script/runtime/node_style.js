@@ -22,6 +22,13 @@
         return name.replace(/-([a-z])/g, function (_, c) { return c.toUpperCase(); });
     }
 
+    function styleHas(prop) {
+        if (typeof prop !== 'string') return true;
+        var base = prop.toLowerCase().replace(/^(?:webkit|moz|ms|o)(?=[a-z])/, '');
+        return base !== 'innertext' && base !== 'textcontent';
+    }
+    globalThis.__ocStyleHas = styleHas;
+
     function makeStyleProxy(id) {
         return new Proxy({}, {
             get(_target, prop) {
@@ -66,7 +73,7 @@
                 __write_style_value(id, styleKey(prop), value);
                 return true;
             },
-            has() { return true; },
+            has(_t, prop) { return styleHas(prop); },
         });
     }
 

@@ -92,7 +92,7 @@
                 values[prop] = value;
                 return true;
             },
-            has() { return true; },
+            has(_t, prop) { return globalThis.__ocStyleHas(prop); },
         });
     }
 

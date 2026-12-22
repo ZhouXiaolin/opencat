@@ -385,12 +385,7 @@
 
         setColorComponents(r, g, b, a = 1) {
             this._configured = true;
-            this._color = [
-                clamp(r, 0, 1),
-                clamp(g, 0, 1),
-                clamp(b, 0, 1),
-                clamp(a, 0, 1)
-            ];
+            this._color = CanvasKit.Color4f(r, g, b, a);
         }
 
         setColorInt(color) {
@@ -509,14 +504,7 @@
                     rebuilt.push(op.slice());
                     continue;
                 }
-                if (op[0] === 'addRect') {
-                    const [x, y, w, h] = [op[1], op[2], op[3], op[4]];
-                    const [x0, y0] = apply(x, y);
-                    const [x1, y1] = apply(x + w, y + h);
-                    rebuilt.push(['addRect', Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)]);
-                    continue;
-                }
-                if (op[0] === 'addRRect') {
+                if (op[0] === 'addRect' || op[0] === 'addRRect') {
                     const [x, y, w, h] = [op[1], op[2], op[3], op[4]];
                     const [x0, y0] = apply(x, y);
                     const [x1, y1] = apply(x + w, y + h);
@@ -2004,15 +1992,7 @@
         };
         return handle;
     };
-    function assertCanvasTarget(id, apiName) {
-        var key = String(id);
-        var registry = ctx.__targetRegistry || {};
-        if (registry.visual && registry.visual[key]) return key;
-        if (registry.nonVisual && registry.nonVisual[key]) {
-            throw new Error(apiName + ": non-visual id '" + key + "' cannot be targeted");
-        }
-        throw new Error(apiName + ": unknown id '" + key + "'");
-    }
+    var assertCanvasTarget = globalThis.__ocAssertVisualTarget;
 
     ctx.getCanvas = function() {
         throw new Error("ctx.getCanvas is not available; use CanvasKitInit().then(CK => CK.MakeCanvasSurface(id))");

@@ -69,10 +69,160 @@
         };
     }
 
+    function plainStyle() {
+        var values = Object.create(null);
+        return new Proxy(values, {
+            get(target, prop) {
+                if (typeof prop !== 'string') return target[prop];
+                if (prop === 'cssText') return values.cssText || '';
+                if (prop === 'setProperty') {
+                    return function (name, value) { values[name] = String(value); };
+                }
+                if (prop === 'getPropertyValue') {
+                    return function (name) {
+                        var v = values[name];
+                        return v === undefined ? '' : String(v);
+                    };
+                }
+                if (prop === 'removeProperty') return function () { return ''; };
+                var v = values[prop];
+                return v === undefined ? '' : v;
+            },
+            set(target, prop, value) {
+                if (typeof prop !== 'string') return false;
+                values[prop] = value;
+                return true;
+            },
+            has(_t, prop) { return globalThis.__ocStyleHas(prop); },
+        });
+    }
+
+    function siblingAfter(node) {
+        var p = node.parentNode;
+        if (!p) return null;
+        var i = p.childNodes.indexOf(node);
+        return i >= 0 && i + 1 < p.childNodes.length ? p.childNodes[i + 1] : null;
+    }
+
+    function siblingBefore(node) {
+        var p = node.parentNode;
+        if (!p) return null;
+        var i = p.childNodes.indexOf(node);
+        return i > 0 ? p.childNodes[i - 1] : null;
+    }
+
+    function makeEncoder(table, label) {
+        function Encoder(len) {
+            this.bytes = new Uint8Array(len + 1);
+            this.dv = new DataView(this.bytes.buffer);
+            this.pos = 1; // byte 0 is the opcode, set by done()
+        }
+        Encoder.prototype.u8 = function (v) {
+            this.dv.setUint8(this.pos, v);
+            this.pos += 1;
+            return this;
+        };
+        Encoder.prototype.u16 = function (v) {
+            this.dv.setUint16(this.pos, v, true);
+            this.pos += 2;
+            return this;
+        };
+        Encoder.prototype.u32 = function (v) {
+            this.dv.setUint32(this.pos, v >>> 0, true);
+            this.pos += 4;
+            return this;
+        };
+        Encoder.prototype.i32 = function (v) {
+            this.dv.setInt32(this.pos, v, true);
+            this.pos += 4;
+            return this;
+        };
+        Encoder.prototype.u64 = function (v) {
+            this.dv.setUint32(this.pos, v >>> 0, true);
+            this.dv.setUint32(this.pos + 4, Math.floor(v / 4294967296) >>> 0, true);
+            this.pos += 8;
+            return this;
+        };
+        Encoder.prototype.f32 = function (v) {
+            this.dv.setFloat32(this.pos, v, true);
+            this.pos += 4;
+            return this;
+        };
+        Encoder.prototype.done = function (opcode) {
+            var len = table[opcode];
+            if (len !== undefined && len >= 0 && this.pos - 1 !== len) {
+                throw new Error(
+                    label + ' stream: opcode ' + opcode + ' payload drift (table ' + len + ', wrote ' + (this.pos - 1) + ')'
+                );
+            }
+            this.bytes[0] = opcode;
+            return this.bytes.subarray(0, this.pos);
+        };
+        return Encoder;
+    }
+
+    function utf8(str) {
+        var out = [];
+        for (var i = 0; i < str.length; i++) {
+            var cp = str.codePointAt(i);
+            if (cp > 0xffff) i++;
+            if (cp < 0x80) {
+                out.push(cp);
+            } else if (cp < 0x800) {
+                out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+            } else if (cp < 0x10000) {
+                out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+            } else {
+                out.push(
+                    0xf0 | (cp >> 18),
+                    0x80 | ((cp >> 12) & 0x3f),
+                    0x80 | ((cp >> 6) & 0x3f),
+                    0x80 | (cp & 0x3f)
+                );
+            }
+        }
+        return new Uint8Array(out);
+    }
+
+    function typedBytes(data) {
+        if (data && data.buffer instanceof ArrayBuffer) {
+            return new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
+        }
+        if (data instanceof ArrayBuffer) return new Uint8Array(data);
+        return null;
+    }
+
+    function internBytes(targetId, bytes) {
+        if (typeof __opencatGLIntern === 'function') {
+            if (!(bytes instanceof Uint8Array)) {
+                throw new Error('intern: non-U8 ' + (bytes && bytes.constructor ? bytes.constructor.name : typeof bytes));
+            }
+            return __opencatGLIntern(targetId, bytes);
+        }
+        return __gl_stream_intern(targetId, Array.prototype.slice.call(bytes));
+    }
+
+    function pngDataUrl(bytes, len) {
+        var binary = '';
+        var chunk = bytes.subarray(0, len);
+        for (var i = 0; i < chunk.length; i += 0x8000) {
+            binary += String.fromCharCode.apply(null, chunk.subarray(i, i + 0x8000));
+        }
+        return 'data:image/png;base64,' + btoa(binary);
+    }
+
     globalThis.__ocShared = {
         attr: attr,
         protocolField: protocolField,
         createEventTarget: createEventTarget,
+        plainStyle: plainStyle,
+        siblingAfter: siblingAfter,
+        siblingBefore: siblingBefore,
+        makeEncoder: makeEncoder,
+        utf8: utf8,
+        typedBytes: typedBytes,
+        internBytes: internBytes,
+        pngDataUrl: pngDataUrl,
         isProtocolAttr: function (name) {
             return name === attr.START || name === attr.DURATION;
         },

@@ -34,12 +34,8 @@
 
     var VENDOR_KEY_ALIAS = { webkitClipPath: 'clipPath' };
     function styleKey(name) {
-        name = String(name);
-        if (name.indexOf('--') === 0) return name;
-        if (name.indexOf('-') >= 0) {
-            name = name.replace(/-([a-z])/g, function (_, c) { return c.toUpperCase(); });
-        }
-        return VENDOR_KEY_ALIAS[name] || name;
+        var k = globalThis.__ocStyleKey(name);
+        return VENDOR_KEY_ALIAS[k] || k;
     }
 
     var FLAT_COLOR = /^#([0-9a-fA-F]{3,8})$|^rgba?\(|^hsla?\(|^[a-zA-Z]+$/;
@@ -151,11 +147,7 @@
                 writeStyle(id(), prop, value);
                 return true;
             },
-            has(_t, prop) {
-                if (typeof prop !== 'string') return true;
-                var base = prop.toLowerCase().replace(/^(?:webkit|moz|ms|o)(?=[a-z])/, '');
-                return base !== 'innertext' && base !== 'textcontent';
-            },
+            has(_t, prop) { return globalThis.__ocStyleHas(prop); },
         });
     }
 
@@ -1083,12 +1075,7 @@
             var h = Math.max(1, Math.ceil(Number(this.__payload.height) > 0 ? Number(this.__payload.height) : 1));
             var out = new Uint8Array(w * h * 4 + w + h + 4096);
             var len = __opencatRasterCanvasPNG(sid, w, h, out);
-            var binary = '';
-            var chunk = out.subarray(0, len);
-            for (var i = 0; i < chunk.length; i += 0x8000) {
-                binary += String.fromCharCode.apply(null, chunk.subarray(i, i + 0x8000));
-            }
-            return 'data:image/png;base64,' + btoa(binary);
+            return globalThis.__ocShared.pngDataUrl(out, len);
         };
     }
 
@@ -2753,34 +2740,14 @@
             }
         }
     }
-    try {
-        Object.defineProperty(globalThis, 'document', {
-            configurable: true,
-            writable: true,
-            value: documentFace,
-        });
-    } catch (e) {
-        if (!Object.prototype.hasOwnProperty.call(globalThis, 'document')) {
-            throw e;
-        }
-    }
+    defineMutable(globalThis, 'document', documentFace);
     globalThis.__ocDocument = documentFace;
     function ocWinFor() {
         return typeof globalThis.__ocWindow === 'object' ? globalThis.__ocWindow : null;
     }
     var ocWin = ocWinFor();
     if (ocWin) {
-        try {
-            Object.defineProperty(ocWin, 'document', {
-                configurable: true,
-                writable: true,
-                value: documentFace,
-            });
-        } catch (e) {
-            if (!Object.prototype.hasOwnProperty.call(ocWin, 'document')) {
-                throw e;
-            }
-        }
+        defineMutable(ocWin, 'document', documentFace);
     }
     var hostDocument = globalThis.document;
     if (hostDocument && hostDocument !== documentFace) {

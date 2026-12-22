@@ -11,96 +11,21 @@
     if (!NATIVE_WEBGL) globalThis.WebGL2RenderingContext = WebGL2RenderingContext;
 
 
-    function Encoder(len) {
-        this.bytes = new Uint8Array(len + 1);
-        this.dv = new DataView(this.bytes.buffer);
-        this.pos = 1; // byte 0 is the opcode, set by done()
-    }
-    Encoder.prototype.u8 = function (v) {
-        this.dv.setUint8(this.pos, v);
-        this.pos += 1;
-        return this;
-    };
-    Encoder.prototype.u16 = function (v) {
-        this.dv.setUint16(this.pos, v, true);
-        this.pos += 2;
-        return this;
-    };
-    Encoder.prototype.i32 = function (v) {
-        this.dv.setInt32(this.pos, v, true);
-        this.pos += 4;
-        return this;
-    };
-    Encoder.prototype.u32 = function (v) {
-        this.dv.setUint32(this.pos, v >>> 0, true);
-        this.pos += 4;
-        return this;
-    };
-    Encoder.prototype.f32 = function (v) {
-        this.dv.setFloat32(this.pos, v, true);
-        this.pos += 4;
-        return this;
-    };
-    Encoder.prototype.done = function (opcode) {
-        var len = GLOP_PAYLOAD_LEN[opcode];
-        if (len !== undefined && len >= 0 && this.pos - 1 !== len) {
-            throw new Error(
-                'gl stream: opcode ' + opcode + ' payload drift (table ' + len + ', wrote ' + (this.pos - 1) + ')'
-            );
-        }
-        this.bytes[0] = opcode;
-        return this.bytes.subarray(0, this.pos);
-    };
+    var Encoder = globalThis.__ocShared.makeEncoder(GLOP_PAYLOAD_LEN, 'gl');
 
     function emit(targetId, opcode, payload) {
         payload[0] = opcode;
         __gl_stream_emit(targetId, Array.prototype.slice.call(payload));
     }
 
-    function intern(targetId, bytes) {
-        if (typeof __opencatGLIntern === 'function') {
-            if (!(bytes instanceof Uint8Array)) {
-                throw new Error('intern: non-U8 ' + (bytes && bytes.constructor ? bytes.constructor.name : typeof bytes));
-            }
-            return __opencatGLIntern(targetId, bytes);
-        }
-        return __gl_stream_intern(targetId, Array.prototype.slice.call(bytes));
-    }
-
-    function utf8(str) {
-        var out = [];
-        for (var i = 0; i < str.length; i++) {
-            var cp = str.codePointAt(i);
-            if (cp > 0xffff) i++;
-            if (cp < 0x80) {
-                out.push(cp);
-            } else if (cp < 0x800) {
-                out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
-            } else if (cp < 0x10000) {
-                out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
-            } else {
-                out.push(
-                    0xf0 | (cp >> 18),
-                    0x80 | ((cp >> 12) & 0x3f),
-                    0x80 | ((cp >> 6) & 0x3f),
-                    0x80 | (cp & 0x3f)
-                );
-            }
-        }
-        return new Uint8Array(out);
-    }
+    var intern = globalThis.__ocShared.internBytes;
+    var utf8 = globalThis.__ocShared.utf8;
 
     function internString(targetId, str) {
         return intern(targetId, utf8(str));
     }
 
-    function typedBytes(data) {
-        if (data && data.buffer instanceof ArrayBuffer) {
-            return new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
-        }
-        if (data instanceof ArrayBuffer) return new Uint8Array(data);
-        return null;
-    }
+    var typedBytes = globalThis.__ocShared.typedBytes;
 
     function f32Bytes(data) {
         return typedBytes(Array.isArray(data) ? new Float32Array(data) : data);
@@ -1236,6 +1161,23 @@
             emit(streamId, GLOP.TEX_PARAM_F, e.done(GLOP.TEX_PARAM_F));
         };
 
+        function texSourceBytes(pixels, width, height) {
+            var bytes = typedBytes(pixels);
+            if (!bytes && pixels.__ocPixels && pixels.__ocPixels.rgba) {
+                bytes = pixels.__ocPixels.rgba;
+                if (!width) width = pixels.__ocPixels.width;
+                if (!height) height = pixels.__ocPixels.height;
+            }
+            if (!bytes && (pixels.__opencatSurface === true || typeof pixels.getContext === 'function')) {
+                var src = pixels.__opencatSurface === true ? pixels : pixels.getContext('2d');
+                var img = src ? src.getImageData(0, 0, width, height) : null;
+                if (img) {
+                    bytes = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+                }
+            }
+            return [bytes, width, height];
+        }
+
         function encodeTexData(e, bytes) {
             if (bytes) {
                 var range = intern(streamId, bytes);
@@ -1260,19 +1202,10 @@
             }
             var bytes = null;
             if (pixels !== undefined && pixels !== null) {
-                bytes = typedBytes(pixels);
-                if (!bytes && pixels.__ocPixels && pixels.__ocPixels.rgba) {
-                    bytes = pixels.__ocPixels.rgba;
-                    if (width === undefined || !width) width = pixels.__ocPixels.width;
-                    if (height === undefined || !height) height = pixels.__ocPixels.height;
-                }
-                if (!bytes && (pixels.__opencatSurface === true || typeof pixels.getContext === 'function')) {
-                    var src = pixels.__opencatSurface === true ? pixels : pixels.getContext('2d');
-                    var img = src ? src.getImageData(0, 0, width, height) : null;
-                    if (img) {
-                        bytes = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
-                    }
-                }
+                var tp = texSourceBytes(pixels, width, height);
+                bytes = tp[0];
+                width = tp[1];
+                height = tp[2];
                 if (!bytes) {
                     badToken(
                         'texImage2D',
@@ -1297,19 +1230,10 @@
             }
             var bytes = null;
             if (pixels !== undefined && pixels !== null) {
-                bytes = typedBytes(pixels);
-                if (!bytes && pixels.__ocPixels && pixels.__ocPixels.rgba) {
-                    bytes = pixels.__ocPixels.rgba;
-                    if (!width) width = pixels.__ocPixels.width;
-                    if (!height) height = pixels.__ocPixels.height;
-                }
-                if (!bytes && (pixels.__opencatSurface === true || typeof pixels.getContext === 'function')) {
-                    var src = pixels.__opencatSurface === true ? pixels : pixels.getContext('2d');
-                    var img = src ? src.getImageData(0, 0, width, height) : null;
-                    if (img) {
-                        bytes = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
-                    }
-                }
+                var tp = texSourceBytes(pixels, width, height);
+                bytes = tp[0];
+                width = tp[1];
+                height = tp[2];
             }
             var e = new Encoder(28);
             e.u16(target).u8(level).i32(x).i32(y).u32(width).u32(height).u16(format).u16(type);

@@ -5,40 +5,12 @@
     var handleCache = Object.create(null);
 
     if (typeof __dom_create_element !== 'function') {
-        function detachedStyle() {
-            var values = Object.create(null);
-            return new Proxy(values, {
-                get(target, prop) {
-                    if (typeof prop !== 'string') return target[prop];
-                    if (prop === 'setProperty') {
-                        return function (name, value) { values[name] = String(value); };
-                    }
-                    if (prop === 'getPropertyValue') {
-                        return function (name) {
-                            var v = values[name];
-                            return v === undefined ? '' : String(v);
-                        };
-                    }
-                    if (prop === 'removeProperty') return function () { return ''; };
-                    if (prop === 'cssText') return target.cssText || '';
-                    var v = values[prop];
-                    return v === undefined ? '' : v;
-                },
-                set(target, prop, value) {
-                    if (typeof prop !== 'string') return false;
-                    values[prop] = value;
-                    return true;
-                },
-                has(_t, prop) { return globalThis.__ocStyleHas(prop); },
-            });
-        }
-
         function detachedNode(nodeType, tag, text) {
             var node = {
                 nodeType: nodeType,
                 nodeName: nodeType === 3 ? '#text' : String(tag).toUpperCase(),
                 tagName: nodeType === 3 ? undefined : String(tag).toUpperCase(),
-                style: detachedStyle(),
+                style: globalThis.__ocShared.plainStyle(),
                 childNodes: [],
                 parentNode: null,
                 appendChild(child) {
@@ -129,20 +101,10 @@
                 },
             });
             Object.defineProperty(node, 'nextSibling', {
-                get: function () {
-                    var p = node.parentNode;
-                    if (!p) return null;
-                    var i = p.childNodes.indexOf(node);
-                    return i >= 0 && i + 1 < p.childNodes.length ? p.childNodes[i + 1] : null;
-                },
+                get: function () { return globalThis.__ocShared.siblingAfter(node); },
             });
             Object.defineProperty(node, 'previousSibling', {
-                get: function () {
-                    var p = node.parentNode;
-                    if (!p) return null;
-                    var i = p.childNodes.indexOf(node);
-                    return i > 0 ? p.childNodes[i - 1] : null;
-                },
+                get: function () { return globalThis.__ocShared.siblingBefore(node); },
             });
             return node;
         }
@@ -156,38 +118,15 @@
         return;
     }
 
-    function styleKey(name) {
-        name = String(name);
-        if (name.indexOf('--') === 0) return name;
-        if (name.indexOf('-') < 0) return name;
-        return name.replace(/-([a-z])/g, function (_, c) { return c.toUpperCase(); });
-    }
-
-    function applyCssText(id, text) {
-        var parts = String(text).split(';');
-        for (var i = 0; i < parts.length; i++) {
-            var colon = parts[i].indexOf(':');
-            if (colon < 0) continue;
-            var name = parts[i].slice(0, colon).trim();
-            var value = parts[i].slice(colon + 1).trim();
-            if (name) __write_style_value(id, styleKey(name), value);
-        }
-    }
+    var styleKey = globalThis.__ocStyleKey;
+    var applyCssText = globalThis.__ocApplyCssText;
 
     function styleProxy(id) {
         return new Proxy({}, {
             get(_t, prop) {
                 if (typeof prop !== 'string') return undefined;
-                if (prop === 'setProperty') {
-                    return function (name, value) { __write_style_value(id, styleKey(name), value); };
-                }
-                if (prop === 'getPropertyValue') {
-                    return function (name) {
-                        var v = __read_style_value(id, styleKey(name));
-                        return v === null || v === undefined ? '' : String(v);
-                    };
-                }
-                if (prop === 'removeProperty') return function () { return ''; };
+                var acc = globalThis.__ocStyleMethodAccessor(id, prop);
+                if (acc !== undefined) return acc;
                 if (prop === 'cssText') return '';
                 var v = __read_style_value(id, styleKey(prop));
                 return v === null || v === undefined ? '' : String(v);
@@ -259,11 +198,7 @@
 
     function rectOf(id) {
         var b = boxOf(id);
-        return {
-            left: b.left, top: b.top, width: b.width, height: b.height,
-            right: b.left + b.width, bottom: b.top + b.height,
-            x: b.left, y: b.top,
-        };
+        return globalThis.__ocRect4(b.left, b.top, b.width, b.height);
     }
 
     function selectorParts(selector) {
@@ -332,6 +267,18 @@
         return target;
     }
 
+    function walkTree(id, keep) {
+        var out = [];
+        (function walk(parentId) {
+            var kids = childHandles(parentId);
+            for (var i = 0; i < kids.length; i++) {
+                if (keep(kids[i])) out.push(kids[i]);
+                walk(nodeId(kids[i]));
+            }
+        })(String(id));
+        return out;
+    }
+
     function treeMethods(id, target) {
         target.appendChild = function (child) { return moveChild(id, child, 'append'); };
         target.insertBefore = function (child, reference) { return moveChild(id, child, 'before', reference); };
@@ -360,16 +307,8 @@
         target.getBoundingClientRect = function () { return rectOf(id); };
         target.querySelectorAll = function (selector) {
             var parts = selectorParts(selector);
-            var out = [];
-            if (!parts) return out;
-            (function walk(parentId) {
-                var kids = childHandles(parentId);
-                for (var i = 0; i < kids.length; i++) {
-                    if (matchesParts(kids[i], parts)) out.push(kids[i]);
-                    walk(nodeId(kids[i]));
-                }
-            })(String(id));
-            return out;
+            if (!parts) return [];
+            return walkTree(id, function (h) { return matchesParts(h, parts); });
         };
         target.querySelector = function (selector) {
             var list = target.querySelectorAll(selector);
@@ -381,16 +320,9 @@
         };
         target.getElementsByClassName = function (name) {
             var want = String(name);
-            var out = [];
-            (function walk(parentId) {
-                var kids = childHandles(parentId);
-                for (var i = 0; i < kids.length; i++) {
-                    var cls = String(kids[i].className || '');
-                    if (cls.split(/\s+/).indexOf(want) >= 0) out.push(kids[i]);
-                    walk(nodeId(kids[i]));
-                }
-            })(String(id));
-            return out;
+            return walkTree(id, function (h) {
+                return String(h.className || '').split(/\s+/).indexOf(want) >= 0;
+            });
         };
         target.getBBox = function () {
             var b = boxOf(id);

@@ -107,6 +107,17 @@
         return Number.isFinite(n) ? n : 0;
     }
 
+    function makeAddColorStop(offsets, colors) {
+        return function (offset, color) {
+            var off = num(offset);
+            if (!(off >= 0 && off <= 1)) {
+                throw new Error('addColorStop: offset must be in [0, 1], got ' + offset);
+            }
+            offsets.push(off);
+            colors.push(String(color));
+        };
+    }
+
     function matMul(m, n) {
         return {
             a: m.a * n.a + m.c * n.b,
@@ -372,8 +383,7 @@
             return true;
         }
 
-        function flushPath() {
-            batchFlush();
+        function flushPendingPath() {
             if (beginPending) {
                 beginPending = false;
                 __canvas_begin_path(id);
@@ -383,6 +393,11 @@
                 ovalPending = null;
                 __canvas_path_add_oval(id, o.x, o.y, o.w, o.h);
             }
+        }
+
+        function flushPath() {
+            batchFlush();
+            flushPendingPath();
         }
 
         function sendAlpha(alpha) {
@@ -740,15 +755,7 @@
             },
 
             beginPath() {
-                if (beginPending) {
-                    beginPending = false;
-                    __canvas_begin_path(id);
-                }
-                if (ovalPending) {
-                    var o0 = ovalPending;
-                    ovalPending = null;
-                    __canvas_path_add_oval(id, o0.x, o0.y, o0.w, o0.h);
-                }
+                flushPendingPath();
                 pathBounds = null;
                 cur.x = 0; cur.y = 0; cur.known = false;
                 beginPending = true;
@@ -766,14 +773,7 @@
                     x0: num(x0), y0: num(y0), x1: num(x1), y1: num(y1),
                     offsets: offsets,
                     colors: colors,
-                    addColorStop(offset, color) {
-                        var off = num(offset);
-                        if (!(off >= 0 && off <= 1)) {
-                            throw new Error('addColorStop: offset must be in [0, 1], got ' + offset);
-                        }
-                        offsets.push(off);
-                        colors.push(String(color));
-                    },
+                    addColorStop: makeAddColorStop(offsets, colors),
                 };
             },
             createRadialGradient(x0, y0, r0, x1, y1, r1) {
@@ -786,14 +786,7 @@
                     x1: num(x1), y1: num(y1), r1: num(r1),
                     offsets: offsets,
                     colors: colors,
-                    addColorStop(offset, color) {
-                        var off = num(offset);
-                        if (!(off >= 0 && off <= 1)) {
-                            throw new Error('addColorStop: offset must be in [0, 1], got ' + offset);
-                        }
-                        offsets.push(off);
-                        colors.push(String(color));
-                    },
+                    addColorStop: makeAddColorStop(offsets, colors),
                 };
             },
             createPattern(source, repetition) {

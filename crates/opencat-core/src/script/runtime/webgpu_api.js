@@ -13,6 +13,17 @@
         return;
     }
 
+    function resolveSize(sizeW, sizeH, key) {
+        var width = Number(sizeW) > 0 ? Math.floor(Number(sizeW)) : 0;
+        var height = Number(sizeH) > 0 ? Math.floor(Number(sizeH)) : 0;
+        if (!width || !height) {
+            var box = (typeof __read_box === 'function' && __read_box(key)) || {};
+            if (!width) width = Math.round(Number(box.width) || 0);
+            if (!height) height = Math.round(Number(box.height) || 0);
+        }
+        return [Math.max(1, width), Math.max(1, height)];
+    }
+
     function installNativeWebGPU() {
         var nativeCanvases = {};
         ['ResizeObserver', 'IntersectionObserver'].forEach(function (name) {
@@ -24,17 +35,6 @@
             Stub.prototype.disconnect = function () {};
             globalThis[name] = Stub;
         });
-
-        function resolveSize(sizeW, sizeH, key) {
-            var width = Number(sizeW) > 0 ? Math.floor(Number(sizeW)) : 0;
-            var height = Number(sizeH) > 0 ? Math.floor(Number(sizeH)) : 0;
-            if (!width || !height) {
-                var box = (typeof __read_box === 'function' && __read_box(key)) || {};
-                if (!width) width = Math.round(Number(box.width) || 0);
-                if (!height) height = Math.round(Number(box.height) || 0);
-            }
-            return [Math.max(1, width), Math.max(1, height)];
-        }
 
         function getNativeGpuContext(nodeId, sizeW, sizeH, originX, originY) {
             var key = String(nodeId);
@@ -309,47 +309,7 @@
     var ALPHA_MODE = { opaque: 0, premultiplied: 1 };
 
 
-    function Encoder(len) {
-        this.bytes = new Uint8Array(len + 1);
-        this.dv = new DataView(this.bytes.buffer);
-        this.pos = 1; // byte 0 is the opcode, set by done()
-    }
-    Encoder.prototype.u8 = function (v) {
-        this.dv.setUint8(this.pos, v);
-        this.pos += 1;
-        return this;
-    };
-    Encoder.prototype.u32 = function (v) {
-        this.dv.setUint32(this.pos, v >>> 0, true);
-        this.pos += 4;
-        return this;
-    };
-    Encoder.prototype.i32 = function (v) {
-        this.dv.setInt32(this.pos, v, true);
-        this.pos += 4;
-        return this;
-    };
-    Encoder.prototype.f32 = function (v) {
-        this.dv.setFloat32(this.pos, v, true);
-        this.pos += 4;
-        return this;
-    };
-    Encoder.prototype.u64 = function (v) {
-        this.dv.setUint32(this.pos, v >>> 0, true);
-        this.dv.setUint32(this.pos + 4, Math.floor(v / 4294967296) >>> 0, true);
-        this.pos += 8;
-        return this;
-    };
-    Encoder.prototype.done = function (opcode) {
-        var len = W_PAYLOAD_LEN[opcode];
-        if (len !== undefined && len >= 0 && this.pos - 1 !== len) {
-            throw new Error(
-                'wgpu stream: opcode ' + opcode + ' payload drift (table ' + len + ', wrote ' + (this.pos - 1) + ')'
-            );
-        }
-        this.bytes[0] = opcode;
-        return this.bytes.subarray(0, this.pos);
-    };
+    var Encoder = globalThis.__ocShared.makeEncoder(W_PAYLOAD_LEN, 'wgpu');
 
     function ensureOpenFor(targetId) {
         var ctx = registeredCanvasCtx[targetId];
@@ -393,13 +353,7 @@
             return id;
         }
         ensureOpenFor(targetId);
-        if (typeof __opencatGLIntern === 'function') {
-            if (!(bytes instanceof Uint8Array)) {
-                throw new Error('intern: non-U8 ' + (bytes && bytes.constructor ? bytes.constructor.name : typeof bytes));
-            }
-            return __opencatGLIntern(targetId, bytes);
-        }
-        return __gl_stream_intern(targetId, Array.prototype.slice.call(bytes));
+        return globalThis.__ocShared.internBytes(targetId, bytes);
     }
 
     function pendingInternKey(bytes) {
@@ -425,28 +379,7 @@
         return v;
     }
 
-    function utf8(str) {
-        var out = [];
-        for (var i = 0; i < str.length; i++) {
-            var cp = str.codePointAt(i);
-            if (cp > 0xffff) i++;
-            if (cp < 0x80) {
-                out.push(cp);
-            } else if (cp < 0x800) {
-                out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
-            } else if (cp < 0x10000) {
-                out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
-            } else {
-                out.push(
-                    0xf0 | (cp >> 18),
-                    0x80 | ((cp >> 12) & 0x3f),
-                    0x80 | ((cp >> 6) & 0x3f),
-                    0x80 | (cp & 0x3f)
-                );
-            }
-        }
-        return new Uint8Array(out);
-    }
+    var utf8 = globalThis.__ocShared.utf8;
 
     function internString(targetId, str) {
         return intern(targetId, utf8(str));
@@ -456,13 +389,7 @@
         return internString(targetId, JSON.stringify(wrapHandles(desc)));
     }
 
-    function typedBytes(data) {
-        if (data && data.buffer instanceof ArrayBuffer) {
-            return new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
-        }
-        if (data instanceof ArrayBuffer) return new Uint8Array(data);
-        return null;
-    }
+    var typedBytes = globalThis.__ocShared.typedBytes;
 
 
     function makeStub(ctor, kind, id) {
@@ -1403,14 +1330,8 @@
             }
             return existing;
         }
-        var width = Number(sizeW) > 0 ? Math.floor(Number(sizeW)) : 0;
-        var height = Number(sizeH) > 0 ? Math.floor(Number(sizeH)) : 0;
-        if (!width || !height) {
-            var box = (typeof __read_box === 'function' && __read_box(key)) || {};
-            if (!width) width = Math.round(Number(box.width) || 0);
-            if (!height) height = Math.round(Number(box.height) || 0);
-        }
-        var cc = makeCanvasContext(key, Math.max(1, width), Math.max(1, height), originX, originY);
+        var wh = resolveSize(sizeW, sizeH, key);
+        var cc = makeCanvasContext(key, wh[0], wh[1], originX, originY);
         registeredCanvasCtx[key] = cc;
         registeredCount++;
         return cc;

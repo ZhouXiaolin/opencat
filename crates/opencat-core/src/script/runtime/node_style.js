@@ -14,6 +14,7 @@
         }
         throw new Error(apiName + ": unknown id '" + key + "'");
     }
+    globalThis.__ocAssertVisualTarget = assertVisualTarget;
 
     function styleKey(name) {
         name = String(name);
@@ -21,6 +22,7 @@
         if (name.indexOf('-') < 0) return name;
         return name.replace(/-([a-z])/g, function (_, c) { return c.toUpperCase(); });
     }
+    globalThis.__ocStyleKey = styleKey;
 
     function styleHas(prop) {
         if (typeof prop !== 'string') return true;
@@ -29,20 +31,39 @@
     }
     globalThis.__ocStyleHas = styleHas;
 
+    function styleMethodAccessor(id, prop) {
+        if (prop === 'setProperty') {
+            return function (name, value) { __write_style_value(id, styleKey(name), value); };
+        }
+        if (prop === 'getPropertyValue') {
+            return function (name) {
+                var v = __read_style_value(id, styleKey(name));
+                return v === null || v === undefined ? '' : String(v);
+            };
+        }
+        if (prop === 'removeProperty') return function () { return ''; };
+        return undefined;
+    }
+    globalThis.__ocStyleMethodAccessor = styleMethodAccessor;
+
+    function applyCssText(id, text) {
+        var parts = String(text).split(';');
+        for (var i = 0; i < parts.length; i++) {
+            var colon = parts[i].indexOf(':');
+            if (colon < 0) continue;
+            var name = parts[i].slice(0, colon).trim();
+            var value = parts[i].slice(colon + 1).trim();
+            if (name) __write_style_value(id, styleKey(name), value);
+        }
+    }
+    globalThis.__ocApplyCssText = applyCssText;
+
     function makeStyleProxy(id) {
         return new Proxy({}, {
             get(_target, prop) {
                 if (typeof prop !== 'string') return undefined;
-                if (prop === 'setProperty') {
-                    return function (name, value) { __write_style_value(id, styleKey(name), value); };
-                }
-                if (prop === 'getPropertyValue') {
-                    return function (name) {
-                        var v = __read_style_value(id, styleKey(name));
-                        return v === null || v === undefined ? '' : String(v);
-                    };
-                }
-                if (prop === 'removeProperty') return function () { return ''; };
+                var acc = styleMethodAccessor(id, prop);
+                if (acc !== undefined) return acc;
                 if (prop === 'cssText') {
                     return function () { return ''; };
                 }
@@ -52,22 +73,11 @@
             set(_target, prop, value) {
                 if (typeof prop !== 'string') return false;
                 if (prop === 'cssText') {
-                    String(value).split(';').forEach(function (decl) {
-                        var i = decl.indexOf(':');
-                        if (i < 0) return;
-                        var name = decl.slice(0, i).trim();
-                        if (!name) return;
-                        __write_style_value(id, styleKey(name), decl.slice(i + 1).trim());
-                    });
+                    applyCssText(id, value);
                     return true;
                 }
                 if (prop === 'innerText' || prop === 'textContent') {
-                    var textKids = __dom_children(id) || [];
-                    if (textKids.length) {
-                        __dom_set_text(id, String(value));
-                    } else {
-                        writeText(id, value);
-                    }
+                    setTextValue(id, value);
                     return true;
                 }
                 __write_style_value(id, styleKey(prop), value);
@@ -76,6 +86,15 @@
             has(_t, prop) { return styleHas(prop); },
         });
     }
+
+    function rect4(left, top, width, height) {
+        return {
+            left: left, top: top, width: width, height: height,
+            right: left + width, bottom: top + height,
+            x: left, y: top,
+        };
+    }
+    globalThis.__ocRect4 = rect4;
 
     function box(id) {
         var laid = (typeof __read_layout_box === 'function' && __read_layout_box(id)) || null;
@@ -101,11 +120,7 @@
                 }
             }
         }
-        return {
-            left: left, top: top, width: width, height: height,
-            right: left + width, bottom: top + height,
-            x: left, y: top,
-        };
+        return rect4(left, top, width, height);
     }
 
     function wrapperBox(id) {
@@ -117,11 +132,7 @@
             var t = Number(laid.top) || 0;
             var w = Number(laid.width) || 0;
             var h = Number(laid.height) || 0;
-            return {
-                left: l, top: t, width: w, height: h,
-                right: l + w, bottom: t + h,
-                x: l, y: t,
-            };
+            return rect4(l, t, w, h);
         }
         var b = (__text_element_boxes(String(range[2]), [[range[0], range[1]]]) || [])[0];
         if (!b) return box(id);
@@ -129,11 +140,7 @@
         var top = Number(b.top) || 0;
         var width = Number(b.width) || 0;
         var height = Number(b.height) || 0;
-        return {
-            left: left, top: top, width: width, height: height,
-            right: left + width, bottom: top + height,
-            x: left, y: top,
-        };
+        return rect4(left, top, width, height);
     }
 
     function elementBox(id) {
@@ -239,6 +246,15 @@
         return initial === null || initial === undefined ? '' : String(initial);
     }
 
+    function setTextValue(id, value) {
+        var kids = __dom_children(id) || [];
+        if (kids.length) {
+            __dom_set_text(id, String(value));
+        } else {
+            writeText(id, value);
+        }
+    }
+
     function elementMembers(id, own, getNode) {
         var style = makeStyleProxy(id);
         var canvasSize = null;
@@ -298,23 +314,9 @@
             set height(v) { canvasBox().h = Math.max(0, Math.floor(Number(v) || 0)); },
 
             get textContent() { return readText(id); },
-            set textContent(value) {
-                var kids = __dom_children(id) || [];
-                if (kids.length) {
-                    __dom_set_text(id, String(value));
-                } else {
-                    writeText(id, value);
-                }
-            },
+            set textContent(value) { setTextValue(id, value); },
             get innerHTML() { return escapeHtml(__dom_text(id) || ''); },
-            set innerHTML(value) {
-                var kids = __dom_children(id) || [];
-                if (kids.length) {
-                    __dom_set_text(id, unescapeHtml(String(value)));
-                } else {
-                    writeText(id, unescapeHtml(String(value)));
-                }
-            },
+            set innerHTML(value) { setTextValue(id, unescapeHtml(String(value))); },
             get nodeValue() { return readText(id); },
             set nodeValue(value) { writeText(id, value); },
 

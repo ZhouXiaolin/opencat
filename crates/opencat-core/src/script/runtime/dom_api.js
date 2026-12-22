@@ -68,40 +68,12 @@
         return globalThis.ctx.__domTarget(id, { allowUnknown: true });
     }
 
-    function rootStyle() {
-        var values = Object.create(null);
-        return new Proxy(values, {
-            get(target, prop) {
-                if (typeof prop !== 'string') return target[prop];
-                if (prop === 'cssText') return values.cssText || '';
-                if (prop === 'setProperty') {
-                    return function (name, value) { values[name] = String(value); };
-                }
-                if (prop === 'getPropertyValue') {
-                    return function (name) {
-                        var v = values[name];
-                        return v === undefined ? '' : String(v);
-                    };
-                }
-                if (prop === 'removeProperty') return function () { return ''; };
-                var v = values[prop];
-                return v === undefined ? '' : v;
-            },
-            set(target, prop, value) {
-                if (typeof prop !== 'string') return false;
-                values[prop] = value;
-                return true;
-            },
-            has(_t, prop) { return globalThis.__ocStyleHas(prop); },
-        });
-    }
-
     function rootElement() {
         var root = {
             nodeType: 9,
             nodeName: '#document',
             parentNode: null,
-            style: rootStyle(),
+            style: globalThis.__ocShared.plainStyle(),
             createElement(tag) { return globalThis.__ocTree.createElement(tag); },
             createElementNS(ns, tag) {
                 if (String(ns) === SVG_NS) return svgElement(tag, SVG_NS);
@@ -362,41 +334,8 @@
         return { x: x, y: y };
     }
 
-    function shadowElement(tagName, opts) {
-        var tag = String(tagName || 'div').toUpperCase();
-        var node = {
-            nodeType: 1,
-            nodeName: tag,
-            tagName: tag,
-            style: rootStyle(),
-            attributes: {},
-            childNodes: [],
-            parentNode: null,
-            parentElement: null,
-            classList: shadowClassList(),
-            appendChild(child) {
-                if (!child) return child;
-                attachShadowParent(child, node);
-                node.childNodes.push(child);
-                return child;
-            },
-            insertBefore(child, reference) {
-                if (!child) return child;
-                attachShadowParent(child, node);
-                var i = reference ? node.childNodes.indexOf(reference) : -1;
-                if (i < 0) node.childNodes.push(child);
-                else node.childNodes.splice(i, 0, child);
-                return child;
-            },
-            removeChild(child) {
-                var i = node.childNodes.indexOf(child);
-                if (i >= 0) {
-                    node.childNodes.splice(i, 1);
-                    attachShadowParent(child, null);
-                }
-                return child;
-            },
-            contains: function () { return false; },
+    function attrQueryMembers(node) {
+        return {
             setAttribute: function (name, value) {
                 node.attributes[name] = String(value);
             },
@@ -425,12 +364,51 @@
             },
             querySelectorAll: function (sel) { return svgQueryAll(node, sel); },
             matches: function (sel) { return svgMatches(node, sel); },
+        };
+    }
+
+    function shadowElement(tagName, opts) {
+        var tag = String(tagName || 'div').toUpperCase();
+        var node = {
+            nodeType: 1,
+            nodeName: tag,
+            tagName: tag,
+            style: globalThis.__ocShared.plainStyle(),
+            attributes: {},
+            childNodes: [],
+            parentNode: null,
+            parentElement: null,
+            classList: shadowClassList(),
+            appendChild(child) {
+                if (!child) return child;
+                attachShadowParent(child, node);
+                node.childNodes.push(child);
+                return child;
+            },
+            insertBefore(child, reference) {
+                if (!child) return child;
+                attachShadowParent(child, node);
+                var i = reference ? node.childNodes.indexOf(reference) : -1;
+                if (i < 0) node.childNodes.push(child);
+                else node.childNodes.splice(i, 0, child);
+                return child;
+            },
+            removeChild(child) {
+                var i = node.childNodes.indexOf(child);
+                if (i >= 0) {
+                    node.childNodes.splice(i, 1);
+                    attachShadowParent(child, null);
+                }
+                return child;
+            },
+            contains: function () { return false; },
             focus: function () {},
             blur: function () {},
             getBoundingClientRect: function () {
                 return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
             },
         };
+        Object.assign(node, attrQueryMembers(node));
         Object.defineProperty(node, 'children', { get: function () { return node.childNodes.filter(function (c) { return c && c.nodeType === 1; }); } });
         Object.defineProperty(node, 'className', {
             get: function () { return node.attributes['class'] || ''; },
@@ -578,6 +556,12 @@
     }
     globalThis.__ocOffscreenById = function (id) { return offscreenById[id] || null; };
 
+    function canvasElement() {
+        var canvas = shadowElement('canvas', {});
+        markOffscreenCanvas(canvas);
+        return canvas;
+    }
+
     function attachOffscreenConsumers(node) {
         node.toDataURL = function () {
             if (typeof __opencatRasterCanvasPNG !== 'function') {
@@ -587,12 +571,7 @@
             var h = Math.max(1, Math.ceil(node.height > 0 ? node.height : 1));
             var out = new Uint8Array(w * h * 4 + w + h + 4096);
             var len = __opencatRasterCanvasPNG(node.__ocOffscreenId, w, h, out);
-            var binary = '';
-            var chunk = out.subarray(0, len);
-            for (var i = 0; i < chunk.length; i += 0x8000) {
-                binary += String.fromCharCode.apply(null, chunk.subarray(i, i + 0x8000));
-            }
-            return 'data:image/png;base64,' + btoa(binary);
+            return globalThis.__ocShared.pngDataUrl(out, len);
         };
         node.getImageData = function (x, y, w, h) {
             if (typeof __opencatRasterCanvas !== 'function') {
@@ -709,7 +688,7 @@
             tagName: tag,
             localName: tag,
             namespaceURI: ns || SVG_NS,
-            style: rootStyle(),
+            style: globalThis.__ocShared.plainStyle(),
             attributes: {},
             childNodes: [],
             parentNode: null,
@@ -728,39 +707,12 @@
                 old.parentElement = null;
                 return old;
             },
-            setAttribute: function (name, value) {
-                node.attributes[name] = String(value);
-            },
-            getAttribute: function (name) {
-                return Object.prototype.hasOwnProperty.call(node.attributes, name)
-                    ? node.attributes[name]
-                    : null;
-            },
-            removeAttribute: function (name) { delete node.attributes[name]; },
-            hasAttribute: function (name) {
-                return Object.prototype.hasOwnProperty.call(node.attributes, name);
-            },
-            toggleAttribute: function (name, force) {
-                var has = Object.prototype.hasOwnProperty.call(node.attributes, name);
-                var want = force === undefined ? !has : !!force;
-                if (want) node.attributes[name] = '';
-                else delete node.attributes[name];
-                return want;
-            },
-            addEventListener: function () {},
-            removeEventListener: function () {},
-            dispatchEvent: function () { return true; },
-            querySelector: function (sel) {
-                var list = svgQueryAll(node, sel);
-                return list.length ? list[0] : null;
-            },
-            querySelectorAll: function (sel) { return svgQueryAll(node, sel); },
-            matches: function (sel) { return svgMatches(node, sel); },
             getBoundingClientRect: function () {
                 return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
             },
             getBBox: function () { return { x: 0, y: 0, width: 0, height: 0 }; },
         };
+        Object.assign(node, attrQueryMembers(node));
         Object.defineProperty(node, 'children', {
             get: function () {
                 return node.childNodes.filter(function (c) { return c && c.nodeType === 1; });
@@ -806,20 +758,10 @@
             get: function () { return node.childNodes[node.childNodes.length - 1] || null; },
         });
         Object.defineProperty(node, 'nextSibling', {
-            get: function () {
-                var p = node.parentNode;
-                if (!p) return null;
-                var i = p.childNodes.indexOf(node);
-                return i >= 0 && i + 1 < p.childNodes.length ? p.childNodes[i + 1] : null;
-            },
+            get: function () { return globalThis.__ocShared.siblingAfter(node); },
         });
         Object.defineProperty(node, 'previousSibling', {
-            get: function () {
-                var p = node.parentNode;
-                if (!p) return null;
-                var i = p.childNodes.indexOf(node);
-                return i > 0 ? p.childNodes[i - 1] : null;
-            },
+            get: function () { return globalThis.__ocShared.siblingBefore(node); },
         });
         node.cloneNode = function (deep) {
             var copy = svgElement(tag, node.namespaceURI);
@@ -1075,11 +1017,7 @@
             return [elementFor(selectorToId('document.querySelectorAll', selector), 'document.querySelectorAll')];
         },
         createElement(tag) {
-            if (String(tag).toLowerCase() === 'canvas') {
-                var canvas = shadowElement('canvas', {});
-                markOffscreenCanvas(canvas);
-                return canvas;
-            }
+            if (String(tag).toLowerCase() === 'canvas') return canvasElement();
             if (String(tag).toLowerCase() === 'template') {
                 var tpl = globalThis.__ocTree.createElement(tag);
                 Object.defineProperty(tpl, 'content', { get: function () { return tpl; } });
@@ -1089,11 +1027,7 @@
         },
         createElementNS(ns, tag) {
             if (String(ns) === SVG_NS) return svgElement(tag, SVG_NS);
-            if (String(tag).toLowerCase() === 'canvas') {
-                var canvas = shadowElement('canvas', {});
-                markOffscreenCanvas(canvas);
-                return canvas;
-            }
+            if (String(tag).toLowerCase() === 'canvas') return canvasElement();
             return globalThis.__ocTree.createElement(tag);
         },
         createTextNode(text) {

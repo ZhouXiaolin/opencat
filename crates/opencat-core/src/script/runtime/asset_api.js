@@ -64,11 +64,7 @@
 
     function bytesOf(source) {
         if (source && source.__ocBytes) return source.__ocBytes;
-        if (source instanceof ArrayBuffer) return new Uint8Array(source);
-        if (source && source.buffer instanceof ArrayBuffer) {
-            return new Uint8Array(source.buffer, source.byteOffset || 0, source.byteLength);
-        }
-        return null;
+        return globalThis.__ocShared.typedBytes(source);
     }
 
     function utf8Decode(bytes) {

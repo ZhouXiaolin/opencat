@@ -885,10 +885,99 @@ pub fn apply_custom_property<V: VarSource + ?Sized>(
                 };
             }
         }
+        "font-variant-numeric" => {
+            let mut tabular = false;
+            for item in cp.value.0.iter() {
+                if let TokenOrValue::Token(Token::Ident(name)) = item
+                    && name.eq_ignore_ascii_case("tabular-nums")
+                {
+                    tabular = true;
+                }
+            }
+            if tabular {
+                let mut list = style.font_features.take().unwrap_or_default();
+                set_font_feature(&mut list, b"tnum", 1);
+                style.font_features = Some(list);
+            }
+        }
+        "font-feature-settings" => {
+            if !is_css_wide_keyword(&cp.value) {
+                style.font_features = Some(parse_font_feature_settings(&cp.value));
+            }
+        }
         other => {
             log::warn!("css: {other} 暂不支持（lightningcss 属性表缺项），已跳过");
         }
     }
+}
+
+fn is_css_wide_keyword(value: &TokenList<'static>) -> bool {
+    value.0.iter().any(|item| {
+        matches!(
+            item,
+            TokenOrValue::Token(Token::Ident(name))
+                if name.eq_ignore_ascii_case("inherit")
+                    || name.eq_ignore_ascii_case("initial")
+                    || name.eq_ignore_ascii_case("unset")
+                    || name.eq_ignore_ascii_case("revert")
+                    || name.eq_ignore_ascii_case("revert-layer")
+        )
+    })
+}
+
+fn set_font_feature(list: &mut Vec<crate::style::OpenTypeFeature>, tag: &[u8; 4], value: u32) {
+    let tag = crate::style::OpenTypeFeature::from_bytes(tag).tag;
+    match list.iter_mut().find(|f| f.tag == tag) {
+        Some(f) => f.value = value,
+        None => list.push(crate::style::OpenTypeFeature { tag, value }),
+    }
+}
+
+fn parse_font_feature_settings(value: &TokenList<'static>) -> Vec<crate::style::OpenTypeFeature> {
+    let mut out: Vec<crate::style::OpenTypeFeature> = Vec::new();
+    let mut cur_tag: Option<u32> = None;
+    let mut cur_value: Option<u32> = None;
+    let mut flush = |cur_tag: &mut Option<u32>,
+                     cur_value: &mut Option<u32>,
+                     out: &mut Vec<crate::style::OpenTypeFeature>| {
+        if let Some(tag) = cur_tag.take() {
+            out.push(crate::style::OpenTypeFeature {
+                tag,
+                value: cur_value.take().unwrap_or(1),
+            });
+        }
+    };
+    for item in value.0.iter() {
+        match item {
+            TokenOrValue::Token(Token::String(s)) => {
+                flush(&mut cur_tag, &mut cur_value, &mut out);
+                let b = s.as_bytes();
+                if b.len() == 4 {
+                    cur_tag = Some(crate::style::OpenTypeFeature::from_bytes(&[b[0], b[1], b[2], b[3]]).tag);
+                } else {
+                    log::warn!("css: font-feature-settings 特性 tag {s} 长度非 4，已跳过");
+                }
+            }
+            TokenOrValue::Token(Token::Ident(name)) => {
+                if name.eq_ignore_ascii_case("on") {
+                    cur_value = Some(1);
+                } else if name.eq_ignore_ascii_case("off") {
+                    cur_value = Some(0);
+                }
+            }
+            TokenOrValue::Token(Token::Number { value, int_value, .. }) => {
+                let v = int_value.unwrap_or_else(|| value.round() as i32);
+                cur_value = Some(v.max(0) as u32);
+            }
+            TokenOrValue::Token(Token::Comma) => {
+                flush(&mut cur_tag, &mut cur_value, &mut out);
+            }
+            TokenOrValue::Token(Token::WhiteSpace(_)) | TokenOrValue::Token(Token::Comment(_)) => {}
+            _ => {}
+        }
+    }
+    flush(&mut cur_tag, &mut cur_value, &mut out);
+    out
 }
 
 fn apply_text_stroke<V: VarSource + ?Sized>(

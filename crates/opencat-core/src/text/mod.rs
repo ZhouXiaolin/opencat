@@ -226,6 +226,7 @@ fn shape_line_key(transformed: &str, style: &ComputedTextStyle) -> u64 {
     style.letter_spacing.to_bits().hash(&mut h);
     style.font_kerning.hash(&mut h);
     style.font_variant_ligatures_none.hash(&mut h);
+    style.font_features.hash(&mut h);
     style.line_height.map(f32::to_bits).hash(&mut h);
     style.line_height_px.map(f32::to_bits).hash(&mut h);
     h.finish()
@@ -244,6 +245,7 @@ fn shape_text_key(transformed: &str, style: &ComputedTextStyle, layout_width: Op
     style.letter_spacing.to_bits().hash(&mut h);
     style.font_kerning.hash(&mut h);
     style.font_variant_ligatures_none.hash(&mut h);
+    style.font_features.hash(&mut h);
     style.line_height.map(f32::to_bits).hash(&mut h);
     style.line_height_px.map(f32::to_bits).hash(&mut h);
     match layout_width {
@@ -1344,6 +1346,9 @@ fn text_attrs<'a>(style: &'a ComputedTextStyle, db: &fontdb::Database) -> Attrs<
         font_features.disable(cosmic_text::FeatureTag::CONTEXTUAL_LIGATURES);
         font_features.disable(cosmic_text::FeatureTag::DISCRETIONARY_LIGATURES);
         font_features.disable(cosmic_text::FeatureTag::CONTEXTUAL_ALTERNATES);
+    }
+    for f in &style.font_features {
+        font_features.set(cosmic_text::FeatureTag::new(&f.to_bytes()), f.value);
     }
     Attrs::new()
         .family(family)

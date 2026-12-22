@@ -361,6 +361,20 @@ fn texture_bind_target(target: u32) -> u32 {
     }
 }
 
+fn buffer_mask(bits: u32) -> u32 {
+    let mut m = 0u32;
+    if bits & 1 != 0 {
+        m |= glow::COLOR_BUFFER_BIT;
+    }
+    if bits & 2 != 0 {
+        m |= glow::DEPTH_BUFFER_BIT;
+    }
+    if bits & 4 != 0 {
+        m |= glow::STENCIL_BUFFER_BIT;
+    }
+    m
+}
+
 struct ProgramEntry {
     program: glow::Program,
     attrib_names: Vec<String>,
@@ -621,13 +635,12 @@ impl GpuStreamExecutor {
                 width: stream.width,
                 height: stream.height,
             });
-            if let Some(dir) = opencat_core::env::value("OC_DUMP_STREAM_OUTPUT") {
+            if opencat_core::env::value("OC_DUMP_STREAM_OUTPUT").is_some() {
                 let rgba =
                     readback_sync(gl, out_fbo, stream.width, stream.height, None)?;
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = std::fs::write(
-                    std::path::Path::new(&dir)
-                        .join(format!("f{}-{}.rgba", stream.image_id.0, stream.target_id)),
+                super::dump_file(
+                    "OC_DUMP_STREAM_OUTPUT",
+                    format!("f{}-{}.rgba", stream.image_id.0, stream.target_id),
                     &rgba,
                 );
             }
@@ -669,23 +682,7 @@ impl GpuStreamExecutor {
                                 stream.target_id, stream.width, stream.height
                             );
                         }
-                        let t_rb = self.probe.as_ref().map(|_| std::time::Instant::now());
-                        let mut flip_ns = self.probe.as_ref().map(|_| 0u64);
-                        let rgba = readback_sync(
-                            gl,
-                            m_fbo,
-                            stream.width,
-                            stream.height,
-                            flip_ns.as_mut(),
-                        )?;
-                        if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_rb) {
-                            pr.cur.readback.0 += t0.elapsed().as_nanos() as u64;
-                            pr.cur.readback.1 += 1;
-                            if let Some(f) = flip_ns {
-                                pr.cur.flip.0 += f;
-                                pr.cur.flip.1 += 1;
-                            }
-                        }
+                        let rgba = self.readback_with_probe(gl, m_fbo, stream)?;
                         entry.rgba = Arc::from(rgba);
                         entry.gpu = None;
                     }
@@ -697,31 +694,12 @@ impl GpuStreamExecutor {
                 entry.rgba = Arc::from(Vec::new());
                 entry.gpu = None;
             } else {
-                let t_rb = self.probe.as_ref().map(|_| std::time::Instant::now());
-                let mut flip_ns = self.probe.as_ref().map(|_| 0u64);
-                let rgba = readback_sync(
-                    gl,
-                    out_fbo,
-                    stream.width,
-                    stream.height,
-                    flip_ns.as_mut(),
-                )?;
-                if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_rb) {
-                    pr.cur.readback.0 += t0.elapsed().as_nanos() as u64;
-                    pr.cur.readback.1 += 1;
-                    if let Some(f) = flip_ns {
-                        pr.cur.flip.0 += f;
-                        pr.cur.flip.1 += 1;
-                    }
-                }
-                if let Some(dir) = opencat_core::env::value("OC_DUMP_STREAM_OUTPUT") {
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::fs::write(
-                        std::path::Path::new(&dir)
-                            .join(format!("f{}-{}.rgba", stream.image_id.0, stream.target_id)),
-                        &rgba,
-                    );
-                }
+                let rgba = self.readback_with_probe(gl, out_fbo, stream)?;
+                super::dump_file(
+                    "OC_DUMP_STREAM_OUTPUT",
+                    format!("f{}-{}.rgba", stream.image_id.0, stream.target_id),
+                    &rgba,
+                );
                 entry.rgba = Arc::from(rgba);
                 entry.gpu = None;
             }
@@ -737,6 +715,26 @@ impl GpuStreamExecutor {
         }
         let _ = st;
         Ok(outputs)
+    }
+
+    fn readback_with_probe(
+        &mut self,
+        gl: &Arc<glow::Context>,
+        fbo: u32,
+        stream: &GpuStream,
+    ) -> Result<Vec<u8>> {
+        let t_rb = self.probe.as_ref().map(|_| std::time::Instant::now());
+        let mut flip_ns = self.probe.as_ref().map(|_| 0u64);
+        let rgba = readback_sync(gl, fbo, stream.width, stream.height, flip_ns.as_mut())?;
+        if let (Some(pr), Some(t0)) = (self.probe.as_mut(), t_rb) {
+            pr.cur.readback.0 += t0.elapsed().as_nanos() as u64;
+            pr.cur.readback.1 += 1;
+            if let Some(f) = flip_ns {
+                pr.cur.flip.0 += f;
+                pr.cur.flip.1 += 1;
+            }
+        }
+        Ok(rgba)
     }
 }
 
@@ -1026,7 +1024,7 @@ impl<'a> Replay<'a> {
                     gl_opcode::COMPILE_SHADER => {
                         rd_u32(self.ops, &mut p);
                     }
-                    gl_opcode::PROGRAM_CREATE => {
+                    gl_opcode::PROGRAM_CREATE | gl_opcode::PROGRAM_DELETE => {
                         let pid = rd_u32(self.ops, &mut p);
                         ex.program_shaders.remove(&pid);
                         ex.program_key_by_pid.remove(&pid);
@@ -1066,12 +1064,6 @@ impl<'a> Replay<'a> {
                     }
                     gl_opcode::SHADER_DELETE => {
                         let _ = rd_u32(self.ops, &mut p);
-                    }
-                    gl_opcode::PROGRAM_DELETE => {
-                        let pid = rd_u32(self.ops, &mut p);
-                        ex.program_shaders.remove(&pid);
-                        ex.program_key_by_pid.remove(&pid);
-                        ex.program_attrib_binds.remove(&pid);
                     }
                     gl_opcode::BUFFER_DELETE => {
                         let h = rd_u32(self.ops, &mut p);
@@ -1535,19 +1527,7 @@ impl<'a> Replay<'a> {
                     }
                     gl_opcode::CLEAR => {
                         let bits = rd_u8(self.ops, &mut p);
-                        let mask = (if bits & 1 != 0 {
-                            glow::COLOR_BUFFER_BIT
-                        } else {
-                            0
-                        }) | (if bits & 2 != 0 {
-                            glow::DEPTH_BUFFER_BIT
-                        } else {
-                            0
-                        }) | (if bits & 4 != 0 {
-                            glow::STENCIL_BUFFER_BIT
-                        } else {
-                            0
-                        });
+                        let mask = buffer_mask(bits as u32);
                         gl.clear(mask);
                     }
                     gl_opcode::ENABLE => {
@@ -2145,16 +2125,7 @@ impl<'a> Replay<'a> {
                         let dy1 = rd_i32(self.ops, &mut p);
                         let mask = rd_u16(self.ops, &mut p);
                         let filter = rd_u16(self.ops, &mut p);
-                        let mut gl_mask = 0u32;
-                        if mask & 1 != 0 {
-                            gl_mask |= glow::COLOR_BUFFER_BIT;
-                        }
-                        if mask & 2 != 0 {
-                            gl_mask |= glow::DEPTH_BUFFER_BIT;
-                        }
-                        if mask & 4 != 0 {
-                            gl_mask |= glow::STENCIL_BUFFER_BIT;
-                        }
+                        let gl_mask = buffer_mask(mask as u32);
                         gl.blit_framebuffer(
                             sx0,
                             sy0,

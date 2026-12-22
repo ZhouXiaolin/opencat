@@ -51,3 +51,10 @@ pub fn requested() -> bool {
         Ok("0") | Ok("false") | Ok("off")
     )
 }
+
+pub(crate) fn dump_file(env_key: &'static str, name: String, data: impl AsRef<[u8]>) {
+    if let Some(dir) = opencat_core::env::value(env_key) {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(std::path::Path::new(&dir).join(name), data);
+    }
+}

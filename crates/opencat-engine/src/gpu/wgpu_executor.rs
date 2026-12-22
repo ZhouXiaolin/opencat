@@ -82,10 +82,7 @@ mod spec {
             "depth24plus-stencil8" => TextureFormat::Depth24PlusStencil8,
             "depth32float" => TextureFormat::Depth32Float,
             "depth32float-stencil8" => TextureFormat::Depth32FloatStencil8,
-            other => {
-                let _ = other;
-                return None;
-            }
+            _ => return None,
         })
     }
 
@@ -809,9 +806,7 @@ fn execute_stream(
                 res.kind_of.insert(handle, Kind::TextureView);
             }
             W::BUFFER_CREATE => {
-                let handle = u32(&payload, 0)?;
-                let r = u32(&payload, 4)? as usize;
-                let v: Value = json_at(r, bytes, ranges)?;
+                let (handle, v) = handle_json(&payload, bytes, ranges)?;
                 let size = v
                     .get("size")
                     .and_then(Value::as_u64)
@@ -829,9 +824,7 @@ fn execute_stream(
                 res.kind_of.insert(handle, Kind::Buffer);
             }
             W::TEXTURE_CREATE => {
-                let handle = u32(&payload, 0)?;
-                let r = u32(&payload, 4)? as usize;
-                let v: Value = json_at(r, bytes, ranges)?;
+                let (handle, v) = handle_json(&payload, bytes, ranges)?;
                 let size = v
                     .get("size")
                     .ok_or_else(|| anyhow!("TEXTURE_CREATE: 缺 size"))?;
@@ -858,9 +851,7 @@ fn execute_stream(
                 res.kind_of.insert(handle, Kind::Texture);
             }
             W::SAMPLER_CREATE => {
-                let handle = u32(&payload, 0)?;
-                let r = u32(&payload, 4)? as usize;
-                let v: Value = json_at(r, bytes, ranges)?;
+                let (handle, v) = handle_json(&payload, bytes, ranges)?;
                 let sampler = rt.device.create_sampler(&SamplerDescriptor {
                     label: None,
                     address_mode_u: enum_or(
@@ -906,9 +897,7 @@ fn execute_stream(
                 res.kind_of.insert(handle, Kind::Sampler);
             }
             W::BIND_GROUP_LAYOUT_CREATE => {
-                let handle = u32(&payload, 0)?;
-                let r = u32(&payload, 4)? as usize;
-                let v: Value = json_at(r, bytes, ranges)?;
+                let (handle, v) = handle_json(&payload, bytes, ranges)?;
                 let mut entries = Vec::new();
                 for e in v
                     .get("entries")
@@ -934,9 +923,7 @@ fn execute_stream(
                 res.kind_of.insert(handle, Kind::BindGroupLayout);
             }
             W::BIND_GROUP_CREATE => {
-                let handle = u32(&payload, 0)?;
-                let r = u32(&payload, 4)? as usize;
-                let v: Value = json_at(r, bytes, ranges)?;
+                let (handle, v) = handle_json(&payload, bytes, ranges)?;
                 if let Some(owner) = v
                     .get("layout")
                     .and_then(|l| l.get("ph"))
@@ -950,9 +937,7 @@ fn execute_stream(
                 res.kind_of.insert(handle, Kind::BindGroup);
             }
             W::PIPELINE_LAYOUT_CREATE => {
-                let handle = u32(&payload, 0)?;
-                let r = u32(&payload, 4)? as usize;
-                let v: Value = json_at(r, bytes, ranges)?;
+                let (handle, v) = handle_json(&payload, bytes, ranges)?;
                 let mut layouts: Vec<Option<&BindGroupLayout>> = Vec::new();
                 for l in v
                     .get("bindGroupLayouts")
@@ -982,13 +967,11 @@ fn execute_stream(
                 let handle = u32(&payload, 0)?;
                 let r = u32(&payload, 4)? as usize;
                 let raw = std::str::from_utf8(range(bytes, ranges, r)?)?;
-                if let Some(dir) = opencat_core::env::value("OC_DUMP_WGPU_STREAM") {
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::fs::write(
-                        std::path::Path::new(&dir).join(format!("shader-{handle}.wgsl")),
-                        raw,
-                    );
-                }
+                super::dump_file(
+                    "OC_DUMP_WGPU_STREAM",
+                    format!("shader-{handle}.wgsl"),
+                    raw,
+                );
                 let code = normalize_wgsl_text(raw);
                 let module = rt
                     .device
@@ -1001,16 +984,12 @@ fn execute_stream(
                 res.kind_of.insert(handle, Kind::ShaderModule);
             }
             W::RENDER_PIPELINE_CREATE => {
-                let handle = u32(&payload, 0)?;
-                let r = u32(&payload, 4)? as usize;
-                let v: Value = json_at(r, bytes, ranges)?;
-                if let Some(dir) = opencat_core::env::value("OC_DUMP_WGPU_STREAM") {
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::fs::write(
-                        std::path::Path::new(&dir).join(format!("pipe-{handle}.json")),
-                        serde_json::to_string_pretty(&v).unwrap_or_default(),
-                    );
-                }
+                let (handle, v) = handle_json(&payload, bytes, ranges)?;
+                super::dump_file(
+                    "OC_DUMP_WGPU_STREAM",
+                    format!("pipe-{handle}.json"),
+                    serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes(),
+                );
                 let pipe = res.create_render_pipeline(&rt.device, handle, &v)?;
                 res.render_pipelines.insert(handle, pipe);
                 res.kind_of.insert(handle, Kind::RenderPipeline);
@@ -1021,9 +1000,7 @@ fn execute_stream(
                 res.pipeline_auto.insert(handle, auto);
             }
             W::COMPUTE_PIPELINE_CREATE => {
-                let handle = u32(&payload, 0)?;
-                let r = u32(&payload, 4)? as usize;
-                let v: Value = json_at(r, bytes, ranges)?;
+                let (handle, v) = handle_json(&payload, bytes, ranges)?;
                 let compute = v
                     .get("compute")
                     .ok_or_else(|| anyhow!("compute pipeline: 缺 compute"))?;
@@ -1052,9 +1029,7 @@ fn execute_stream(
                 res.pipeline_auto.insert(handle, auto);
             }
             W::QUERY_SET_CREATE => {
-                let handle = u32(&payload, 0)?;
-                let r = u32(&payload, 4)? as usize;
-                let v: Value = json_at(r, bytes, ranges)?;
+                let (handle, v) = handle_json(&payload, bytes, ranges)?;
                 let qs = rt.device.create_query_set(&QuerySetDescriptor {
                     label: None,
                     ty: match v.get("type").and_then(Value::as_str).unwrap_or("occlusion") {
@@ -1113,13 +1088,11 @@ fn execute_stream(
                 let offset = u64at(&payload, 4)?;
                 let r = u32(&payload, 12)? as usize;
                 let data = range(bytes, ranges, r)?;
-                if let Some(dir) = opencat_core::env::value("OC_DUMP_WGPU_STREAM") {
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::fs::write(
-                        std::path::Path::new(&dir).join(format!("buf-{buffer}.bin")),
-                        &data,
-                    );
-                }
+                super::dump_file(
+                    "OC_DUMP_WGPU_STREAM",
+                    format!("buf-{buffer}.bin"),
+                    data,
+                );
                 rt.queue.write_buffer(res.buffer_ref(buffer)?, offset, data);
             }
             W::QUEUE_WRITE_TEXTURE => {
@@ -1170,7 +1143,7 @@ fn execute_stream(
                 }
                 rt.queue.submit(cmd_bufs);
             }
-            W::ENC_BEGIN_RENDER_PASS => {
+            W::ENC_BEGIN_RENDER_PASS | W::ENC_BEGIN_COMPUTE_PASS => {
                 let enc = u32(&payload, 0)?;
                 let pass = u32(&payload, 4)?;
                 let r = u32(&payload, 8)?;
@@ -1178,21 +1151,11 @@ fn execute_stream(
                 frame.segments.insert(
                     pass,
                     RecordedPass {
-                        kind: SegKind::Render,
-                        desc_range: Some(r),
-                        cmds: Vec::new(),
-                    },
-                );
-            }
-            W::ENC_BEGIN_COMPUTE_PASS => {
-                let enc = u32(&payload, 0)?;
-                let pass = u32(&payload, 4)?;
-                let r = u32(&payload, 8)?;
-                frame.encoders.entry(enc).or_default().push(pass);
-                frame.segments.insert(
-                    pass,
-                    RecordedPass {
-                        kind: SegKind::Compute,
+                        kind: if opcode == W::ENC_BEGIN_RENDER_PASS {
+                            SegKind::Render
+                        } else {
+                            SegKind::Compute
+                        },
                         desc_range: Some(r),
                         cmds: Vec::new(),
                     },
@@ -1328,14 +1291,11 @@ fn execute_stream(
         }
     }
     let rgba = readback_rgba(rt, res, &out_tex)?;
-    if let Some(dir) = opencat_core::env::value("OC_DUMP_STREAM_OUTPUT") {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(
-            std::path::Path::new(&dir)
-                .join(format!("f{}-{}.rgba", stream.image_id.0, stream.target_id)),
-            &rgba,
-        );
-    }
+    super::dump_file(
+        "OC_DUMP_STREAM_OUTPUT",
+        format!("f{}-{}.rgba", stream.image_id.0, stream.target_id),
+        &rgba,
+    );
     entry.rgba = std::sync::Arc::from(rgba);
     entry.gpu = None;
     entry.width = out_size.width;
@@ -1670,27 +1630,17 @@ fn apply_pass_cmd(
             rpass.set_index_buffer(buffer.slice(offset..), format);
         }
         W::PASS_SET_VIEWPORT => {
-            let f = |at: usize| -> Result<f32> {
-                p.get(at..at + 4)
-                    .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
-                    .ok_or_else(|| anyhow!("payload 截断"))
-            };
-            rpass.set_viewport(f(4)?, f(8)?, f(12)?, f(16)?, f(20)?, f(24)?);
+            rpass.set_viewport(f32_at(p, 4)?, f32_at(p, 8)?, f32_at(p, 12)?, f32_at(p, 16)?, f32_at(p, 20)?, f32_at(p, 24)?);
         }
         W::PASS_SET_SCISSOR_RECT => {
             rpass.set_scissor_rect(u32(p, 4)?, u32(p, 8)?, u32(p, 12)?, u32(p, 16)?);
         }
         W::PASS_SET_BLEND_CONSTANT => {
-            let f = |at: usize| -> Result<f32> {
-                p.get(at..at + 4)
-                    .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
-                    .ok_or_else(|| anyhow!("payload 截断"))
-            };
             rpass.set_blend_constant(Color {
-                r: f(4)? as f64,
-                g: f(8)? as f64,
-                b: f(12)? as f64,
-                a: f(16)? as f64,
+                r: f32_at(p, 4)? as f64,
+                g: f32_at(p, 8)? as f64,
+                b: f32_at(p, 12)? as f64,
+                a: f32_at(p, 16)? as f64,
             });
         }
         W::PASS_SET_STENCIL_REFERENCE => {
@@ -2446,6 +2396,25 @@ fn normalize_wgsl_text(raw: &str) -> String {
     )))
 }
 
+fn splice_sorted<T: AsRef<str>>(text: &str, cuts: &[(usize, usize, T)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0usize;
+    for (s0, e0, t) in cuts {
+        out.push_str(&text[copied..*s0]);
+        out.push_str(t.as_ref());
+        copied = *e0;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
 fn normalize_depth_load_swizzles(code: &str) -> String {
     let bytes = code.as_bytes();
     let mut names: Vec<&str> = Vec::new();
@@ -2506,17 +2475,13 @@ fn normalize_depth_load_swizzles(code: &str) -> String {
     for (pos, _) in code.match_indices("textureLoad") {
         let after = pos + "textureLoad".len();
         let mut i = after;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
+        i = skip_ws(bytes, i);
         if i >= bytes.len() || bytes[i] != b'(' {
             continue;
         }
         let open = i;
         i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
+        i = skip_ws(bytes, i);
         let name_start = i;
         while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
             i += 1;
@@ -2524,25 +2489,10 @@ fn normalize_depth_load_swizzles(code: &str) -> String {
         if !names.contains(&&code[name_start..i]) {
             continue;
         }
-        let mut depth = 0i32;
-        let mut j = open;
-        while j < bytes.len() {
-            match bytes[j] {
-                b'(' => depth += 1,
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-            j += 1;
-        }
-        if depth != 0 {
+        let Some(close) = paren_close(bytes, open) else {
             continue;
-        }
-        let k = j + 1;
+        };
+        let k = close + 1;
         if k < bytes.len() && bytes[k] == b'.' {
             let mut e = k + 1;
             while e < bytes.len() && matches!(bytes[e], b'x' | b'y' | b'z' | b'w') {
@@ -2551,15 +2501,13 @@ fn normalize_depth_load_swizzles(code: &str) -> String {
             if e > k + 1
                 && (e >= bytes.len() || !(bytes[e].is_ascii_alphanumeric() || bytes[e] == b'_'))
             {
-                cuts.push((j + 1, e, ""));
+                cuts.push((k, e, ""));
             }
         }
     }
     for (pos, _) in code.match_indices("textureGather") {
         let mut i = pos + "textureGather".len();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
+        i = skip_ws(bytes, i);
         if i >= bytes.len() || bytes[i] != b'(' {
             continue;
         }
@@ -2582,15 +2530,7 @@ fn normalize_depth_load_swizzles(code: &str) -> String {
         return code.to_string();
     }
     cuts.sort_unstable();
-    let mut out = String::with_capacity(code.len());
-    let mut copied = 0usize;
-    for (s0, e0, text) in cuts {
-        out.push_str(&code[copied..s0]);
-        out.push_str(text);
-        copied = e0;
-    }
-    out.push_str(&code[copied..]);
-    out
+    splice_sorted(code, &cuts)
 }
 
 fn normalize_abstract_literal_calls(code: &str) -> String {
@@ -2603,9 +2543,7 @@ fn normalize_abstract_literal_calls(code: &str) -> String {
             continue;
         }
         let mut j = i;
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
+        j = skip_ws(bytes, j);
         if j >= bytes.len() || bytes[j] != b'(' {
             continue;
         }
@@ -2638,15 +2576,7 @@ fn normalize_abstract_literal_calls(code: &str) -> String {
         return code.to_string();
     }
     cuts.sort_unstable();
-    let mut out = String::with_capacity(code.len());
-    let mut copied = 0usize;
-    for (s0, e0, text) in cuts {
-        out.push_str(&code[copied..s0]);
-        out.push_str(text);
-        copied = e0;
-    }
-    out.push_str(&code[copied..]);
-    out
+    splice_sorted(code, &cuts)
 }
 
 fn plain_decimal_literal_span(bytes: &[u8], a: usize, b: usize) -> Option<(usize, bool, usize)> {
@@ -2696,9 +2626,8 @@ fn plain_decimal_literal_span(bytes: &[u8], a: usize, b: usize) -> Option<(usize
     Some((s, is_float, e))
 }
 
-fn top_level_call_span(bytes: &[u8], open: usize) -> (Option<usize>, Vec<(usize, usize)>) {
+fn paren_close(bytes: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0i32;
-    let mut close = None;
     let mut j = open;
     while j < bytes.len() {
         match bytes[j] {
@@ -2706,15 +2635,18 @@ fn top_level_call_span(bytes: &[u8], open: usize) -> (Option<usize>, Vec<(usize,
             b')' => {
                 depth -= 1;
                 if depth == 0 {
-                    close = Some(j);
-                    break;
+                    return Some(j);
                 }
             }
             _ => {}
         }
         j += 1;
     }
-    let Some(close) = close else {
+    None
+}
+
+fn top_level_call_span(bytes: &[u8], open: usize) -> (Option<usize>, Vec<(usize, usize)>) {
+    let Some(close) = paren_close(bytes, open) else {
         return (None, Vec::new());
     };
     let mut segs: Vec<(usize, usize)> = Vec::new();
@@ -3000,9 +2932,7 @@ fn collect_wgsl_fn_defs(
             continue;
         }
         let mut j = i;
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
+        j = skip_ws(bytes, j);
         let ns = j;
         while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
             j += 1;
@@ -3011,9 +2941,7 @@ fn collect_wgsl_fn_defs(
             return None;
         }
         let name = code[ns..j].to_string();
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
+        j = skip_ws(bytes, j);
         if j >= bytes.len() || bytes[j] != b'(' {
             return None;
         }
@@ -3071,9 +2999,7 @@ fn collect_wgsl_fn_defs(
             });
         }
         let mut r = close + 1;
-        while r < bytes.len() && bytes[r].is_ascii_whitespace() {
-            r += 1;
-        }
+        r = skip_ws(bytes, r);
         let mut ret_text = String::new();
         if code[r..].starts_with("->") {
             let arrow = r;
@@ -3156,9 +3082,7 @@ impl<'a> StoragePtrSpec<'a> {
                 continue;
             }
             let mut j = i;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
+            j = skip_ws(bytes, j);
             if j >= bytes.len() || bytes[j] != b'(' {
                 continue;
             }
@@ -3197,19 +3121,10 @@ impl<'a> StoragePtrSpec<'a> {
             return Some((text.to_string(), cuts));
         }
         cuts.sort();
-        for w in cuts.windows(2) {
-            if w[0].1 > w[1].0 {
-                return None;
-            }
+        if cuts.windows(2).any(|w| w[0].1 > w[1].0) {
+            return None;
         }
-        let mut out = String::with_capacity(text.len());
-        let mut copied = 0usize;
-        for (s0, e0, t) in &cuts {
-            out.push_str(&text[copied..*s0]);
-            out.push_str(t);
-            copied = *e0;
-        }
-        out.push_str(&text[copied..]);
+        let out = splice_sorted(text, &cuts);
         Some((out, cuts))
     }
 
@@ -3258,19 +3173,10 @@ impl<'a> StoragePtrSpec<'a> {
             }
         }
         cuts.sort();
-        for w in cuts.windows(2) {
-            if w[0].1 > w[1].0 {
-                return None;
-            }
+        if cuts.windows(2).any(|w| w[0].1 > w[1].0) {
+            return None;
         }
-        let mut body = String::with_capacity(body_raw.len());
-        let mut copied = 0usize;
-        for (s0, e0, t) in &cuts {
-            body.push_str(&body_raw[copied..*s0]);
-            body.push_str(t);
-            copied = *e0;
-        }
-        body.push_str(&body_raw[copied..]);
+        let body = splice_sorted(body_raw, &cuts);
         let (body, _) = self.replace_calls(&body)?;
         let keep: Vec<String> = {
             let bytes = self.bytes;
@@ -3322,9 +3228,7 @@ impl<'a> StoragePtrSpec<'a> {
         while let Some((s, name)) = next_wgsl_ident(code, bytes, &comment, &mut i) {
             let is_ptr = self.ptr_names.contains(&name);
             let mut j = i;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
+            j = skip_ws(bytes, j);
             if !is_ptr || j >= bytes.len() || bytes[j] != b'(' {
                 continue;
             }
@@ -3380,19 +3284,10 @@ impl<'a> StoragePtrSpec<'a> {
             cuts.push((f.del_start, f.span_end, repl));
         }
         cuts.sort();
-        for w in cuts.windows(2) {
-            if w[0].1 > w[1].0 {
-                return None;
-            }
+        if cuts.windows(2).any(|w| w[0].1 > w[1].0) {
+            return None;
         }
-        let mut out = String::with_capacity(code.len());
-        let mut copied = 0usize;
-        for (s0, e0, t) in &cuts {
-            out.push_str(&code[copied..*s0]);
-            out.push_str(t);
-            copied = *e0;
-        }
-        out.push_str(&code[copied..]);
+        let out = splice_sorted(code, &cuts);
         Some(out)
     }
 }
@@ -3574,6 +3469,11 @@ fn u64at(p: &[u8], at: usize) -> Result<u64> {
         .map(|s| u64::from_le_bytes(s.try_into().unwrap()))
         .ok_or_else(|| anyhow!("payload 截断"))
 }
+fn f32_at(p: &[u8], at: usize) -> Result<f32> {
+    p.get(at..at + 4)
+        .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
+        .ok_or_else(|| anyhow!("payload 截断"))
+}
 fn range<'a>(bytes: &'a [u8], ranges: &'a [TableRange], id: usize) -> Result<&'a [u8]> {
     let r = ranges
         .get(id)
@@ -3585,6 +3485,12 @@ fn range<'a>(bytes: &'a [u8], ranges: &'a [TableRange], id: usize) -> Result<&'a
 fn json_at(id: usize, bytes: &[u8], ranges: &[TableRange]) -> Result<Value> {
     serde_json::from_slice(range(bytes, ranges, id)?)
         .map_err(|e| anyhow!("描述符 JSON 解析失败: {e}"))
+}
+fn handle_json(payload: &[u8], bytes: &[u8], ranges: &[TableRange]) -> Result<(u32, Value)> {
+    let handle = u32(payload, 0)?;
+    let r = u32(payload, 4)? as usize;
+    let v: Value = json_at(r, bytes, ranges)?;
+    Ok((handle, v))
 }
 
 

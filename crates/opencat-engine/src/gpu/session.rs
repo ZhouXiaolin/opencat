@@ -39,7 +39,7 @@ impl GlSession {
     }
 
     pub fn make_current(&self) -> Result<()> {
-        return self.angle.make_current();
+        self.angle.make_current()
     }
 
     #[cfg(target_os = "linux")]

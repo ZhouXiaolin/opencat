@@ -230,9 +230,10 @@ struct GlyphRaster {
 
 const GLYPH_RASTER_CACHE_CAP: usize = 4096;
 
+type GlyphRasterCache = HashMap<(FaceKey, u64, GlyphId), Option<Arc<GlyphRaster>>>;
+
 thread_local! {
-    static GLYPH_RASTERS: RefCell<HashMap<(FaceKey, u64, GlyphId), Option<Arc<GlyphRaster>>>> =
-        RefCell::new(HashMap::new());
+    static GLYPH_RASTERS: RefCell<GlyphRasterCache> = RefCell::new(HashMap::new());
 }
 
 fn glyph_raster(

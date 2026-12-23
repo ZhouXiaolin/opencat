@@ -1176,10 +1176,11 @@ pub fn composition_from_dom(
         sibling_infos: Vec::new(),
         self_slot: 0,
         child_count: 0,
-        tag_aliases: doc
-            .html_frontend
-            .then(|| vec!["body", "html"])
-            .unwrap_or_default(),
+        tag_aliases: if doc.html_frontend {
+            vec!["body", "html"]
+        } else {
+            Vec::new()
+        },
         html_frontend: doc.html_frontend,
         font_px: Vec::new(),
         vars: Vec::new(),
@@ -1408,8 +1409,7 @@ fn resolve_style_vars_for(
     } else {
         ctx.sibling_infos.get(self_index + 1..).unwrap_or(&[])
     };
-    let has_views: Vec<crate::css::HasOwnedNode> =
-        ctx.has_table.as_ref().map(|t| t.clone()).unwrap_or_default();
+    let has_views: Vec<crate::css::HasOwnedNode> = ctx.has_table.clone().unwrap_or_default();
     let has_node_views: Vec<crate::css::HasNode<'_>> =
         has_views.iter().map(|n| n.borrow()).collect();
     let sel_ctx = crate::css::SelectorContext {
@@ -1644,11 +1644,9 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             }
             if style.container_type.is_some() {
                 let parent = ctx.query_container.last().copied().unwrap_or_else(|| {
-                    let css = ctx
-                        .css
+                    ctx.css
                         .map(|engine| engine.viewport())
-                        .unwrap_or((1920.0, 1080.0));
-                    css
+                        .unwrap_or((1920.0, 1080.0))
                 });
                 let containing_block = ctx.content_box.last().copied().unwrap_or(parent);
                 let declared = container_declared_size(&style, containing_block);
@@ -1824,15 +1822,15 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             let mut style = element_style(&id, "canvas", &class, &inline_style, &attrs, ctx)?;
             if width.is_some() || height.is_some() {
                 if let Some(css) = &mut style.css_layout {
-                    if css.0.size.width.is_auto() {
-                        if let Some(w) = width {
-                            css.0.size.width = taffy::prelude::Dimension::length(w);
-                        }
+                    if css.0.size.width.is_auto()
+                        && let Some(w) = width
+                    {
+                        css.0.size.width = taffy::prelude::Dimension::length(w);
                     }
-                    if css.0.size.height.is_auto() {
-                        if let Some(h) = height {
-                            css.0.size.height = taffy::prelude::Dimension::length(h);
-                        }
+                    if css.0.size.height.is_auto()
+                        && let Some(h) = height
+                    {
+                        css.0.size.height = taffy::prelude::Dimension::length(h);
                     }
                 }
                 if style.width.is_none() {

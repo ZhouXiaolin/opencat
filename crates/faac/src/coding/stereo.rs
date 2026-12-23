@@ -6,6 +6,7 @@ use crate::codec::{BLOCK_LEN_SHORT, CoderInfo, JointMode, WindowType};
 use crate::codec::{ChannelInfo, ElementType};
 use crate::util::lrint;
 
+#[allow(clippy::too_many_arguments)]
 fn stereo(
     cl: &mut CoderInfo,
     cr: &mut CoderInfo,
@@ -22,7 +23,7 @@ fn stereo(
 
     phthr = 1.0 / phthr;
 
-    let sfmin = if cl.block_type == WindowType::OnlyShortWindow {
+    let sfmin = if cl.block_type == WindowType::OnlyShort {
         1
     } else {
         8
@@ -113,6 +114,7 @@ fn stereo(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn midside(
     coder: &CoderInfo,
     channel: &mut ChannelInfo,
@@ -124,7 +126,7 @@ fn midside(
     thrmid: f64,
     thrside: f64,
 ) {
-    let sfmin = if coder.block_type == WindowType::OnlyShortWindow {
+    let sfmin = if coder.block_type == WindowType::OnlyShort {
         1
     } else {
         8

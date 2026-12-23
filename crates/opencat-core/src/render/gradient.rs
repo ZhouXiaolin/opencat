@@ -36,7 +36,7 @@ impl GradientBox {
         }
     }
 
-    pub(crate) fn to_device(&self, px: f32, py: f32) -> [f32; 2] {
+    pub(crate) fn to_device(self, px: f32, py: f32) -> [f32; 2] {
         [self.ox + px, self.oy + py]
     }
 }

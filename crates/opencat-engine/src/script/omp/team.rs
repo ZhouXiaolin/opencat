@@ -116,7 +116,7 @@ pub fn execute(
     if n == 0 {
         return Ok(Vec::new());
     }
-    if prng.len() % n != 0 {
+    if !prng.len().is_multiple_of(n) {
         return Err(format!(
             "prng count {} not divisible by {} rows",
             prng.len(),
@@ -147,6 +147,7 @@ pub fn execute(
     rows
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_one(
     w: &mut dyn JsWorker,
     bundle: &Bundle,

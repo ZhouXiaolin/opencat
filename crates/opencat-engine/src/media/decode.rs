@@ -107,7 +107,6 @@ impl VideoDecoder {
             codec_ctx.set_threading(Config {
                 kind: Type::Frame,
                 count: decode_threads,
-                ..Default::default()
             });
         }
         let alpha_decoder = (stream.metadata().get("alpha_mode") == Some("1"))
@@ -586,7 +585,7 @@ impl YuvRgbScaler {
             if rc < 0 {
                 return Err(anyhow!("sws_scale failed: {rc}"));
             }
-            let out_data = (*output.as_mut_ptr()).data[0] as *mut u8;
+            let out_data = (*output.as_mut_ptr()).data[0];
             let out_stride = (*output.as_mut_ptr()).linesize[0] as usize;
             let gp = self.gbrap.as_ptr();
             let bp = gp.add(w * h);
@@ -832,7 +831,6 @@ pub fn decode_audio_to_f32_stereo(path: &Path, target_rate: u32) -> Result<Audio
         codec_ctx.set_threading(Config {
             kind: Type::Frame,
             count: decode_threads,
-            ..Default::default()
         });
     }
     let mut decoder = codec_ctx.decoder().audio()?;
@@ -1093,6 +1091,7 @@ mod hf_simd {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn scalar_block(
         y_plane: &[u8],
         u_plane: &[u8],
@@ -1189,6 +1188,7 @@ mod hf_simd {
     }
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn blocks8(
         y_plane: &[u8],
         u_plane: &[u8],
@@ -1248,6 +1248,7 @@ mod hf_simd {
     }
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn roundtrip_inner(
         y_plane: &[u8],
         u_plane: &[u8],
@@ -1279,6 +1280,7 @@ mod hf_simd {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn hf_extract_roundtrip_packed(
         y_plane: &[u8],
         u_plane: &[u8],

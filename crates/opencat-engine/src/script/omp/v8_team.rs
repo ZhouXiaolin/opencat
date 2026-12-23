@@ -213,7 +213,7 @@ impl JsWorker for V8Worker {
         let Ok(out) = v8::Local::<v8::Float64Array>::try_from(result) else {
             return Err("row result not f64array".into());
         };
-        let n = out.length() as usize;
+        let n = out.length();
         if n < 2 {
             return Err("row result missing header".into());
         }
@@ -238,8 +238,8 @@ impl JsWorker for V8Worker {
             });
         }
         let mut ovals = Vec::with_capacity(n_ovals * 7);
-        for c in bytes[(2 + n_slots * 4) * 8..copied].chunks_exact(8) {
-            ovals.push(f64::from_le_bytes(c.try_into().unwrap()));
+        for c in bytes[(2 + n_slots * 4) * 8..copied].as_chunks::<8>().0.iter() {
+            ovals.push(f64::from_le_bytes(*c));
         }
         Ok(RowOut { writes, ovals })
     }

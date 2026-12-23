@@ -219,25 +219,24 @@ fn update_or_build<'a>(
     stats: &mut DisplayBuildStats,
     clip_text: Option<ClipTextFill<'a>>,
 ) -> Result<(DisplayNode, CachedDisplayNode)> {
-    if let Some(entry) = cached.as_ref().filter(|_| clip_text.is_none()) {
-        if !crate::ablate::ablated(crate::ablate::Ablation::DisplayMerkle)
-            && cached_matches(entry, element, layout)
-        {
-            if entry.apply_input_subtree == element.fingerprints.apply_input_subtree {
-                stats.subtree_full_hit_subtrees += 1;
-                stats.subtree_full_hit_nodes += entry.node_count;
-                let mut cached = cached.expect("just checked Some");
-                let mut node = cached.node.clone();
-                refresh_paint_epochs(&mut node, frame_ctx.frame as u64);
-                cached.node = node;
-                return Ok((cached.node.clone(), cached));
-            }
-
-            stats.apply_only_nodes += entry.node_count;
-            let entry = cached.expect("just checked Some");
-            let patched = patch_cached_subtree_apply(entry, element, layout, frame_ctx, None);
-            return Ok((patched.node.clone(), patched));
+    if let Some(entry) = cached.as_ref().filter(|_| clip_text.is_none())
+        && !crate::ablate::ablated(crate::ablate::Ablation::DisplayMerkle)
+        && cached_matches(entry, element, layout)
+    {
+        if entry.apply_input_subtree == element.fingerprints.apply_input_subtree {
+            stats.subtree_full_hit_subtrees += 1;
+            stats.subtree_full_hit_nodes += entry.node_count;
+            let mut cached = cached.expect("just checked Some");
+            let mut node = cached.node.clone();
+            refresh_paint_epochs(&mut node, frame_ctx.frame as u64);
+            cached.node = node;
+            return Ok((cached.node.clone(), cached));
         }
+
+        stats.apply_only_nodes += entry.node_count;
+        let entry = cached.expect("just checked Some");
+        let patched = patch_cached_subtree_apply(entry, element, layout, frame_ctx, None);
+        return Ok((patched.node.clone(), patched));
     }
 
     if element.children.len() != layout.children.len() {

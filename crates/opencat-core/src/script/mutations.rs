@@ -147,7 +147,7 @@ fn parse_transform_origin(value: &str) -> Option<crate::style::TransformOrigin> 
         .map(|tok| {
             let bare = tok.strip_suffix("px").or_else(|| tok.strip_suffix("em"));
             match bare.and_then(|b| b.trim().parse::<f32>().ok()) {
-                Some(n) if n == 0.0 => "0",
+                Some(0.0) => "0",
                 _ => tok,
             }
         })
@@ -641,7 +641,8 @@ pub fn text_shadows_from_value(value: &serde_json::Value) -> Option<Vec<crate::s
                 parts[2].as_f64()? as f32,
                 crate::style::color_token_from_script_string(parts[3].as_str()?)?,
             )
-        } else if let Some(obj) = item.as_object() {
+        } else {
+            let obj = item.as_object()?;
             let get_f = |keys: &[&str]| -> Option<f32> {
                 keys.iter()
                     .find_map(|k| obj.get(*k).and_then(|v| v.as_f64()))
@@ -654,8 +655,6 @@ pub fn text_shadows_from_value(value: &serde_json::Value) -> Option<Vec<crate::s
                 get_f(&["blurSigma", "blur", "sigma"])?,
                 crate::style::color_token_from_script_string(color_str)?,
             )
-        } else {
-            return None;
         };
         out.push(crate::style::TextShadow {
             offset_x: x,
@@ -750,16 +749,15 @@ fn apply_bg_position_to_layers(style: &mut crate::style::NodeStyle, css: &str) {
             image.position = [0, 1].map(|i| [pos[i], pos_px[i].unwrap_or(0.0)]);
             continue;
         }
-        if let crate::style::BackgroundFill::ArbitraryGradient { gradient } = layer {
-            if let crate::style::ArbitraryGradient::LinearGradient {
+        if let crate::style::BackgroundFill::ArbitraryGradient { gradient } = layer
+            && let crate::style::ArbitraryGradient::LinearGradient {
                 position,
                 position_px,
                 ..
             } = gradient
-            {
-                *position = Some(pos);
-                *position_px = Some(px_pair);
-            }
+        {
+            *position = Some(pos);
+            *position_px = Some(px_pair);
         }
     }
 }

@@ -389,7 +389,7 @@ macro_rules! for_each_binding {
             if intervals.is_empty() {
                 $rec . record_draw_op($id, DrawOp::ClearLineDash);
             } else {
-                $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::SetLineDash { intervals, phase });
+                $rec . record_canvas_op($id, $crate::script::canvas_op::CanvasOp::SetLineDash { intervals, phase });
             }
         }}
         $binding! { node $rec $id canvas_clear_line_dash ($id: &str) {
@@ -403,7 +403,7 @@ macro_rules! for_each_binding {
             offsets: Vec<f32>, colors: Vec<String>
         ) {
             let stops = $crate::script::bindings::encode_gradient_stops(&offsets, &colors)?;
-            $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::SetStyleLinearGradient {
+            $rec . record_canvas_op($id, $crate::script::canvas_op::CanvasOp::SetStyleLinearGradient {
                 stroke,
                 start: [x0, y0],
                 end: [x1, y1],
@@ -415,7 +415,7 @@ macro_rules! for_each_binding {
             offsets: Vec<f32>, colors: Vec<String>
         ) {
             let stops = $crate::script::bindings::encode_gradient_stops(&offsets, &colors)?;
-            $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::SetStyleRadialGradient {
+            $rec . record_canvas_op($id, $crate::script::canvas_op::CanvasOp::SetStyleRadialGradient {
                 stroke,
                 start: [x0, y0, r0],
                 end: [x1, y1, r1],
@@ -427,10 +427,10 @@ macro_rules! for_each_binding {
         }}
         $binding! { node $rec $id canvas_set_shadow ($id: &str, color: String, blur: f32, dx: f32, dy: f32) {
             let c = $crate::script::helpers::parse_color(&color, "shadowColor")?;
-            $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::SetShadow { color: c, blur, dx, dy });
+            $rec . record_canvas_op($id, $crate::script::canvas_op::CanvasOp::SetShadow { color: c, blur, dx, dy });
         }}
         $binding! { node $rec $id canvas_begin_shadow_layer ($id: &str) {
-            $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::BeginShadowLayer);
+            $rec . record_canvas_op($id, $crate::script::canvas_op::CanvasOp::BeginShadowLayer);
         }}
         $binding! { node $rec $id canvas_set_anti_alias ($id: &str, enabled: bool) {
             $rec . record_draw_op($id, DrawOp::SetAntiAlias { enabled });
@@ -442,7 +442,7 @@ macro_rules! for_each_binding {
             Ok::<_, anyhow::Error>(())
         }}
         $binding! { node $rec $id canvas_set_ctx_filter ($id: &str, sigma: f32) {
-            $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::SetCtxFilter { sigma: sigma.max(0.0) });
+            $rec . record_canvas_op($id, $crate::script::canvas_op::CanvasOp::SetCtxFilter { sigma: sigma.max(0.0) });
         }}
         $binding! { node $rec $id canvas_clear ($id: &str, color: Option<String>) {
             let color = match color {
@@ -522,7 +522,7 @@ macro_rules! for_each_binding {
                 8.. => Some(Rect4 { x: values[4], y: values[5], width: values[6], height: values[7] }),
                 _ => None,
             };
-            $rec . record_canvas_op($id, crate::script::canvas_op::CanvasOp::Image {
+            $rec . record_canvas_op($id, $crate::script::canvas_op::CanvasOp::Image {
                 bytes,
                 src,
                 dst,
@@ -657,10 +657,10 @@ macro_rules! for_each_binding {
             Ok(())
         }}
 
-        $binding! { cmd $store html_set_children (host_id: String, chain: Vec<crate::script::mutations::ChainNode>, children: Vec<serde_json::Value>) -> () {
+        $binding! { cmd $store html_set_children (host_id: String, chain: Vec<$crate::script::mutations::ChainNode>, children: Vec<serde_json::Value>) -> () {
             $store.record_child_override(
                 &host_id,
-                crate::script::mutations::ChildOverride { chain, children },
+                $crate::script::mutations::ChildOverride { chain, children },
             );
             Ok(())
         }}
@@ -822,8 +822,8 @@ macro_rules! for_each_binding {
                     .map(|(start, end)| (start as usize).min(text.len())..(end as usize).min(text.len()))
                     .collect()
             };
-            let db = crate::text::script_font_db();
-            let boxes = crate::text::script_text_boxes(
+            let db = $crate::text::script_font_db();
+            let boxes = $crate::text::script_text_boxes(
                 &text, &style, origin, width, width > 0.0, &db, &ranges,
             );
             Ok(boxes.into_iter()
@@ -839,16 +839,16 @@ macro_rules! for_each_binding {
         $binding! { cmd $store register_measured_text (id: String, text_id: String, text: String) -> () {
             $store.register_text_source(
                 &id,
-                crate::script::ScriptTextSource {
+                $crate::script::ScriptTextSource {
                     text: text.clone(),
-                    kind: crate::script::ScriptTextSourceKind::TextNode,
+                    kind: $crate::script::ScriptTextSourceKind::TextNode,
                 },
             );
             $store.register_text_source(
                 &text_id,
-                crate::script::ScriptTextSource {
+                $crate::script::ScriptTextSource {
                     text,
-                    kind: crate::script::ScriptTextSourceKind::TextNode,
+                    kind: $crate::script::ScriptTextSourceKind::TextNode,
                 },
             );
             Ok(())
@@ -856,8 +856,8 @@ macro_rules! for_each_binding {
 
         $binding! { qry $store measure_text_px (id: String, text: String) -> f32 {
             let style = $store.effective_text_style(&id);
-            let db = crate::text::script_font_db();
-            let boxes = crate::text::script_text_boxes(
+            let db = $crate::text::script_font_db();
+            let boxes = $crate::text::script_text_boxes(
                 &text,
                 &style,
                 (0.0, 0.0),

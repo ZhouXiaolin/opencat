@@ -4,7 +4,7 @@ use bytes::{Buf, BufMut};
 use four_cc::FourCC;
 use thiserror::Error;
 
-use crate::buffer_util::{BufExt, SafeBuf, TruncatedError};
+use crate::buffer_util::{BufExt, TruncatedError};
 use crate::ttf_header::{TableDirectory, TableRecord};
 
 #[derive(Debug, Error)]
@@ -45,7 +45,6 @@ impl TryFrom<u32> for CollectionHeaderVersion {
 
 /// A WOFF2 collection directory.
 pub struct CollectionHeader {
-    pub version: CollectionHeaderVersion,
     pub fonts: Vec<CollectionFontEntry>,
 }
 
@@ -55,7 +54,9 @@ impl CollectionHeader {
         buf: &mut impl Buf,
         total_num_tables: u16,
     ) -> Result<Self, CollectionHeaderError> {
-        let version = buf.oc_take_u32()?.try_into()?;
+        // Version is validated but not stored: output is always written as v1
+        // (see `write_to_buf`).
+        let _: CollectionHeaderVersion = buf.oc_take_u32()?.try_into()?;
         let num_fonts = buf.try_get_255_u16()?;
         let fonts = (0..num_fonts)
             .map(|_| {
@@ -80,7 +81,7 @@ impl CollectionHeader {
                 })
             })
             .collect::<Result<_, _>>()?;
-        Ok(CollectionHeader { version, fonts })
+        Ok(CollectionHeader { fonts })
     }
 
     /// Calculates the total size of the OpenType Font Collection header, including the table

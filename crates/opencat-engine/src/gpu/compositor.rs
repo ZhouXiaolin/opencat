@@ -99,8 +99,7 @@ impl GpuCompositor {
     }
 
     pub(crate) fn submit_frame(&mut self) -> Result<()> {
-        self.skia
-            .flush_and_submit_surface(&mut self.surface, Some(gpu::SyncCpu::No));
+        let _ = self.skia.flush_and_submit_surface(&mut self.surface, Some(gpu::SyncCpu::No));
         match self.pending.as_mut() {
             Some(p) => std::mem::swap(&mut self.surface, p),
             None => {
@@ -111,6 +110,7 @@ impl GpuCompositor {
         Ok(())
     }
 
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(crate) fn pending_surface(&mut self) -> Option<&mut Surface> {
         self.pending.as_mut()
     }

@@ -264,7 +264,7 @@ fn split_args(s: &str) -> Vec<String> {
             }
             ',' if depth == 0 => {
                 args.push(cur.trim().to_string());
-                cur = String::new();
+                cur.clear();
             }
             _ => cur.push(c),
         }

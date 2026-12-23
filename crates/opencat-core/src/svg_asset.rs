@@ -75,7 +75,7 @@ thread_local! {
 }
 
 fn with_img_font_scope<R>(f: impl FnOnce() -> R) -> R {
-    let empty = IMG_SCOPE_DB.with(|db| std::sync::Arc::clone(db));
+    let empty = IMG_SCOPE_DB.with(std::sync::Arc::clone);
     crate::text::scope_font_db(&empty, f)
 }
 

@@ -461,8 +461,7 @@ pub(crate) fn with_scope<R>(
         let mut ids = std::collections::HashSet::new();
         let mut flips = Vec::new();
         let fps = frame_ctx.fps.max(1) as f64;
-        let total =
-            crate::time::frames_to_duration_secs(frame_ctx.frames, frame_ctx.fps) as f64;
+        let total = crate::time::frames_to_duration_secs(frame_ctx.frames, frame_ctx.fps);
         collect_source_ids(node, &mut ids, &mut flips, fps, total);
         (ids, flips)
     };
@@ -506,16 +505,15 @@ pub(crate) fn box_for(id: &str, store: &MutationStore) -> Option<AbsBox> {
         let snap = store.style_snapshot();
         let boxes = measure(&scope, snap)?;
         if let Some(t) = ts {
-            crate::resolve::resolve::add_script_meas(t.elapsed());
+            crate::resolve::add_script_meas(t.elapsed());
         }
         *scope.cache.borrow_mut() = Some((key, boxes));
     }
-    let out = scope
+    scope
         .cache
         .borrow()
         .as_ref()
-        .and_then(|(_, boxes)| boxes.get(id).cloned());
-    out
+        .and_then(|(_, boxes)| boxes.get(id).cloned())
 }
 
 pub(crate) fn wants_geometry(source: &str) -> bool {
@@ -653,7 +651,7 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
                     let element = resolve_scope(
                         scope,
                         mutations,
-                        Some(crate::resolve::resolve::ResolveReuse {
+                        Some(crate::resolve::ResolveReuse {
                             prev_by_id: &by_id,
                             dirty: &mut dirty,
                         }),
@@ -710,7 +708,7 @@ fn measure(scope: &ProbeScope, mutations: StyleMutations) -> Option<HashMap<Stri
 fn resolve_scope(
     scope: &ProbeScope,
     mutations: StyleMutations,
-    reuse: Option<crate::resolve::resolve::ResolveReuse<'_>>,
+    reuse: Option<crate::resolve::ResolveReuse<'_>>,
 ) -> Option<crate::resolve::tree::ElementNode> {
     let fonts = crate::text::script_font_db();
     let mut host = PrecomputedScriptHost::from_single(mutations);
@@ -718,7 +716,7 @@ fn resolve_scope(
     let mut assets = scope.assets.clone();
     DEPTH.with(|depth| depth.set(depth.get() + 1));
     let resolved = crate::text::scope_font_db(&fonts, || {
-        crate::resolve::resolve::resolve_ui_tree_with_script_cache(
+        crate::resolve::resolve_ui_tree_with_script_cache(
             &scope.node,
             &scope.frame_ctx,
             &scope.script_frame_ctx,

@@ -2,7 +2,9 @@
 use anyhow::anyhow;
 
 use crate::ir::draw_op::ColorU8;
-use crate::script::{parse_drrect_coords, parse_image_rect_coords, script_color_from_value};
+use crate::script::{
+    DrRectCoords, parse_drrect_coords, parse_image_rect_coords, script_color_from_value,
+};
 
 pub fn script_error(op: &str, message: String) -> anyhow::Error {
     anyhow!("script binding `{op}`: {message}")
@@ -22,10 +24,7 @@ pub fn parse_image_rect(op: &str, coords: &[f32]) -> anyhow::Result<[f32; 4]> {
     })
 }
 
-pub fn parse_drrect(
-    op: &str,
-    coords: &[f32],
-) -> anyhow::Result<(f32, f32, f32, f32, f32, f32, f32, f32, f32, f32)> {
+pub fn parse_drrect(op: &str, coords: &[f32]) -> anyhow::Result<DrRectCoords> {
     parse_drrect_coords(coords)
         .ok_or_else(|| script_error(op, "expected 10 coordinate values".to_string()))
 }

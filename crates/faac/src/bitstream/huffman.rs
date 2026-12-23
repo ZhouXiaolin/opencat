@@ -1519,7 +1519,7 @@ fn huffcode(qs: &[i32], len: usize, bnum: i32, mut coder: Option<&mut CoderInfo>
 
     match bnum {
         1 | 2 => {
-            for qp in qs[..len].chunks_exact(4) {
+            for qp in qs[..len].as_chunks::<4>().0 {
                 let idx = 27 * qp[0] + 9 * qp[1] + 3 * qp[2] + qp[3] + 40;
                 if idx < 0 || idx as usize >= book.len() {
                     return -1;
@@ -1532,7 +1532,7 @@ fn huffcode(qs: &[i32], len: usize, bnum: i32, mut coder: Option<&mut CoderInfo>
             }
         }
         3 | 4 => {
-            for qp in qs[..len].chunks_exact(4) {
+            for qp in qs[..len].as_chunks::<4>().0 {
                 let idx = 27 * qp[0].abs() + 9 * qp[1].abs() + 3 * qp[2].abs() + qp[3].abs();
                 if idx < 0 || idx as usize >= book.len() {
                     return -1;
@@ -1549,7 +1549,7 @@ fn huffcode(qs: &[i32], len: usize, bnum: i32, mut coder: Option<&mut CoderInfo>
             }
         }
         5 | 6 => {
-            for qp in qs[..len].chunks_exact(2) {
+            for qp in qs[..len].as_chunks::<2>().0 {
                 let idx = 9 * qp[0] + qp[1] + 40;
                 if idx < 0 || idx as usize >= book.len() {
                     return -1;
@@ -1562,7 +1562,7 @@ fn huffcode(qs: &[i32], len: usize, bnum: i32, mut coder: Option<&mut CoderInfo>
             }
         }
         7 | 8 => {
-            for qp in qs[..len].chunks_exact(2) {
+            for qp in qs[..len].as_chunks::<2>().0 {
                 let idx = 8 * qp[0].abs() + qp[1].abs();
                 if idx < 0 || idx as usize >= book.len() {
                     return -1;
@@ -1579,7 +1579,7 @@ fn huffcode(qs: &[i32], len: usize, bnum: i32, mut coder: Option<&mut CoderInfo>
             }
         }
         9 | 10 => {
-            for qp in qs[..len].chunks_exact(2) {
+            for qp in qs[..len].as_chunks::<2>().0 {
                 let idx = 13 * qp[0].abs() + qp[1].abs();
                 if idx < 0 || idx as usize >= book.len() {
                     return -1;
@@ -1596,7 +1596,7 @@ fn huffcode(qs: &[i32], len: usize, bnum: i32, mut coder: Option<&mut CoderInfo>
             }
         }
         HCB_ESC => {
-            for qp in qs[..len].chunks_exact(2) {
+            for qp in qs[..len].as_chunks::<2>().0 {
                 let x0 = qp[0].abs().min(16);
                 let x1 = qp[1].abs().min(16);
                 let idx = 17 * x0 + x1;
@@ -1678,14 +1678,14 @@ impl CoderInfo {
     }
 
     pub fn write_books(&self, stream: &mut BitStream, write: bool) -> i32 {
-        let (maxcnt, cntbits) = if self.block_type == WindowType::OnlyShortWindow {
+        let (maxcnt, cntbits) = if self.block_type == WindowType::OnlyShort {
             (7, 3)
         } else {
             (31, 5)
         };
         let bookbits = 4;
         let mut bits = 0i32;
-        let sfbn = self.sfbn as i32;
+        let sfbn = self.sfbn;
 
         for group in 0..self.groups.n {
             let mut band = group * sfbn;

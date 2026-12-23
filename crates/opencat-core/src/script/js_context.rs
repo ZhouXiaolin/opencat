@@ -1,6 +1,12 @@
 
 use crate::script::recorder::MutationStore;
 
+pub(crate) type GlslReflector = Box<dyn Fn(&str, &str) -> anyhow::Result<serde_json::Value> + Send>;
+pub(crate) type AssetReader = Box<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send>;
+pub(crate) type ImageDecoder = Box<dyn Fn(&[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> + Send>;
+pub(crate) type VideoFrameDecoder =
+    Box<dyn Fn(&str, f64) -> anyhow::Result<(Vec<u8>, u32, u32)> + Send>;
+
 pub trait JsContext: Sized {
     fn new() -> anyhow::Result<Self>;
 
@@ -28,28 +34,19 @@ pub trait JsContext: Sized {
         Ok(serde_json::Value::Null)
     }
 
-    fn set_glsl_reflector(
-        &self,
-        f: Box<dyn Fn(&str, &str) -> anyhow::Result<serde_json::Value> + Send>,
-    ) {
+    fn set_glsl_reflector(&self, f: GlslReflector) {
         self.with_store_mut(|store| store.set_glsl_reflector(f));
     }
 
-    fn set_asset_reader(&self, f: Box<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send>) {
+    fn set_asset_reader(&self, f: AssetReader) {
         self.with_store_mut(|store| store.set_asset_reader(f));
     }
 
-    fn set_image_decoder(
-        &self,
-        f: Box<dyn Fn(&[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> + Send>,
-    ) {
+    fn set_image_decoder(&self, f: ImageDecoder) {
         self.with_store_mut(|store| store.set_image_decoder(f));
     }
 
-    fn set_video_frame_decoder(
-        &self,
-        f: Box<dyn Fn(&str, f64) -> anyhow::Result<(Vec<u8>, u32, u32)> + Send>,
-    ) {
+    fn set_video_frame_decoder(&self, f: VideoFrameDecoder) {
         self.with_store_mut(|store| store.set_video_frame_decoder(f));
     }
 }

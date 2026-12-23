@@ -69,10 +69,10 @@ pub enum WindowShape {
 #[repr(i32)]
 pub enum WindowType {
     #[default]
-    OnlyLongWindow = 0,
-    LongShortWindow = 1,
-    OnlyShortWindow = 2,
-    ShortLongWindow = 3,
+    OnlyLong = 0,
+    LongShort = 1,
+    OnlyShort = 2,
+    ShortLong = 3,
 }
 
 pub use crate::coding::DEF_TNS_RES_OFFSET;

@@ -234,6 +234,7 @@ fn layer_rel(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn probe_tile_window(
     ctm: &Matrix,
     pt: &Matrix,
@@ -408,7 +409,7 @@ fn wrap_axis_intervals(a: f32, b: f32, period: f32, full: bool) -> Vec<(f32, f32
         return vec![(0.0, period)];
     }
     let mut out = Vec::new();
-    if !(b > a) {
+    if a >= b || a.is_nan() || b.is_nan() {
         return out;
     }
     let k_lo = (a / period).floor() as isize;
@@ -424,6 +425,7 @@ fn wrap_axis_intervals(a: f32, b: f32, period: f32, full: bool) -> Vec<(f32, f32
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tile_clip_windows(
     ctm: &Matrix,
     pt: &Matrix,
@@ -552,8 +554,7 @@ pub fn log_raster_op_stats() {
             rel[r] = LAYER_OPS[k * 4 + r].load(Ordering::Relaxed);
             n += rel[r];
         }
-        if n != 0 {
-            let inops = LAYER_INOPS[k].load(Ordering::Relaxed) / n;
+        if let Some(inops) = LAYER_INOPS[k].load(Ordering::Relaxed).checked_div(n) {
             lay.push_str(&format!(
                 " {}={:.1}ms/{} rel={}/{}/{}/{} inops={}",
                 LAYER_KIND_NAMES[k],
@@ -650,15 +651,15 @@ fn render_filter_images(
                 region.y1 as f32,
             );
             for p in &chain.primitives {
-                if let FilterPrimKind::Image { subtree } = &p.kind {
-                    if !jobs.iter().any(|(s, _, _)| s == subtree) {
-                        let sub = p.crop.unwrap_or(region);
-                        jobs.push((
-                            *subtree,
-                            sk_region,
-                            Rect::new(sub.x0 as f32, sub.y0 as f32, sub.x1 as f32, sub.y1 as f32),
-                        ));
-                    }
+                if let FilterPrimKind::Image { subtree } = &p.kind
+                    && !jobs.iter().any(|(s, _, _)| s == subtree)
+                {
+                    let sub = p.crop.unwrap_or(region);
+                    jobs.push((
+                        *subtree,
+                        sk_region,
+                        Rect::new(sub.x0 as f32, sub.y0 as f32, sub.x1 as f32, sub.y1 as f32),
+                    ));
                 }
             }
         }
@@ -725,7 +726,7 @@ fn fill_pattern_skia(
     let combined = Matrix::concat(&ctm, &pt);
     let sx = combined.scale_x().hypot(combined.skew_x());
     let sy = combined.skew_y().hypot(combined.scale_y());
-    if !(sx > 0.0) || !(sy > 0.0) {
+    if sx <= 0.0 || sx.is_nan() || sy <= 0.0 || sy.is_nan() {
         return Ok(true);
     }
     let (sx, sy) = rasterize_at.map_or((sx, sy), |[rx, ry]| (rx / tile.width, ry / tile.height));
@@ -759,30 +760,30 @@ fn fill_pattern_skia(
             );
         }
         let saved_clip = exec.tile_oval_clip.take();
-        if let Some((fx, fy)) = tile_subtree_oval_spread(draw, subtree) {
-            if let Some(rects) = tile_clip_windows(
+        if let Some((fx, fy)) = tile_subtree_oval_spread(draw, subtree)
+            && let Some(rects) = tile_clip_windows(
                 &ctm, &pt, tile, sx, sy, tile_w, tile_h, dims.width, dims.height,
                 (TILE_OVAL_BASE_MARGIN + fx, TILE_OVAL_BASE_MARGIN + fy),
-            ) {
-                let mut clip_box = rects[0];
-                for r in &rects[1..] {
-                    clip_box.join(*r);
-                }
-                tile_canvas.clip_rect(
-                    Rect::new(
-                        clip_box.left() / sx,
-                        clip_box.top() / sy,
-                        clip_box.right() / sx,
-                        clip_box.bottom() / sy,
-                    ),
-                    skia_safe::ClipOp::Intersect,
-                    false,
-                );
-                exec.tile_oval_clip = Some(TileOvalClip {
-                    rects,
-                    depth: exec.mask_replay + 1,
-                });
+            )
+        {
+            let mut clip_box = rects[0];
+            for r in &rects[1..] {
+                clip_box.join(*r);
             }
+            tile_canvas.clip_rect(
+                Rect::new(
+                    clip_box.left() / sx,
+                    clip_box.top() / sy,
+                    clip_box.right() / sx,
+                    clip_box.bottom() / sy,
+                ),
+                skia_safe::ClipOp::Intersect,
+                false,
+            );
+            exec.tile_oval_clip = Some(TileOvalClip {
+                rects,
+                depth: exec.mask_replay + 1,
+            });
         }
         exec.current_alpha = 1.0;
         exec.mask_replay += 1;
@@ -902,7 +903,8 @@ fn mask_push_skia(
             return Ok(());
         }
 
-        for (dst, px) in cov.iter_mut().zip(pix.chunks_exact(4)) {
+        let (pix_chunks, _) = pix.as_chunks::<4>();
+        for (dst, px) in cov.iter_mut().zip(pix_chunks.iter()) {
             let (r, g, b, a) = (px[0] as f32, px[1] as f32, px[2] as f32, px[3] as f32);
             let v = if kind == 1 {
                 a
@@ -914,7 +916,8 @@ fn mask_push_skia(
     }
 
     let mut buf = vec![0_u8; (fw * fh) as usize * 4];
-    for (px, &c) in buf.chunks_exact_mut(4).zip(cov.iter()) {
+    let (chunks, _) = buf.as_chunks_mut::<4>();
+    for (px, &c) in chunks.iter_mut().zip(cov.iter()) {
         px[3] = c;
     }
     let minfo = ImageInfo::new((fw, fh), ColorType::RGBA8888, AlphaType::Premul, None);
@@ -988,15 +991,15 @@ pub fn replay_frame(
                 let sb = state_bucket(op);
                 STATE_NS[sb].fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 STATE_OPS[sb].fetch_add(1, Ordering::Relaxed);
-                if matches!(op, DrawOp::Restore | DrawOp::RestoreToCount { .. }) {
-                    if let Some((k, r, _, c)) = exec.probe_popped.take() {
-                        let el = t0.elapsed().as_nanos() as u64;
-                        LAYER_NS[k * 4 + r].fetch_add(el, Ordering::Relaxed);
-                        LAYER_OPS[k * 4 + r].fetch_add(1, Ordering::Relaxed);
-                        if k == LP_IMF_SP {
-                            IMF_SP_NS[c as usize].fetch_add(el, Ordering::Relaxed);
-                            IMF_SP_OPS[c as usize].fetch_add(1, Ordering::Relaxed);
-                        }
+                if matches!(op, DrawOp::Restore | DrawOp::RestoreToCount { .. })
+                    && let Some((k, r, _, c)) = exec.probe_popped.take()
+                {
+                    let el = t0.elapsed().as_nanos() as u64;
+                    LAYER_NS[k * 4 + r].fetch_add(el, Ordering::Relaxed);
+                    LAYER_OPS[k * 4 + r].fetch_add(1, Ordering::Relaxed);
+                    if k == LP_IMF_SP {
+                        IMF_SP_NS[c as usize].fetch_add(el, Ordering::Relaxed);
+                        IMF_SP_OPS[c as usize].fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
@@ -1607,9 +1610,7 @@ fn replay_op(
             let n = (stops.len / 5) as usize;
             let base = stops.start as usize;
             if base + stops.len as usize > draw.f32_pool.len() {
-                return Err(DrawError(format!(
-                    "SetStyleLinearGradient f32_pool out of bounds"
-                )));
+                return Err(DrawError("SetStyleLinearGradient f32_pool out of bounds".to_string()));
             }
             let (colors4f, positions) = gradient_stops(draw, base, n);
             let grad = build_gradient(&colors4f, &positions, skia_safe::TileMode::Clamp, false);
@@ -1636,9 +1637,7 @@ fn replay_op(
             let n = (stops.len / 5) as usize;
             let base = stops.start as usize;
             if base + stops.len as usize > draw.f32_pool.len() {
-                return Err(DrawError(format!(
-                    "SetStyleRadialGradient f32_pool out of bounds"
-                )));
+                return Err(DrawError("SetStyleRadialGradient f32_pool out of bounds".to_string()));
             }
             let (colors4f, positions) = gradient_stops(draw, base, n);
             let grad = build_gradient(&colors4f, &positions, skia_safe::TileMode::Clamp, false);
@@ -1681,7 +1680,7 @@ fn replay_op(
             let start = intervals.start as usize;
             let end = start + intervals.len as usize;
             if end > draw.f32_pool.len() {
-                return Err(DrawError(format!("SetLineDash f32_pool out of bounds")));
+                return Err(DrawError("SetLineDash f32_pool out of bounds".to_string()));
             }
             let dash: Vec<f32> = draw.f32_pool[start..end].to_vec();
             if let Some(pe) = skia_safe::PathEffect::dash(&dash, *phase) {
@@ -1805,8 +1804,8 @@ fn replay_op(
                 if exec.gpu_ctx.is_some() && rx.max(ry) * s <= 1.75 {
                     let cx = oval.center_x();
                     let cy = oval.center_y();
-                    let kx = rx * 0.5522847498307936;
-                    let ky = ry * 0.5522847498307936;
+                    let kx = rx * 0.552_284_8;
+                    let ky = ry * 0.552_284_8;
                     let mut pb = PathBuilder::new();
                     pb.move_to((cx + rx, cy));
                     pb.cubic_to((cx + rx, cy + ky), (cx + kx, cy + ry), (cx, cy + ry));
@@ -1894,7 +1893,7 @@ fn replay_op(
                 Rect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height),
                 &radii4_to_vectors(radii),
             );
-            canvas.draw_rrect(&r, &paint);
+            canvas.draw_rrect(r, &paint);
             Ok(())
         }
         DrawOp::DRRect {
@@ -1906,7 +1905,7 @@ fn replay_op(
             apply_global_alpha(&mut paint, exec.current_alpha);
             let o = drrect_to_skia(outer);
             let i = drrect_to_skia(inner);
-            canvas.draw_drrect(&o, &i, &paint);
+            canvas.draw_drrect(o, i, &paint);
             Ok(())
         }
         DrawOp::Oval { rect, paint: pid } => {
@@ -1969,7 +1968,7 @@ fn replay_op(
             let start = points.start as usize;
             let end = start + points.len as usize;
             if end > draw.f32_pool.len() {
-                return Err(DrawError(format!("Points f32_pool out of bounds")));
+                return Err(DrawError("Points f32_pool out of bounds".to_string()));
             }
             let pts: Vec<Point> = draw.f32_pool[start..end]
                 .chunks(2)
@@ -2072,7 +2071,9 @@ fn replay_op(
                         px.map(|p| {
                             let d = p.bytes().unwrap_or(&[]);
                             let nz = d
-                                .chunks_exact(4)
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
                                 .filter(|c| c[0] | c[1] | c[2] != 0)
                                 .count();
                             (d.len(), nz)
@@ -2215,15 +2216,13 @@ fn replay_op(
                 let prepared = &media.runtime_effects[effect_idx];
                 let uniform_idx = uniforms.0 as usize;
                 if uniform_idx >= draw.byte_ranges.len() {
-                    return Err(DrawError(format!(
-                        "RuntimeEffect bytes_range out of bounds"
-                    )));
+                    return Err(DrawError("RuntimeEffect bytes_range out of bounds".to_string()));
                 }
                 let uniform_bytes = {
                     let start = draw.byte_ranges[uniform_idx].start as usize;
                     let len = draw.byte_ranges[uniform_idx].len as usize;
                     if start + len > draw.bytes.len() {
-                        return Err(DrawError(format!("RuntimeEffect bytes out of bounds")));
+                        return Err(DrawError("RuntimeEffect bytes out of bounds".to_string()));
                     }
                     &draw.bytes[start..start + len]
                 };
@@ -2231,7 +2230,7 @@ fn replay_op(
                 let child_start = children.start as usize;
                 let child_end = child_start + children.len as usize;
                 if child_end > draw.children.len() {
-                    return Err(DrawError(format!("RuntimeEffect children out of bounds")));
+                    return Err(DrawError("RuntimeEffect children out of bounds".to_string()));
                 }
                 for child_ref in &draw.children[child_start..child_end] {
                     match child_ref {

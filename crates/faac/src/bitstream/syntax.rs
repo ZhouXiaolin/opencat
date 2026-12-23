@@ -108,7 +108,7 @@ impl CoderInfo {
         }
         bits += LEN_ICS_RESERV + LEN_WIN_SEQ + LEN_WIN_SH;
 
-        if self.block_type == WindowType::OnlyShortWindow {
+        if self.block_type == WindowType::OnlyShort {
             if write {
                 stream.put_bit(self.sfbn as u64, LEN_MAX_SFBS);
                 let g = self.grouping_bits();
@@ -142,7 +142,7 @@ impl CoderInfo {
         }
 
         let (num_windows, len_tns_nfilt, len_tns_length, len_tns_order) =
-            if self.block_type == WindowType::OnlyShortWindow {
+            if self.block_type == WindowType::OnlyShort {
                 (
                     MAX_SHORT_WINDOWS as i32,
                     LEN_TNS_NFILTS,
@@ -154,8 +154,7 @@ impl CoderInfo {
             };
 
         bits += num_windows * len_tns_nfilt;
-        for w in 0..num_windows as usize {
-            let window = &tns.window_data[w];
+        for window in tns.window_data.iter().take(num_windows as usize) {
             let num_filters = window.num_filters;
             if write {
                 stream.put_bit(num_filters as u64, len_tns_nfilt);
@@ -167,8 +166,7 @@ impl CoderInfo {
                     stream.put_bit((res_in_bits - DEF_TNS_RES_OFFSET) as u64, LEN_TNS_COEFF_RES);
                 }
                 bits += num_filters * (len_tns_length + len_tns_order);
-                for filt in 0..num_filters as usize {
-                    let f = &window.tns_filter[filt];
+                for f in window.tns_filter.iter().take(num_filters as usize) {
                     let order = f.order;
                     if write {
                         stream.put_bit(f.length as u64, len_tns_length);
@@ -183,13 +181,13 @@ impl CoderInfo {
                         let bits_to_xmit = res_in_bits - f.coef_compress;
                         bits += order * bits_to_xmit;
                         if write {
-                            for i in 1..=order as usize {
+                            for &idx in f.index.iter().take(order as usize + 1).skip(1) {
                                 let mask = if bits_to_xmit >= 32 {
                                     u64::MAX
                                 } else {
                                     (1u64 << bits_to_xmit) - 1
                                 };
-                                let v = (f.index[i] as i64 as u64) & mask;
+                                let v = (idx as i64 as u64) & mask;
                                 stream.put_bit(v, bits_to_xmit);
                             }
                         }
@@ -203,17 +201,17 @@ impl CoderInfo {
     fn write_spectral_data(&self, stream: &mut BitStream, write: bool) -> i32 {
         let mut bits = 0i32;
         if write {
-            for i in 0..self.datacnt as usize {
-                let data = self.s[i].data;
-                let len = self.s[i].len;
+            for sd in self.s.iter().take(self.datacnt as usize) {
+                let data = sd.data;
+                let len = sd.len;
                 if len > 0 {
                     stream.put_bit(data as i64 as u64, len);
                     bits += len;
                 }
             }
         } else {
-            for i in 0..self.datacnt as usize {
-                bits += self.s[i].len;
+            for sd in self.s.iter().take(self.datacnt as usize) {
+                bits += sd.len;
             }
         }
         bits

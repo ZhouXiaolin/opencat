@@ -113,7 +113,7 @@ fn section_constants(ts: &mut String) {
         ("GENERATED_IMAGES", section::GENERATED_IMAGES),
         ("GPU_STREAMS", section::GPU_STREAMS),
     ] {
-        let _ = write!(ts, "    {}: {},\n", name, id);
+        let _ = writeln!(ts, "    {}: {},", name, id);
     }
     ts.push_str(
         "} as const;\n\
@@ -197,7 +197,7 @@ fn opcode_constants(ts: &mut String) {
         ("PATH_ADD_OVAL", opcode::PATH_ADD_OVAL_OP),
         ("PATH_ADD_ARC", opcode::PATH_ADD_ARC_OP),
     ] {
-        let _ = write!(ts, "    {}: {},\n", name, value);
+        let _ = writeln!(ts, "    {}: {},", name, value);
     }
     ts.push_str(
         "} as const;\n\
@@ -228,7 +228,7 @@ fn opcode_constants(ts: &mut String) {
     );
     for (i, fields) in opcode::OP_FIELDS.iter().enumerate() {
         if fields.is_empty() {
-            let _ = write!(ts, "    {}, // {}\n", "[]", i);
+            let _ = writeln!(ts, "    [], // {}", i);
             continue;
         }
         ts.push_str("    [");
@@ -238,7 +238,7 @@ fn opcode_constants(ts: &mut String) {
             }
             let _ = write!(ts, "{{ name: \"{}\", bytes: {} }}", field.name, field.bytes);
         }
-        let _ = write!(ts, "], // {}\n", i);
+        let _ = writeln!(ts, "], // {}", i);
     }
     ts.push_str("];\n");
 }
@@ -261,7 +261,7 @@ fn push_payload_lens(out: &mut String, table: &[Option<u16>]) {
 fn push_opcode_names(out: &mut String, table: &[(&str, u8)], indent: &str) {
     use std::fmt::Write;
     for (name, value) in table {
-        let _ = write!(out, "{indent}{name}: {value},\n");
+        let _ = writeln!(out, "{indent}{name}: {value},");
     }
 }
 
@@ -397,7 +397,7 @@ fn path_op_sub_constants(ts: &mut String) {
         ("ADD_OVAL", opcode::PATH_ADD_OVAL),
         ("ADD_ARC", opcode::PATH_ADD_ARC),
     ] {
-        let _ = write!(ts, "    {}: {},\n", name, value);
+        let _ = writeln!(ts, "    {}: {},", name, value);
     }
     ts.push_str(
         "} as const;\n\
@@ -530,7 +530,7 @@ fn enum_constants(ts: &mut String) {
         ("COLOR", BlendMode::Color),
         ("LUMINOSITY", BlendMode::Luminosity),
     ] {
-        let _ = write!(ts, "    {}: {},\n", name, encode_blend_mode(*mode));
+        let _ = writeln!(ts, "    {}: {},", name, encode_blend_mode(*mode));
     }
     ts.push_str(
         "} as const;\n\
@@ -606,7 +606,7 @@ fn image_ref_layout(ts: &mut String) {
             .map(|field| format!("{{ name: '{}', bytes: {} }}", field.name, field.bytes))
             .collect::<Vec<_>>()
             .join(", ");
-        let _ = write!(ts, "  {}: [{fields}],\n", spec.tag);
+        let _ = writeln!(ts, "  {}: [{fields}],", spec.tag);
     }
     ts.push_str("};\n\n");
 }
@@ -624,13 +624,13 @@ pub fn generate_omp_schema_ts() -> String {
          // 排列（码 = SharedKind 判别值，protocol.rs 测试锁序）。\n\n",
     );
     let ctors: Vec<_> = SharedKind::ALL.iter().map(|k| k.ts_ctor()).collect();
-    let _ = write!(
+    let _ = writeln!(
         ts,
-        "export const OMP_TA_KINDS: (new (buf: ArrayBufferLike, off: number, len: number) => ArrayLike<number>)[] = [{}];\n",
+        "export const OMP_TA_KINDS: (new (buf: ArrayBufferLike, off: number, len: number) => ArrayLike<number>)[] = [{}];",
         ctors.join(", ")
     );
     let sizes: Vec<_> = SharedKind::ALL.iter().map(|k| k.elem_size().to_string()).collect();
-    let _ = write!(ts, "export const OMP_TA_SIZE: number[] = [{}];\n", sizes.join(", "));
+    let _ = writeln!(ts, "export const OMP_TA_SIZE: number[] = [{}];", sizes.join(", "));
     ts
 }
 

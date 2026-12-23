@@ -84,6 +84,7 @@ pub(crate) struct BackdropLayerState {
     pub(crate) mask_rect: Option<Rect4>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn save_composite_layer(
     builder: &mut DrawOpBuilder,
     opacity: f32,
@@ -692,10 +693,10 @@ fn render_live_subtree(
         clip_bounds_with_radius(ctx.builder, clip_bounds_rect4, &clip.border_radius);
     }
 
-    if let Some(ref slot) = node.draw_slot {
-        if !slot.commands.is_empty() {
-            super::render_draw_script(ctx, slot)?;
-        }
+    if let Some(ref slot) = node.draw_slot
+        && !slot.commands.is_empty()
+    {
+        super::render_draw_script(ctx, slot)?;
     }
 
     render_children(ctx, children)?;

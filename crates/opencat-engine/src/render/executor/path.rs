@@ -54,7 +54,7 @@ pub(super) fn apply_path_op(builder: &mut PathBuilder, op: &PathOp) {
             radius,
         } => {
             let r = RRect::new_rect_xy(Rect::new(x, y, x + width, y + height), radius, radius);
-            builder.add_rrect(&r, None, None);
+            builder.add_rrect(r, None, None);
         }
         PathOp::AddOval {
             x,

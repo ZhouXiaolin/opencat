@@ -99,7 +99,7 @@ impl AudioPlayback {
 
         let sink = DeviceSinkBuilder::open_default_sink()
             .context("failed to open default audio output device")?;
-        let player = Player::connect_new(&sink.mixer());
+        let player = Player::connect_new(sink.mixer());
         player.append(source);
         Ok(Some(Self {
             _sink: sink,
@@ -347,10 +347,8 @@ impl ApplicationHandler for SeeApp {
             return;
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_tick));
-        if let Some(window) = self.window.as_ref() {
-            if Instant::now() >= self.next_tick {
-                window.request_redraw();
-            }
+        if let Some(window) = self.window.as_ref() && Instant::now() >= self.next_tick {
+            window.request_redraw();
         }
     }
 }

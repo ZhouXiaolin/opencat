@@ -1,6 +1,6 @@
 use bytes::{Buf, BufMut};
 use four_cc::FourCC;
-pub use safer_bytes::{error::Truncated as TruncatedError, SafeBuf};
+pub use safer_bytes::error::Truncated as TruncatedError;
 use thiserror::Error;
 
 #[derive(Error, Debug)]

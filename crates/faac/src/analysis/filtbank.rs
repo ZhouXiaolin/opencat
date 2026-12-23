@@ -76,29 +76,29 @@ impl FilterBankBuffers {
 
         let first_window: &[f64] = match coder_info.prev_window_shape {
             WindowShape::Sine => match coder_info.block_type {
-                WindowType::OnlyLongWindow | WindowType::LongShortWindow => sin_window_long,
+                WindowType::OnlyLong | WindowType::LongShort => sin_window_long,
                 _ => sin_window_short,
             },
             WindowShape::Kbd => match coder_info.block_type {
-                WindowType::OnlyLongWindow | WindowType::LongShortWindow => kbd_window_long,
+                WindowType::OnlyLong | WindowType::LongShort => kbd_window_long,
                 _ => kbd_window_short,
             },
         };
 
         let second_window: &[f64] = match coder_info.window_shape {
             WindowShape::Kbd => match coder_info.block_type {
-                WindowType::OnlyLongWindow | WindowType::ShortLongWindow => kbd_window_long,
+                WindowType::OnlyLong | WindowType::ShortLong => kbd_window_long,
                 _ => kbd_window_short,
             },
             WindowShape::Sine => match coder_info.block_type {
-                WindowType::OnlyLongWindow | WindowType::ShortLongWindow => sin_window_long,
+                WindowType::OnlyLong | WindowType::ShortLong => sin_window_long,
                 _ => sin_window_short,
             },
         };
 
         let transf_buf = &mut self.work_long;
         match coder_info.block_type {
-            WindowType::OnlyLongWindow => {
+            WindowType::OnlyLong => {
                 for i in 0..BLOCK_LEN_LONG {
                     p_out_mdct[i] = transf_buf[i] * first_window[i];
                     p_out_mdct[i + BLOCK_LEN_LONG] =
@@ -112,7 +112,7 @@ impl FilterBankBuffers {
                     &mut self.mdct_xi,
                 );
             }
-            WindowType::LongShortWindow => {
+            WindowType::LongShort => {
                 for i in 0..BLOCK_LEN_LONG {
                     p_out_mdct[i] = transf_buf[i] * first_window[i];
                 }
@@ -123,11 +123,8 @@ impl FilterBankBuffers {
                         [i + BLOCK_LEN_LONG + NFLAT_LS]
                         * second_window[BLOCK_LEN_SHORT - i - 1];
                 }
-                for i in (BLOCK_LEN_LONG + NFLAT_LS + BLOCK_LEN_SHORT)
-                    ..(BLOCK_LEN_LONG + NFLAT_LS + BLOCK_LEN_SHORT + NFLAT_LS)
-                {
-                    p_out_mdct[i] = 0.0;
-                }
+                p_out_mdct[BLOCK_LEN_LONG + NFLAT_LS + BLOCK_LEN_SHORT
+                    ..BLOCK_LEN_LONG + NFLAT_LS + BLOCK_LEN_SHORT + NFLAT_LS].fill(0.0);
                 mdct(
                     fft_tables,
                     p_out_mdct,
@@ -136,10 +133,8 @@ impl FilterBankBuffers {
                     &mut self.mdct_xi,
                 );
             }
-            WindowType::ShortLongWindow => {
-                for i in 0..NFLAT_LS {
-                    p_out_mdct[i] = 0.0;
-                }
+            WindowType::ShortLong => {
+                p_out_mdct[..NFLAT_LS].fill(0.0);
                 for i in 0..BLOCK_LEN_SHORT {
                     p_out_mdct[i + NFLAT_LS] = transf_buf[i + NFLAT_LS] * first_window[i];
                 }
@@ -160,7 +155,7 @@ impl FilterBankBuffers {
                     &mut self.mdct_xi,
                 );
             }
-            WindowType::OnlyShortWindow => {
+            WindowType::OnlyShort => {
                 let mut p_o_offset = NFLAT_LS;
                 let mut p_out_offset = 0usize;
                 let mut first_win = first_window;
@@ -212,17 +207,17 @@ fn calculate_kbd_window(win: &mut [f64], alpha: f64, length: usize) {
     let half = length >> 1;
 
     let mut sum = 0.0f64;
-    for i in 0..half {
+    for (i, w) in win.iter_mut().enumerate().take(half) {
         let tmp = 4.0 * i as f64 / length as f64 - 1.0;
-        win[i] = izero(alpha * (1.0 - tmp * tmp).sqrt()) * ibeta;
-        sum += win[i];
+        *w = izero(alpha * (1.0 - tmp * tmp).sqrt()) * ibeta;
+        sum += *w;
     }
 
     sum = 1.0 / sum;
     let mut tmp = 0.0f64;
-    for i in 0..half {
-        tmp += win[i];
-        win[i] = (tmp * sum).sqrt();
+    for w in win.iter_mut().take(half) {
+        tmp += *w;
+        *w = (tmp * sum).sqrt();
     }
 }
 

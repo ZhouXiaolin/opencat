@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use super::MutationRecorder;
 use crate::script::ScriptTextSource;
+use crate::script::js_context::{AssetReader, GlslReflector, ImageDecoder, VideoFrameDecoder};
 use crate::script::mutations::{CanvasMutations, NodeStyleMutations, StyleMutations};
 use crate::script::tree::TreeOverlay;
 use crate::script::{
@@ -717,17 +718,17 @@ impl StyleStore {
             "transformOrigin" => {
                 if let Some(s) = origin_px.as_deref() {
                     entry.set_transform_origin(s);
-                } else if let Some(arr) = value.as_array() {
-                    if let (Some(x), Some(y)) = (
+                } else if let Some(arr) = value.as_array()
+                    && let (Some(x), Some(y)) = (
                         arr.first().and_then(|v| v.as_f64()),
                         arr.get(1).and_then(|v| v.as_f64()),
-                    ) {
-                        entry.transform_origin = Some(TransformOrigin {
-                            x: x as f32,
-                            y: y as f32,
-                            ..Default::default()
-                        });
-                    }
+                    )
+                {
+                    entry.transform_origin = Some(TransformOrigin {
+                        x: x as f32,
+                        y: y as f32,
+                        ..Default::default()
+                    });
                 }
             }
             "transform" => {
@@ -915,13 +916,13 @@ impl StyleStore {
             }
             "borderRadius" => {
                 entry.border_radius = num_from_value(&value);
-                if entry.border_radius.is_none() {
-                    if let Some(pairs) = radius_shorthand_pairs(&value, radius_dims) {
-                        for slot in 0..4 {
-                            entry.corner_radii[slot] = Some(pairs[slot].0);
-                            entry.corner_radii_y[slot] =
-                                (pairs[slot].0 != pairs[slot].1).then_some(pairs[slot].1);
-                        }
+                if entry.border_radius.is_none()
+                    && let Some(pairs) = radius_shorthand_pairs(&value, radius_dims)
+                {
+                    for slot in 0..4 {
+                        entry.corner_radii[slot] = Some(pairs[slot].0);
+                        entry.corner_radii_y[slot] =
+                            (pairs[slot].0 != pairs[slot].1).then_some(pairs[slot].1);
                     }
                 }
             }
@@ -1239,6 +1240,7 @@ struct GlStreams {
 }
 
 impl GlStreams {
+    #[allow(clippy::too_many_arguments)]
     fn begin(
         &mut self,
         target_id: &str,
@@ -1277,14 +1279,14 @@ impl GlStreams {
     }
 
     fn emit(&mut self, target_id: &str, cmd: Vec<u8>) -> anyhow::Result<()> {
-        if self.streams.iter().all(|s| s.target_id != target_id) {
-            if let Some(&(w, h, backend, attrs, sx, sy)) = self.stream_headers.get(target_id) {
-                self.begin(target_id, w, h, backend, attrs, sx, sy);
-                if self.taken
-                    && let Some(s) = self.streams.iter_mut().find(|s| s.target_id == target_id)
-                {
-                    s.inter_frame = true;
-                }
+        if self.streams.iter().all(|s| s.target_id != target_id)
+            && let Some(&(w, h, backend, attrs, sx, sy)) = self.stream_headers.get(target_id)
+        {
+            self.begin(target_id, w, h, backend, attrs, sx, sy);
+            if self.taken
+                && let Some(s) = self.streams.iter_mut().find(|s| s.target_id == target_id)
+            {
+                s.inter_frame = true;
             }
         }
         let stream = self
@@ -1297,14 +1299,14 @@ impl GlStreams {
     }
 
     fn intern(&mut self, target_id: &str, data: Vec<u8>) -> anyhow::Result<u32> {
-        if self.streams.iter().all(|s| s.target_id != target_id) {
-            if let Some(&(w, h, backend, attrs, sx, sy)) = self.stream_headers.get(target_id) {
-                self.begin(target_id, w, h, backend, attrs, sx, sy);
-                if self.taken
-                    && let Some(s) = self.streams.iter_mut().find(|s| s.target_id == target_id)
-                {
-                    s.inter_frame = true;
-                }
+        if self.streams.iter().all(|s| s.target_id != target_id)
+            && let Some(&(w, h, backend, attrs, sx, sy)) = self.stream_headers.get(target_id)
+        {
+            self.begin(target_id, w, h, backend, attrs, sx, sy);
+            if self.taken
+                && let Some(s) = self.streams.iter_mut().find(|s| s.target_id == target_id)
+            {
+                s.inter_frame = true;
             }
         }
         let stream = self
@@ -1352,18 +1354,14 @@ impl GlStreams {
 
 #[derive(Default)]
 struct HostBridges {
-    glsl_reflector: Option<Box<dyn Fn(&str, &str) -> anyhow::Result<serde_json::Value> + Send>>,
-    asset_reader: Option<Box<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send>>,
-    image_decoder: Option<Box<dyn Fn(&[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> + Send>>,
-    video_frame_decoder:
-        Option<Box<dyn Fn(&str, f64) -> anyhow::Result<(Vec<u8>, u32, u32)> + Send>>,
+    glsl_reflector: Option<GlslReflector>,
+    asset_reader: Option<AssetReader>,
+    image_decoder: Option<ImageDecoder>,
+    video_frame_decoder: Option<VideoFrameDecoder>,
 }
 
 impl HostBridges {
-    fn set_glsl_reflector(
-        &mut self,
-        f: Box<dyn Fn(&str, &str) -> anyhow::Result<serde_json::Value> + Send>,
-    ) {
+    fn set_glsl_reflector(&mut self, f: GlslReflector) {
         self.glsl_reflector = Some(f);
     }
 
@@ -1374,19 +1372,13 @@ impl HostBridges {
         }
     }
 
-    fn set_asset_reader(&mut self, f: Box<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send>) {
+    fn set_asset_reader(&mut self, f: AssetReader) {
         self.asset_reader = Some(f);
     }
-    fn set_image_decoder(
-        &mut self,
-        f: Box<dyn Fn(&[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> + Send>,
-    ) {
+    fn set_image_decoder(&mut self, f: ImageDecoder) {
         self.image_decoder = Some(f);
     }
-    fn set_video_frame_decoder(
-        &mut self,
-        f: Box<dyn Fn(&str, f64) -> anyhow::Result<(Vec<u8>, u32, u32)> + Send>,
-    ) {
+    fn set_video_frame_decoder(&mut self, f: VideoFrameDecoder) {
         self.video_frame_decoder = Some(f);
     }
 
@@ -1499,6 +1491,7 @@ impl MutationStore {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_frame_generated_image(
         &mut self,
         node_id: &str,
@@ -1579,6 +1572,7 @@ impl MutationStore {
         self.push_generated_image(id, width, height, rgba);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_frame_put_image(
         &mut self,
         node_id: &str,
@@ -1612,6 +1606,7 @@ impl MutationStore {
     }
 
 
+    #[allow(clippy::too_many_arguments)]
     pub fn gl_stream_begin(
         &mut self,
         target_id: &str,
@@ -1642,10 +1637,7 @@ impl MutationStore {
         self.gl.next_handle = 0;
     }
 
-    pub fn set_glsl_reflector(
-        &mut self,
-        f: Box<dyn Fn(&str, &str) -> anyhow::Result<serde_json::Value> + Send>,
-    ) {
+    pub fn set_glsl_reflector(&mut self, f: GlslReflector) {
         self.bridges.set_glsl_reflector(f);
     }
 
@@ -1653,19 +1645,13 @@ impl MutationStore {
         self.bridges.glsl_reflect(vs, fs)
     }
 
-    pub fn set_asset_reader(&mut self, f: Box<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send>) {
+    pub fn set_asset_reader(&mut self, f: AssetReader) {
         self.bridges.set_asset_reader(f);
     }
-    pub fn set_image_decoder(
-        &mut self,
-        f: Box<dyn Fn(&[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> + Send>,
-    ) {
+    pub fn set_image_decoder(&mut self, f: ImageDecoder) {
         self.bridges.set_image_decoder(f);
     }
-    pub fn set_video_frame_decoder(
-        &mut self,
-        f: Box<dyn Fn(&str, f64) -> anyhow::Result<(Vec<u8>, u32, u32)> + Send>,
-    ) {
+    pub fn set_video_frame_decoder(&mut self, f: VideoFrameDecoder) {
         self.bridges.set_video_frame_decoder(f);
     }
 
@@ -1826,10 +1812,11 @@ impl MutationStore {
     pub fn computed_transform(&self, id: &str, width: f32, height: f32) -> Option<String> {
         let wb = width.to_bits();
         let hb = height.to_bits();
-        if let Some((cw, ch, css)) = self.style.transform_cache.borrow().get(id) {
-            if *cw == wb && *ch == hb {
-                return Some(css.clone());
-            }
+        if let Some((cw, ch, css)) = self.style.transform_cache.borrow().get(id)
+            && *cw == wb
+            && *ch == hb
+        {
+            return Some(css.clone());
         }
         let declared = match self.read_style_value(id, "transform")? {
             serde_json::Value::Array(items) => items,
@@ -2019,13 +2006,12 @@ impl MutationRecorder for MutationStore {
             }
             if let Some(serde_json::Value::String(family)) =
                 self.read_style_value(source, "fontFamily")
+                && !family.starts_with("var(")
             {
-                if !family.starts_with("var(") {
-                    style.font_family = Some(family.clone());
-                    style.font_stack =
-                        font_stack_from_value(&serde_json::Value::String(family.clone()))
-                            .unwrap_or_else(|| vec![family]);
-                }
+                style.font_family = Some(family.clone());
+                style.font_stack =
+                    font_stack_from_value(&serde_json::Value::String(family.clone()))
+                        .unwrap_or_else(|| vec![family]);
             }
             if let Some(weight) = read_f32("fontWeight") {
                 style.font_weight = crate::style::FontWeight(weight as u16);

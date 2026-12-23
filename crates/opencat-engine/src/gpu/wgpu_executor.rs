@@ -528,6 +528,12 @@ impl WgpuStreamExecutor {
     }
 }
 
+impl Default for WgpuStreamExecutor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn out_texture_same(tex: &Texture, w: u32, h: u32, format: TextureFormat) -> bool {
     tex.size() == Extent3d {
         width: w,
@@ -649,6 +655,7 @@ fn metal_handoff(
     outcome
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_stream(
     rt: &WgpuRuntime,
     res: &mut WgpuResources,
@@ -1231,44 +1238,44 @@ fn execute_stream(
     if opencat_core::env::flag("OC_DUMP_WGPU_STREAM") {
         eprintln!("[wg-copy] readback out_texture");
     }
-    if !resolve_copies.is_empty() {
-        if let Some(out_tex2) = out_texture.as_ref() {
-            let out_sz = out_tex2.size();
-            let copy_w = stream.width.min(out_sz.width);
-            let copy_h = stream.height.min(out_sz.height);
-            let mut enc = rt.device.create_command_encoder(&CommandEncoderDescriptor {
-                label: Some("opencat-wgpu-resolve"),
-            });
-            for p in &resolve_copies {
-                let v: Value = json_at(u32(p, 4)? as usize, bytes, ranges)?;
-                let src_v = v.get("source").ok_or_else(|| anyhow!("copy: 缺 source"))?;
-                enc.copy_texture_to_texture(
-                    TexelCopyTextureInfo {
-                        texture: res.texture_ref(h_of(
-                            src_v
-                                .get("texture")
-                                .ok_or_else(|| anyhow!("copy: 缺 source.texture"))?,
-                        )?)?,
-                        mip_level: src_v.get("mipLevel").and_then(Value::as_u64).unwrap_or(0)
-                            as u32,
-                        origin: origin_of(src_v.get("origin")),
-                        aspect: TextureAspect::All,
-                    },
-                    TexelCopyTextureInfo {
-                        texture: out_tex2,
-                        mip_level: 0,
-                        origin: Origin3d::ZERO,
-                        aspect: TextureAspect::All,
-                    },
-                    Extent3d {
-                        width: copy_w,
-                        height: copy_h,
-                        depth_or_array_layers: 1,
-                    },
-                );
-            }
-            rt.queue.submit([enc.finish()]);
+    if !resolve_copies.is_empty()
+        && let Some(out_tex2) = out_texture.as_ref()
+    {
+        let out_sz = out_tex2.size();
+        let copy_w = stream.width.min(out_sz.width);
+        let copy_h = stream.height.min(out_sz.height);
+        let mut enc = rt.device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("opencat-wgpu-resolve"),
+        });
+        for p in &resolve_copies {
+            let v: Value = json_at(u32(p, 4)? as usize, bytes, ranges)?;
+            let src_v = v.get("source").ok_or_else(|| anyhow!("copy: 缺 source"))?;
+            enc.copy_texture_to_texture(
+                TexelCopyTextureInfo {
+                    texture: res.texture_ref(h_of(
+                        src_v
+                            .get("texture")
+                            .ok_or_else(|| anyhow!("copy: 缺 source.texture"))?,
+                    )?)?,
+                    mip_level: src_v.get("mipLevel").and_then(Value::as_u64).unwrap_or(0)
+                        as u32,
+                    origin: origin_of(src_v.get("origin")),
+                    aspect: TextureAspect::All,
+                },
+                TexelCopyTextureInfo {
+                    texture: out_tex2,
+                    mip_level: 0,
+                    origin: Origin3d::ZERO,
+                    aspect: TextureAspect::All,
+                },
+                Extent3d {
+                    width: copy_w,
+                    height: copy_h,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
+        rt.queue.submit([enc.finish()]);
     }
     let Some(out_tex) = out_texture else {
         bail!("流缺输出纹理（无 configure/getCurrentTexture）");
@@ -1285,17 +1292,14 @@ fn execute_stream(
         .map_err(|e| anyhow!("opencat-wgpu-readback: 队列排空 poll 失败: {e}"))?;
     let out_size = out_tex.size();
     #[cfg(target_os = "macos")]
-    if let Some(sink) = frame.metal_sink.and_then(|p| unsafe { p.as_mut() }) {
-        match metal_handoff(rt, &out_tex, out_size, *out_alpha, sink) {
-            Ok(token) => {
-                entry.gpu = Some(opencat_core::ir::generated_image::GpuImageHandle { token });
-                entry.width = out_size.width;
-                entry.height = out_size.height;
-                entry.rgba = std::sync::Arc::from(Vec::new());
-                return Ok(());
-            }
-            Err(_) => {}
-        }
+    if let Some(sink) = frame.metal_sink.and_then(|p| unsafe { p.as_mut() })
+        && let Ok(token) = metal_handoff(rt, &out_tex, out_size, *out_alpha, sink)
+    {
+        entry.gpu = Some(opencat_core::ir::generated_image::GpuImageHandle { token });
+        entry.width = out_size.width;
+        entry.height = out_size.height;
+        entry.rgba = std::sync::Arc::from(Vec::new());
+        return Ok(());
     }
     let rgba = readback_rgba(rt, res, &out_tex)?;
     super::dump_file(
@@ -1310,18 +1314,15 @@ fn execute_stream(
     Ok(())
 }
 
-fn copy_segment<'f>(frame: &'f mut FrameState, enc: u32) -> Result<&'f mut RecordedPass> {
+fn copy_segment(frame: &mut FrameState, enc: u32) -> Result<&mut RecordedPass> {
     const COPY_SEG_BASE: u32 = 0x8000_0000;
     let seg_id = COPY_SEG_BASE.wrapping_add(enc);
-    if !frame.segments.contains_key(&seg_id) {
-        frame.segments.insert(
-            seg_id,
-            RecordedPass {
-                kind: SegKind::Copy,
-                desc_range: None,
-                cmds: Vec::new(),
-            },
-        );
+    if let std::collections::hash_map::Entry::Vacant(e) = frame.segments.entry(seg_id) {
+        e.insert(RecordedPass {
+            kind: SegKind::Copy,
+            desc_range: None,
+            cmds: Vec::new(),
+        });
         frame.encoders.entry(enc).or_default().push(seg_id);
     }
     frame
@@ -1998,12 +1999,12 @@ impl WgpuResources {
             while let Some(pos) = rest.find("@location(") {
                 let tail = &rest[pos + "@location(".len()..];
                 let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-                if !digits.is_empty() {
-                    if let Ok(n) = digits.parse::<u32>() {
-                        if !declared.contains(&n) && !missing.contains(&n) {
-                            missing.push(n);
-                        }
-                    }
+                if !digits.is_empty()
+                    && let Ok(n) = digits.parse::<u32>()
+                    && !declared.contains(&n)
+                    && !missing.contains(&n)
+                {
+                    missing.push(n);
                 }
                 rest = tail;
             }
@@ -2439,11 +2440,11 @@ fn normalize_depth_load_swizzles(code: &str) -> String {
             let prev_ok = code[..start]
                 .chars()
                 .next_back()
-                .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
             let next_ok = code[end..]
                 .chars()
                 .next()
-                .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
             if prev_ok && next_ok {
                 let mut s = start;
                 while let Some(c) = code[..s].chars().next_back() {
@@ -2453,7 +2454,7 @@ fn normalize_depth_load_swizzles(code: &str) -> String {
                         break;
                     }
                 }
-                if code[..s].chars().next_back() == Some(':') {
+                if code[..s].ends_with(':') {
                     s -= 1;
                     while let Some(c) = code[..s].chars().next_back() {
                         if c.is_whitespace() {
@@ -2502,7 +2503,7 @@ fn normalize_depth_load_swizzles(code: &str) -> String {
         let k = close + 1;
         if k < bytes.len() && bytes[k] == b'.' {
             let mut e = k + 1;
-            while e < bytes.len() && matches!(bytes[e], b'x' | b'y' | b'z' | b'w') {
+            while e < bytes.len() && matches!(bytes[e], b'w'..=b'z') {
                 e += 1;
             }
             if e > k + 1
@@ -2785,8 +2786,8 @@ fn simple_ptr_arg_text(code: &str, bytes: &[u8], a: usize, b: usize) -> Option<S
         if bytes[s] == b'(' {
             let mut depth = 0i32;
             let mut close = None;
-            for k in s..e {
-                match bytes[k] {
+            for (k, &byte) in bytes.iter().enumerate().take(e).skip(s) {
+                match byte {
                     b'(' => depth += 1,
                     b')' => {
                         depth -= 1;
@@ -2819,8 +2820,8 @@ fn simple_ptr_arg_text(code: &str, bytes: &[u8], a: usize, b: usize) -> Option<S
     if is_ident_chain(t) {
         return Some(t.to_string());
     }
-    if t.starts_with('&') {
-        let rest = t[1..].trim();
+    if let Some(stripped) = t.strip_prefix('&') {
+        let rest = stripped.trim();
         if is_ident_chain(rest) {
             return Some(t.to_string());
         }
@@ -2838,8 +2839,7 @@ fn attr_scan_start(_code: &str, bytes: &[u8], comment: &[bool], fn_pos: usize) -
         if p == 0 || comment[p - 1] {
             return a;
         }
-        let at;
-        if bytes[p - 1] == b')' {
+        let at = if bytes[p - 1] == b')' {
             let mut depth = 0i32;
             let mut k = p;
             loop {
@@ -2866,7 +2866,7 @@ fn attr_scan_start(_code: &str, bytes: &[u8], comment: &[bool], fn_pos: usize) -
             if q == ident_end || q == 0 || bytes[q - 1] != b'@' {
                 return a;
             }
-            at = q - 1;
+            q - 1
         } else {
             let mut q = p;
             while q > 0 && (bytes[q - 1].is_ascii_alphanumeric() || bytes[q - 1] == b'_') {
@@ -2875,8 +2875,8 @@ fn attr_scan_start(_code: &str, bytes: &[u8], comment: &[bool], fn_pos: usize) -
             if q == p || q == 0 || bytes[q - 1] != b'@' {
                 return a;
             }
-            at = q - 1;
-        }
+            q - 1
+        };
         if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_') {
             return a;
         }
@@ -2973,12 +2973,8 @@ fn collect_wgsl_fn_defs(
             }
             k += 1;
         }
-        let Some(close) = close else {
-            return None;
-        };
-        let Some(param_segs) = split_toplevel(bytes, comment, open + 1, close) else {
-            return None;
-        };
+        let close = close?;
+        let param_segs = split_toplevel(bytes, comment, open + 1, close)?;
         let mut params = Vec::new();
         for (a, b) in param_segs {
             let (ps, pe) = trim_span(bytes, a, b);
@@ -3052,9 +3048,7 @@ fn collect_wgsl_fn_defs(
             }
             k += 1;
         }
-        let Some(body_close) = body_close else {
-            return None;
-        };
+        let body_close = body_close?;
         out.push(WgslFnDef {
             del_start: attr_scan_start(code, bytes, comment, s),
             span_end: body_close + 1,
@@ -3078,8 +3072,10 @@ struct StoragePtrSpec<'a> {
     copies: Vec<(&'a str, String)>,
 }
 
+type ReplaceCallsResult = (String, Vec<(usize, usize, String)>);
+
 impl<'a> StoragePtrSpec<'a> {
-    fn replace_calls(&mut self, text: &str) -> Option<(String, Vec<(usize, usize, String)>)> {
+    fn replace_calls(&mut self, text: &str) -> Option<ReplaceCallsResult> {
         let bytes = text.as_bytes();
         let comment = wgsl_comment_mask(bytes);
         let mut cuts: Vec<(usize, usize, String)> = Vec::new();
@@ -3095,9 +3091,7 @@ impl<'a> StoragePtrSpec<'a> {
             }
             let open = j;
             let (close, segs) = top_level_call_span(bytes, open);
-            let Some(close) = close else {
-                return None;
-            };
+            let close = close?;
             let f = *self.fns.get(name)?;
             if segs.len() != f.params.len() {
                 return None;
@@ -3249,9 +3243,7 @@ impl<'a> StoragePtrSpec<'a> {
             }
             let open = j;
             let (close, segs) = top_level_call_span(bytes, open);
-            let Some(close) = close else {
-                return None;
-            };
+            let close = close?;
             if segs.len() != f.params.len() {
                 return None;
             }

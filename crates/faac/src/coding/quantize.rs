@@ -106,8 +106,8 @@ fn bmask(
     let mut totenrg = 0.0_f64;
     for win in 0..gsize {
         let xr = &xr0[win * BLOCK_LEN_SHORT..];
-        for cnt in 0..total_len {
-            totenrg += xr[cnt] * xr[cnt];
+        for &x in xr.iter().take(total_len) {
+            totenrg += x * x;
         }
     }
     let enrgcnt = (gsize * total_len) as f64;
@@ -133,8 +133,7 @@ fn bmask(
         for win in 0..gsize {
             let xr = &xr0[win * BLOCK_LEN_SHORT + start..];
             let n = end - start;
-            for cnt in 0..n {
-                let v = xr[cnt];
+            for &v in xr.iter().take(n) {
                 let e = v * v;
                 avge += e;
                 if maxe < e {
@@ -148,7 +147,7 @@ fn bmask(
 
         let last;
         let mut target;
-        if coder.block_type == WindowType::OnlyShortWindow {
+        if coder.block_type == WindowType::OnlyShort {
             last = BLOCK_LEN_SHORT as f64;
             let avgenrg = (totenrg / last) * (end - start) as f64;
             target = NOISETONE * (avge / avgenrg).powf(powm);
@@ -167,6 +166,7 @@ fn bmask(
 }
 
 
+#[allow(clippy::too_many_arguments)]
 fn qlevel(
     coder: &mut CoderInfo,
     xr0: &[f64],
@@ -219,9 +219,8 @@ fn qlevel(
         let sf_bias = coder.sf[bandcnt];
         let mut sf_abs = sf_bias + sf_rel;
 
-        let sfacfix;
-        if sf_rel < SF_MIN {
-            sfacfix = 0.0;
+        let sfacfix = if sf_rel < SF_MIN {
+            0.0
         } else {
             let mut g = gain_with_overflow_clamp(&mut sfac, bandmaxe[sb]);
             sf_rel = SF_OFFSET - sfac;
@@ -243,14 +242,12 @@ fn qlevel(
                     }
                 }
             }
-            sfacfix = g;
-        }
+            g
+        };
 
         let end_off = end - start;
         if sfacfix <= 0.0 {
-            for i in 0..(gsize * end_off) {
-                xitab[i] = 0;
-            }
+            xitab[..gsize * end_off].fill(0);
         } else {
             let mut xi_pos = 0usize;
             for win in 0..gsize {
@@ -345,7 +342,7 @@ impl CoderInfo {
     }
 
     pub fn group_short_blocks(&mut self, xr: &mut [f64], cfg: &AACQuantCfg) {
-        if self.block_type != WindowType::OnlyShortWindow {
+        if self.block_type != WindowType::OnlyShort {
             self.groups.n = 1;
             self.groups.len[0] = 1;
             return;
@@ -436,15 +433,13 @@ impl AACQuantCfg {
 }
 
 fn calce(xr: &mut [f64], bands: &[i32], e: &mut [f64; NSFB_SHORT], maxsfb: usize, maxl: usize) {
-    for l in maxl..bands[maxsfb] as usize {
-        xr[l] = 0.0;
-    }
+    xr[maxl..bands[maxsfb] as usize].fill(0.0);
     for sfb in MINSFB..maxsfb {
         e[sfb] = 0.0;
         let start = bands[sfb] as usize;
         let end = bands[sfb + 1] as usize;
-        for l in start..end {
-            e[sfb] += xr[l] * xr[l];
+        for &v in &xr[start..end] {
+            e[sfb] += v * v;
         }
     }
 }
@@ -455,8 +450,6 @@ fn resete(
     e: &[f64; NSFB_SHORT],
     maxsfb: usize,
 ) {
-    for sfb in MINSFB..maxsfb {
-        min[sfb] = e[sfb];
-        max[sfb] = e[sfb];
-    }
+    min[MINSFB..maxsfb].copy_from_slice(&e[MINSFB..maxsfb]);
+    max[MINSFB..maxsfb].copy_from_slice(&e[MINSFB..maxsfb]);
 }

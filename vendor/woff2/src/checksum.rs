@@ -8,18 +8,18 @@ use thiserror::Error;
 /// If the data is not a multiple of 4 bytes long, it is treated as if padded with zeroes at the
 /// end.
 pub fn calculate_checksum(data: &[u8]) -> u32 {
-    let chunks = data.chunks_exact(4);
+    let (chunks, remainder) = data.as_chunks::<4>();
     // maybe there's a more elegant way of doing this, but i think this is alright
-    let last = u32::from_be_bytes(match chunks.remainder() {
-        &[] => [0; 4],
-        &[b0] => [b0, 0, 0, 0],
-        &[b0, b1] => [b0, b1, 0, 0],
-        &[b0, b1, b2] => [b0, b1, b2, 0],
-        _ => unreachable!("ChunksExact::remainder is guaranteed to return a slice of length < n"),
+    let last = u32::from_be_bytes(match *remainder {
+        [] => [0; 4],
+        [b0] => [b0, 0, 0, 0],
+        [b0, b1] => [b0, b1, 0, 0],
+        [b0, b1, b2] => [b0, b1, b2, 0],
+        _ => unreachable!("as_chunks remainder is guaranteed to return a slice of length < n"),
     });
     (chunks
-        // we can get rid of this `try_into().unwrap()` once `&[T]::array_chunks` is stabilized
-        .map(|slice| Wrapping(u32::from_be_bytes(slice.try_into().unwrap())))
+        .iter()
+        .map(|chunk| Wrapping(u32::from_be_bytes(*chunk)))
         .sum::<Wrapping<u32>>()
         + Wrapping(last))
     .0

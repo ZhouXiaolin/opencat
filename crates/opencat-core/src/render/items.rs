@@ -412,6 +412,7 @@ macro_rules! draw_style_border {
     };
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_border_fill_ring(
     builder: &mut DrawOpBuilder,
     outer_rect: &Rect,
@@ -480,6 +481,7 @@ fn draw_border_fill_ring(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_per_side_borders(
     builder: &mut DrawOpBuilder,
     rect: &Rect,

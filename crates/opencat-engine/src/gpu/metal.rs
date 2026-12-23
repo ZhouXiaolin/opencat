@@ -118,6 +118,7 @@ impl crate::render::frame::GpuImageResolver for MetalStreamSink {
 
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn borrow_metal_texture(
     sink: &mut MetalStreamSink,
     tex_ptr: *const std::ffi::c_void,

@@ -25,14 +25,14 @@ impl FftTables {
             negsintbl[logm] = st;
 
             let mut tbl = vec![0u16; size];
-            for i in 0..size {
+            for (i, slot) in tbl.iter_mut().enumerate() {
                 let mut reversed = 0u32;
                 let mut tmp = i as u32;
                 for _ in 0..logm {
                     reversed = (reversed << 1) | (tmp & 1);
                     tmp >>= 1;
                 }
-                tbl[i] = reversed as u16;
+                *slot = reversed as u16;
             }
             reordertbl[logm] = tbl;
         }
@@ -44,10 +44,9 @@ impl FftTables {
     }
 
     fn reorder2(&self, xr: &mut [f64], xi: &mut [f64], logm: usize) {
-        let size = 1usize << logm;
         let r = &self.reordertbl[logm];
-        for i in 0..size {
-            let j = r[i] as usize;
+        for (i, &rj) in r.iter().enumerate() {
+            let j = rj as usize;
             if j <= i {
                 continue;
             }

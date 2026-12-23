@@ -259,7 +259,7 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
             let ts_drv = crate::env::flag("OC_FRAME_TIMING").then(std::time::Instant::now);
             self.ctx.call_global_fn(&fn_name)?;
             if let Some(t) = ts_drv {
-                crate::resolve::resolve::add_script_drv(t.elapsed());
+                crate::resolve::add_script_drv(t.elapsed());
             }
         }
         self.ctx.run_microtasks();
@@ -329,10 +329,10 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
                         "globalThis.__ocSvgSubtreeMarkup ? globalThis.__ocSvgSubtreeMarkup({}) : null",
                         serde_json::to_string(&node)?
                     ))?;
-                    if let serde_json::Value::String(markup) = markup {
-                        if !markup.is_empty() {
-                            self.ctx.with_store_mut(|s| s.set_canvas_svg(&node, markup));
-                        }
+                    if let serde_json::Value::String(markup) = markup
+                        && !markup.is_empty()
+                    {
+                        self.ctx.with_store_mut(|s| s.set_canvas_svg(&node, markup));
                     }
                 }
             }

@@ -190,14 +190,12 @@ fn open_parsed_host_owned_with_fonts(
             LottieSource::Url(u) => opencat_core::ir::asset_id::asset_id_for_url(u),
             LottieSource::Unset => continue,
         };
-        if let Some(handle) = loader.handle(&source_id) {
-            if let Ok(bytes) = handle.read_bytes() {
-                if let Ok(json) = std::str::from_utf8(&bytes) {
-                    if let Ok(meta) = crate::probe::parse_lottie_meta(json) {
-                        inputs.insert_lottie(bundle_id, meta).map_err(prepare_err)?;
-                    }
-                }
-            }
+        if let Some(handle) = loader.handle(&source_id)
+            && let Ok(bytes) = handle.read_bytes()
+            && let Ok(json) = std::str::from_utf8(&bytes)
+            && let Ok(meta) = crate::probe::parse_lottie_meta(json)
+        {
+            inputs.insert_lottie(bundle_id, meta).map_err(prepare_err)?;
         }
     }
 

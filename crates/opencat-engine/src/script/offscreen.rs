@@ -68,7 +68,7 @@ impl OffscreenMedia {
                 None,
             );
             let Some(image) =
-                skia_safe::images::raster_from_data(&info, Data::new_copy(&*rgba), w as usize * 4)
+                skia_safe::images::raster_from_data(&info, Data::new_copy(rgba), w as usize * 4)
             else {
                 continue;
             };
@@ -134,7 +134,8 @@ pub fn rasterize_offscreen(
     if !surface.read_pixels(&info, &mut pix, info.min_row_bytes(), (0, 0)) {
         return Err("offscreen rasterize: read_pixels failed".into());
     }
-    for px in pix.chunks_exact_mut(4) {
+    let (chunks, _) = pix.as_chunks_mut::<4>();
+    for px in chunks.iter_mut() {
         let a = px[3] as u32;
         if a == 0 {
             px[..3].fill(0);

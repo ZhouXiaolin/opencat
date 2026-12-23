@@ -315,7 +315,7 @@ fn measure_node(
     node_context: Option<&mut TextMeasureContext>,
     font_db: &fontdb::Database,
 ) -> taffy::geometry::Size<f32> {
-    let measured = match node_context {
+    match node_context {
         Some(text) => {
             let max_width = if text.allow_wrap {
                 known_dimensions
@@ -347,9 +347,7 @@ fn measure_node(
             width: known_dimensions.width.unwrap_or(0.0),
             height: known_dimensions.height.unwrap_or(0.0),
         },
-    };
-
-    measured
+    }
 }
 
 fn text_min_content_width(
@@ -613,15 +611,15 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
                     .height
                     .map(Dimension::length)
                     .or_else(|| svg.intrinsic_size.map(|(_, h)| Dimension::length(h)));
-                if w_auto {
-                    if let Some(w) = fallback_w {
-                        style.size.width = w;
-                    }
+                if w_auto
+                    && let Some(w) = fallback_w
+                {
+                    style.size.width = w;
                 }
-                if h_auto {
-                    if let Some(h) = fallback_h {
-                        style.size.height = h;
-                    }
+                if h_auto
+                    && let Some(h) = fallback_h
+                {
+                    style.size.height = h;
                 }
             }
         }
@@ -945,6 +943,7 @@ fn quantized_layout(l: &taffy::Layout) -> taffy::Layout {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_layout_tree_at(
     element: &ElementNode,
     taffy: &TaffyTree<TextMeasureContext>,

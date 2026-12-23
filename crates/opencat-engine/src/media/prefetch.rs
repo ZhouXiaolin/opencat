@@ -90,8 +90,7 @@ impl VideoPrefetchPool {
                 std::thread::available_parallelism()
                     .map(|n| n.get())
                     .unwrap_or(2)
-                    .min(4)
-                    .max(2)
+                    .clamp(2, 4)
             });
         let cache_frames = std::env::var("OC_VIDEO_PREFETCH_FRAMES")
             .ok()

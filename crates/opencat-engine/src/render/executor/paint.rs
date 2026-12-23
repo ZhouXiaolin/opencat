@@ -51,25 +51,25 @@ pub fn paint_from_spec(spec: &PaintSpec) -> Paint {
         }
     }
 
-    if let Some(ref filter) = spec.image_filter {
-        if let Some(imf) = build_skia_image_filter(filter) {
-            paint.set_image_filter(Some(imf));
-        }
+    if let Some(ref filter) = spec.image_filter
+        && let Some(imf) = build_skia_image_filter(filter)
+    {
+        paint.set_image_filter(Some(imf));
     }
-    if let Some(ref filter) = spec.color_filter {
-        if let Some(cf) = build_color_filter(filter) {
-            paint.set_color_filter(Some(cf));
-        }
+    if let Some(ref filter) = spec.color_filter
+        && let Some(cf) = build_color_filter(filter)
+    {
+        paint.set_color_filter(Some(cf));
     }
-    if let Some(ref mask) = spec.mask_filter {
-        if let Some(mf) = build_mask_filter(mask) {
-            paint.set_mask_filter(Some(mf));
-        }
+    if let Some(ref mask) = spec.mask_filter
+        && let Some(mf) = build_mask_filter(mask)
+    {
+        paint.set_mask_filter(Some(mf));
     }
-    if let Some(ref effect) = spec.path_effect {
-        if let Some(pe) = build_path_effect(effect) {
-            paint.set_path_effect(Some(pe));
-        }
+    if let Some(ref effect) = spec.path_effect
+        && let Some(pe) = build_path_effect(effect)
+    {
+        paint.set_path_effect(Some(pe));
     }
 
     paint
@@ -299,9 +299,7 @@ fn build_skia_shader(spec: &ShaderSpec) -> Option<Shader> {
                 *seed as scalar,
                 None,
             )?;
-            let Some([tw, th]) = tile.map(|t| [t[0].round() as i32, t[1].round() as i32]) else {
-                return None;
-            };
+            let [tw, th] = tile.map(|t| [t[0].round() as i32, t[1].round() as i32])?;
             if tw <= 0 || th <= 0 {
                 return None;
             }
@@ -694,12 +692,11 @@ fn build_filter_prim(chain: &FilterChainSpec, idx: usize, out_srgb: bool) -> Opt
             radius_y,
             input,
         } => {
-            let f = if *erode {
+            if *erode {
                 image_filters::erode((*radius_x, *radius_y), input_of(input), crop)
             } else {
                 image_filters::dilate((*radius_x, *radius_y), input_of(input), crop)
-            };
-            f
+            }
         }
         FilterPrimKind::Offset { dx, dy, input } => {
             image_filters::offset((*dx, *dy), input_of(input), crop)
@@ -765,11 +762,11 @@ fn build_filter_prim(chain: &FilterChainSpec, idx: usize, out_srgb: bool) -> Opt
                 && src.y0 < region.y1
                 && region.y0 < src.y1;
             if !touches {
-                return Some(image_filters::crop(
+                return image_filters::crop(
                     skia_safe::Rect::new(0.0, 0.0, 0.0, 0.0),
                     SkTileMode::Decal,
                     None::<ImageFilter>,
-                )?);
+                );
             }
             let w = ((src.x1 - src.x0).ceil() as i32).max(1);
             let h = ((src.y1 - src.y0).ceil() as i32).max(1);

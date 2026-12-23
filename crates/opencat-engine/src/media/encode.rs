@@ -114,10 +114,10 @@ fn encode_worker(
         let tw2 = timing.then(std::time::Instant::now);
 
         write_rgba_to_frame_ptr(&rgba, &mut rgba_frame, width as usize, height as usize);
-        if let Some(tx) = &px_recycle {
-            if rgba.len() == width as usize * height as usize * 4 {
-                let _ = tx.try_send(rgba);
-            }
+        if let Some(tx) = &px_recycle
+            && rgba.len() == width as usize * height as usize * 4
+        {
+            let _ = tx.try_send(rgba);
         }
 
         scaler.run(&rgba_frame, &mut yuv_frame)?;
@@ -232,7 +232,7 @@ pub fn encode_rgba_frames(
         encode_options.set("preset", &config.preset);
         let threads = config
             .threads
-            .unwrap_or_else(|| crate::render::charter::encode_threads());
+            .unwrap_or_else(crate::render::charter::encode_threads);
         encode_options.set("threads", &threads.to_string());
     }
     let video_encoder = video_encoder_ctx.open_as_with(video_codec, encode_options)?;
@@ -248,7 +248,7 @@ pub fn encode_rgba_frames(
         stream.index()
     };
 
-    let audio_track_owned = audio_track.map(AudioTrack::clone);
+    let audio_track_owned = audio_track.cloned();
     let output_path = output_path.to_path_buf();
 
     let (frame_tx, frame_rx) =

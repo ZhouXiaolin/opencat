@@ -100,7 +100,7 @@ impl FrameEncoder {
         for c in coder_info.iter_mut() {
             c.prev_window_shape = WindowShape::Sine;
             c.window_shape = WindowShape::Sine;
-            c.block_type = WindowType::OnlyLongWindow;
+            c.block_type = WindowType::OnlyLong;
             c.groups.n = 1;
             c.groups.len[0] = 1;
         }
@@ -216,12 +216,7 @@ impl FrameEncoder {
         if new_config.mpeg_version == MPEG2 {
             new_config.pnslevel = 0;
         }
-        if new_config.pnslevel < 0 {
-            new_config.pnslevel = 0;
-        }
-        if new_config.pnslevel > 10 {
-            new_config.pnslevel = 10;
-        }
+        new_config.pnslevel = new_config.pnslevel.clamp(0, 10);
         self.aacquant_cfg.pnslevel = new_config.pnslevel;
         self.aacquant_cfg.quality = new_config.quantqual as f64;
 
@@ -346,11 +341,11 @@ impl FrameEncoder {
 
         if shortctl == ShortControl::NoShort {
             for c in &mut self.coder_info {
-                c.block_type = WindowType::OnlyLongWindow;
+                c.block_type = WindowType::OnlyLong;
             }
         } else if self.frame_num <= 4 || shortctl == ShortControl::NoLong {
             for c in &mut self.coder_info {
-                c.block_type = WindowType::OnlyShortWindow;
+                c.block_type = WindowType::OnlyShort;
             }
         }
     }
@@ -370,7 +365,7 @@ impl FrameEncoder {
         for channel in 0..self.num_channels as usize {
             self.channel_info[channel].ms_info.is_present = false;
 
-            if self.coder_info[channel].block_type == WindowType::OnlyShortWindow {
+            if self.coder_info[channel].block_type == WindowType::OnlyShort {
                 self.coder_info[channel].sfbn = self.aacquant_cfg.max_cbs;
                 let sfbn = self.coder_info[channel].sfbn as usize;
                 let mut offset = 0i32;

@@ -102,22 +102,21 @@ fn inject_video_dims_walk(
         intrinsic_height,
         ..
     } = el
+        && (intrinsic_width.is_none() || intrinsic_height.is_none())
     {
-        if intrinsic_width.is_none() || intrinsic_height.is_none() {
-            let key = path.clone().or_else(|| url.clone());
-            if let Some(key) = key {
-                let dims = match cache.get(&key) {
-                    Some(cached) => cached.clone(),
-                    None => {
-                        let dims = probe_video_dims(base, path.as_deref(), url.as_deref());
-                        cache.insert(key.clone(), dims.clone());
-                        dims
-                    }
-                };
-                if let Some((w, h)) = dims {
-                    *intrinsic_width = Some(w);
-                    *intrinsic_height = Some(h);
+        let key = path.clone().or_else(|| url.clone());
+        if let Some(key) = key {
+            let dims = match cache.get(&key) {
+                Some(cached) => *cached,
+                None => {
+                    let dims = probe_video_dims(base, path.as_deref(), url.as_deref());
+                    cache.insert(key.clone(), dims);
+                    dims
                 }
+            };
+            if let Some((w, h)) = dims {
+                *intrinsic_width = Some(w);
+                *intrinsic_height = Some(h);
             }
         }
     }
@@ -174,10 +173,12 @@ fn expand_css_imports(base_dir: &Path, css: &str) -> Result<String> {
     Ok(out)
 }
 
+type FontFaceAsset = (String, PathBuf, Vec<u8>);
+
 fn css_font_faces(
     base_dir: &Path,
     css: &str,
-) -> Result<(Vec<(String, PathBuf, Vec<u8>)>, Vec<String>)> {
+) -> Result<(Vec<FontFaceAsset>, Vec<String>)> {
     let sheet = opencat_core::css::CssStylesheet::parse(css)?;
     let declared: Vec<String> = sheet.font_faces.iter().map(|f| f.family.clone()).collect();
     let mut out: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
@@ -272,13 +273,12 @@ fn append_default_html_fonts(
         }
         let dir = base_dir.join(".oc-cache").join("fonts");
         let path = dir.join(face.file);
-        if !path.exists() {
-            if let Err(err) =
+        if !path.exists()
+            && let Err(err) =
                 std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, face.bytes))
-            {
-                eprintln!("html: 默认字体 `{family}` 缓存失败，跳过：{err:#}");
-                continue;
-            }
+        {
+            eprintln!("html: 默认字体 `{family}` 缓存失败，跳过：{err:#}");
+            continue;
         }
         let rel = PathBuf::from(".oc-cache/fonts").join(face.file);
         if faces.iter().all(|(_, p, _)| *p != rel) {
@@ -1122,7 +1122,7 @@ fn resolve_module_spec(
             let Some(rest) = spec.strip_prefix(k.as_str()) else {
                 continue;
             };
-            if best.as_ref().map_or(true, |(len, _)| k.len() > *len) {
+            if best.as_ref().is_none_or(|(len, _)| k.len() > *len) {
                 best = Some((k.len(), format!("{v}{rest}")));
             }
         }

@@ -2,7 +2,9 @@
 use std::ffi::c_void;
 
 use anyhow::{Result, anyhow};
+#[allow(deprecated)]
 use cocoa::appkit::NSView;
+#[allow(deprecated)]
 use cocoa::base::{YES, id};
 use core_graphics_types::geometry::CGSize;
 use foreign_types::{ForeignType, ForeignTypeRef};
@@ -11,6 +13,11 @@ use skia_safe::{
     ColorType,
     gpu::{self, SurfaceOrigin, backend_render_targets, mtl},
 };
+
+type CanvasDrawFn<'a> = dyn FnMut(
+    &mut skia_safe::Canvas,
+    Option<&mut dyn crate::render::frame::GpuImageResolver>,
+) -> Result<()> + 'a;
 
 pub struct WindowHandle {
     pub ns_view: *mut c_void,
@@ -39,10 +46,11 @@ impl Presenter {
         layer.set_contents_scale(window.scale_factor);
         layer.set_drawable_size(CGSize::new(width as f64, height as f64));
 
+        #[allow(deprecated)]
         unsafe {
             let view: id = window.ns_view as id;
             view.setWantsLayer(YES);
-            view.setLayer(std::mem::transmute(layer.as_ref()));
+            view.setLayer(layer.as_ptr().cast());
         }
 
         let backend = unsafe {
@@ -115,7 +123,7 @@ impl Presenter {
             .current_surface
             .take()
             .ok_or_else(|| anyhow!("end_frame called before begin_frame"))?;
-        self.skia.flush_and_submit();
+        let _ = self.skia.flush_and_submit();
         drop(surface);
         Ok(())
     }
@@ -136,10 +144,7 @@ impl Presenter {
     pub fn with_canvas_and_resolver(
         &mut self,
         textures: &crate::gpu::TextureRegistry,
-        f: &mut dyn FnMut(
-            &mut skia_safe::Canvas,
-            Option<&mut dyn crate::render::frame::GpuImageResolver>,
-        ) -> Result<()>,
+        f: &mut CanvasDrawFn<'_>,
     ) -> Result<()> {
         let surface = self
             .current_surface

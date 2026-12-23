@@ -19,11 +19,12 @@ use crate::render::builder::DrawOpBuilder;
 mod svg_text;
 
 
-static INLINE_TREE_CACHE: OnceLock<Mutex<HashMap<(u64, usize), Arc<usvg::Tree>>>> = OnceLock::new();
+type InlineTreeMap = HashMap<(u64, usize), Arc<usvg::Tree>>;
+type UsvgDbMap = HashMap<usize, (Arc<fontdb::Database>, Arc<usvg::fontdb::Database>)>;
 
-static USVG_DB_CACHE: OnceLock<
-    Mutex<HashMap<usize, (Arc<fontdb::Database>, Arc<usvg::fontdb::Database>)>>,
-> = OnceLock::new();
+static INLINE_TREE_CACHE: OnceLock<Mutex<InlineTreeMap>> = OnceLock::new();
+
+static USVG_DB_CACHE: OnceLock<Mutex<UsvgDbMap>> = OnceLock::new();
 
 static SYSTEM_FONT_DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
 
@@ -95,13 +96,15 @@ fn usvg_db_of(doc: &Arc<fontdb::Database>) -> Arc<usvg::fontdb::Database> {
 }
 
 fn parse_tree(text: &str, hrefs: &HashMap<String, Arc<[u8]>>) -> Option<usvg::Tree> {
-    let mut opt = usvg::Options::default();
-    opt.image_href_resolver = usvg::ImageHrefResolver {
-        resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-        resolve_string: Box::new(move |href, opts| {
-            let bytes = hrefs.get(href)?;
-            image_kind_of(href, bytes, opts)
-        }),
+    let mut opt = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(move |href, opts| {
+                let bytes = hrefs.get(href)?;
+                image_kind_of(href, bytes, opts)
+            }),
+        },
+        ..Default::default()
     };
     let scoped = crate::text::script_font_db();
     if text.contains("<text") || text.contains(":text") {
@@ -493,7 +496,7 @@ fn render_group(builder: &mut DrawOpBuilder, state: &mut EmitState, group: &usvg
             emit_clip(builder, state, clip);
         }
         if let Some(mask) = group.mask() {
-            emit_mask(builder, state, mask);
+            emit_mask(builder, mask);
         }
         let filter_id = builder.intern_paint(fpaint);
         builder.push(DrawOp::SaveLayer {
@@ -518,7 +521,7 @@ fn render_group(builder: &mut DrawOpBuilder, state: &mut EmitState, group: &usvg
             emit_clip(builder, state, clip);
         }
         if let Some(mask) = group.mask() {
-            emit_mask(builder, state, mask);
+            emit_mask(builder, mask);
         }
         render_nodes(builder, state, group);
         builder.push(DrawOp::Restore);
@@ -528,7 +531,7 @@ fn render_group(builder: &mut DrawOpBuilder, state: &mut EmitState, group: &usvg
 }
 
 
-fn emit_mask(builder: &mut DrawOpBuilder, state: &mut EmitState, mask: &usvg::Mask) {
+fn emit_mask(builder: &mut DrawOpBuilder, mask: &usvg::Mask) {
     if mask.root().children().is_empty() {
         emit_empty_clip(builder);
         return;
@@ -557,7 +560,7 @@ fn emit_mask(builder: &mut DrawOpBuilder, state: &mut EmitState, mask: &usvg::Ma
         },
     });
     if let Some(inner) = mask.mask() {
-        emit_mask(builder, state, inner);
+        emit_mask(builder, inner);
     }
 }
 
@@ -1374,8 +1377,8 @@ fn render_image(builder: &mut DrawOpBuilder, state: &mut EmitState, image: &usvg
                 dst: Rect4 {
                     x: 0.0,
                     y: 0.0,
-                    width: size.width() as f32,
-                    height: size.height() as f32,
+                    width: size.width(),
+                    height: size.height(),
                 },
                 paint: None,
             });

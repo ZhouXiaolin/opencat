@@ -42,14 +42,14 @@ pub struct EncodingConfig {
     pub format: OutputFormat,
 }
 
+type CpuGlSlot = (
+    Option<crate::gpu::session::GlSession>,
+    Option<crate::gpu::stream_executor::GpuStreamExecutor>,
+    crate::gpu::wgpu_executor::WgpuStreamExecutor,
+);
+
 thread_local! {
-    static CPU_GL: std::cell::RefCell<
-        Option<(
-            Option<crate::gpu::session::GlSession>,
-            Option<crate::gpu::stream_executor::GpuStreamExecutor>,
-            crate::gpu::wgpu_executor::WgpuStreamExecutor,
-        )>,
-    > = const { std::cell::RefCell::new(None) };
+    static CPU_GL: std::cell::RefCell<Option<CpuGlSlot>> = const { std::cell::RefCell::new(None) };
 }
 
 pub fn release_gl_sessions() {
@@ -154,11 +154,11 @@ fn cpu_execute_gpu_streams_inner(
             executor.set_metal_sink(None);
         }
         outcome?;
-        if metal_armed {
-            if let Some(session) = session.as_ref() {
-                use glow::HasContext as _;
-                unsafe { session.gl().finish(); }
-            }
+        if metal_armed
+            && let Some(session) = session.as_ref()
+        {
+            use glow::HasContext as _;
+            unsafe { session.gl().finish(); }
         }
         Ok(())
     })
@@ -508,6 +508,7 @@ impl MetalRenderSession {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn execute_render(
         &mut self,
         render: opencat_core::ir::RenderFrame,
@@ -671,15 +672,15 @@ pub fn render_from_source_with_base(
                     img.save(&filename)?;
                 }
             }
-            if target.pixels_are_deferred() && pump.pending().is_some() {
-                if let Some(px) = target.drain()? {
-                    if let Some((l, px)) = pump.after_drain(px) {
-                        let img = image::RgbaImage::from_raw(info.width, info.height, px)
-                            .ok_or_else(|| anyhow!("failed to build PNG image from RGBA frame"))?;
-                        let filename = output_path.join(format!("frame_{:04}.png", l));
-                        img.save(&filename)?;
-                    }
-                }
+            if target.pixels_are_deferred()
+                && pump.pending().is_some()
+                && let Some(px) = target.drain()?
+                && let Some((l, px)) = pump.after_drain(px)
+            {
+                let img = image::RgbaImage::from_raw(info.width, info.height, px)
+                    .ok_or_else(|| anyhow!("failed to build PNG image from RGBA frame"))?;
+                let filename = output_path.join(format!("frame_{:04}.png", l));
+                img.save(&filename)?;
             }
         }
         OutputFormat::Mp4(mp4_config) | OutputFormat::Mp4Segment(mp4_config, _) => {
@@ -896,7 +897,8 @@ fn write_rgba_png(output_path: &Path, width: u32, height: u32, mut rgba: Vec<u8>
         std::fs::create_dir_all(parent)?;
     }
 
-    for px in rgba.chunks_exact_mut(4) {
+    let (chunks, _) = rgba.as_chunks_mut::<4>();
+    for px in chunks.iter_mut() {
         let a = px[3] as u32;
         if a == 0 {
             px[..3].fill(0);

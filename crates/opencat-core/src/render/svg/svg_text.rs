@@ -412,6 +412,7 @@ fn layout_chunk(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_deco_line(
     builder: &mut DrawOpBuilder,
     cx: f32,

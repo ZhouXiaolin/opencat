@@ -149,7 +149,7 @@ impl GpuStreamExecutor {
         let glow_tex = match unsafe { gl.create_texture() } {
             Ok(t) => t,
             Err(_) => {
-                crate::gpu::angle::destroy_metal_image(image);
+                unsafe { crate::gpu::angle::destroy_metal_image(image) };
                 return None;
             }
         };
@@ -196,14 +196,14 @@ impl GpuStreamExecutor {
         let tex = crate::gpu::NativeTexture::from_raw(glow_tex.0.get() as u64);
         if !import_ok {
             crate::gpu::gl::delete_texture(gl, tex);
-            crate::gpu::angle::destroy_metal_image(image);
+            unsafe { crate::gpu::angle::destroy_metal_image(image) };
             return None;
         }
         let fbo = match crate::gpu::gl::create_framebuffer(gl, tex, width, height) {
             Some(f) => f,
             None => {
                 crate::gpu::gl::delete_texture(gl, tex);
-                crate::gpu::angle::destroy_metal_image(image);
+                unsafe { crate::gpu::angle::destroy_metal_image(image) };
                 return None;
             }
         };
@@ -766,7 +766,7 @@ fn destroy_metal_gl_output(
 ) {
     crate::gpu::gl::delete_framebuffer(gl, fbo);
     crate::gpu::gl::delete_texture(gl, tex);
-    crate::gpu::angle::destroy_metal_image(image);
+    unsafe { crate::gpu::angle::destroy_metal_image(image) };
 }
 
 fn desktop_buffer_target(target: u32) -> u32 {
@@ -908,7 +908,7 @@ fn readback_sync(
     fbo: u32,
     width: u32,
     height: u32,
-    mut flip_ns: Option<&mut u64>,
+    flip_ns: Option<&mut u64>,
 ) -> Result<Vec<u8>> {
     use std::num::NonZeroU32;
     let mut rgba = vec![0u8; width as usize * height as usize * 4];
@@ -935,7 +935,7 @@ fn readback_sync(
         let src = (height as usize - 1 - y) * row;
         dst.copy_from_slice(&rgba[src..src + row]);
     }
-    if let (Some(f), Some(t0)) = (flip_ns.as_deref_mut(), flip_t0) {
+    if let (Some(f), Some(t0)) = (flip_ns, flip_t0) {
         *f = t0.elapsed().as_nanos() as u64;
     }
     Ok(out)
@@ -1134,7 +1134,9 @@ impl<'a> Replay<'a> {
                         let data = self.range_bytes(range)?;
                         if trace {
                             let head: Vec<f32> = data
-                                .chunks_exact(4)
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
                                 .take(6)
                                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                                 .collect();
@@ -1190,10 +1192,10 @@ impl<'a> Replay<'a> {
                             Some(handle)
                         };
                         gl.bind_vertex_array(vao);
-                        if let Some(eh) = ex.vao_element.get(&handle).copied() {
-                            if let Some(buf) = ex.obj_buffers.get(&eh) {
-                                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(*buf));
-                            }
+                        if let Some(eh) = ex.vao_element.get(&handle).copied()
+                            && let Some(buf) = ex.obj_buffers.get(&eh)
+                        {
+                            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(*buf));
                         }
                     }
                     gl_opcode::ATTRIB_ENABLE => {
@@ -1383,10 +1385,10 @@ impl<'a> Replay<'a> {
                         }
                         let mut data = self.texture_bytes(has_data, range)?;
                         let tex = ex.client_bound_texture(target, "TEX_IMAGE_2D")?;
-                        if ex.unpack_flip_y {
-                            if let Some(bytes) = data.as_mut() {
-                                flip_rows_vertical(bytes, h);
-                            }
+                        if ex.unpack_flip_y
+                            && let Some(bytes) = data.as_mut()
+                        {
+                            flip_rows_vertical(bytes, h);
                         }
                         let mut internal = internal;
                         let mut format = format;
@@ -1619,10 +1621,10 @@ impl<'a> Replay<'a> {
                         if let Some(th) = ex.bound_texture(target as u32) {
                             ex.texture_cache.remove(&(th, target as u32, level));
                         }
-                        if ex.unpack_flip_y {
-                            if let Some(bytes) = data.as_mut() {
-                                flip_rows_vertical(bytes, h);
-                            }
+                        if ex.unpack_flip_y
+                            && let Some(bytes) = data.as_mut()
+                        {
+                            flip_rows_vertical(bytes, h);
                         }
                         let mut format = format;
                         if let Some((_nint, nfmt, bytes)) = expand_unsized_upload(
@@ -2362,7 +2364,7 @@ impl GpuStreamExecutor {
         name: &str,
     ) -> Result<Option<glow::UniformLocation>> {
         if let Some(hit) = self.entry(key)?.uniform_loc.get(name) {
-            return Ok(hit.clone());
+            return Ok(*hit);
         }
         let program = self.entry(key)?.program;
         let loc = unsafe { gl.get_uniform_location(program, name) };
@@ -2370,7 +2372,7 @@ impl GpuStreamExecutor {
             .get_mut(key)
             .unwrap()
             .uniform_loc
-            .insert(name.to_string(), loc.clone());
+            .insert(name.to_string(), loc);
         Ok(loc)
     }
 }
@@ -2556,7 +2558,7 @@ fn expand_unsized_upload(
     }
     let align = if alignment == 0 { 4 } else { alignment };
     let row_raw = w * channels;
-    let row_padded = (row_raw + align - 1) / align * align;
+    let row_padded = row_raw.div_ceil(align) * align;
     let stride = if src.len() >= row_padded * h {
         row_padded
     } else if src.len() >= row_raw * h {
@@ -2607,12 +2609,11 @@ fn expand_unsized_upload(
 fn hash_bytes(bytes: &[u8]) -> String {
     const P: u64 = 0x1000_0000_01b3;
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {
-        let v = u64::from_le_bytes(chunk.try_into().unwrap());
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let v = u64::from_le_bytes(*chunk);
         h = (h ^ v).wrapping_mul(P);
     }
-    let rem = chunks.remainder();
     if !rem.is_empty() {
         let mut r = 0u64;
         for (i, &b) in rem.iter().enumerate() {

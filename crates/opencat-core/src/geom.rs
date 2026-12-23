@@ -77,7 +77,7 @@ pub fn min_area_rect(points: &[[f64; 2]]) -> Option<(f64, f64, f64)> {
         }
         let (w, h) = (max_u - min_u, max_v - min_v);
         let area = w * h;
-        if best.map_or(true, |(a0, _, _, _)| area < a0) {
+        if best.is_none_or(|(a0, _, _, _)| area < a0) {
             best = Some((area, ux[1].atan2(ux[0]), w, h));
         }
     }

@@ -1858,9 +1858,11 @@ pub struct CssLayout(pub taffy::Style, pub CssLayoutFp);
 unsafe impl Send for CssLayout {}
 unsafe impl Sync for CssLayout {}
 
+type FpCache = std::sync::Arc<std::sync::Mutex<Option<(taffy::Style, String)>>>;
+
 #[derive(Clone, Default)]
 pub struct CssLayoutFp {
-    cache: Option<std::sync::Arc<std::sync::Mutex<Option<(taffy::Style, String)>>>>,
+    cache: Option<FpCache>,
 }
 
 impl Clone for CssLayout {
@@ -1870,6 +1872,7 @@ impl Clone for CssLayout {
 }
 
 impl CssLayout {
+    #[allow(clippy::arc_with_non_send_sync)]
     pub fn sourced(style: taffy::Style) -> Self {
         Self(
             style,

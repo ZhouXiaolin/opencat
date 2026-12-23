@@ -377,7 +377,7 @@ fn collapse_ws(text: &str, keep: bool) -> String {
 }
 
 enum Lowered {
-    Element(DomElement),
+    Element(Box<DomElement>),
     TextRun(String),
     Break,
 }
@@ -575,7 +575,7 @@ pub fn parse_html_prefixed_excluded(
                 let kids = kid.borrow().children.clone();
                 for k in kids {
                     if tag_of(&k).as_deref() == Some("template") {
-                        let items = lower_children(&k, &mut state, false)?;
+                        let items = lower_children(&k, &mut state)?;
                         top.extend(assemble_children(items, &mut state, false, false));
                     } else if tag_of(&k).as_deref() == Some("meta") {
                         let node = k.borrow();
@@ -593,7 +593,7 @@ pub fn parse_html_prefixed_excluded(
                 }
             }
             Some("body") => {
-                let items = lower_children(kid, &mut state, false)?;
+                let items = lower_children(kid, &mut state)?;
                 top.extend(assemble_children(items, &mut state, false, false));
             }
             _ => {
@@ -622,14 +622,13 @@ pub fn parse_html_prefixed_excluded(
                 style: inline_style,
                 ..
             } = &mut root
+                && let (Some(w), Some(h)) = (proto.width, proto.height)
             {
-                if let (Some(w), Some(h)) = (proto.width, proto.height) {
-                    let sizing = format!("width:{}px;height:{}px;position:relative", w, h);
-                    *inline_style = Some(match inline_style.take() {
-                        Some(existing) => format!("{existing};{sizing}"),
-                        None => sizing,
-                    });
-                }
+                let sizing = format!("width:{}px;height:{}px;position:relative", w, h);
+                *inline_style = Some(match inline_style.take() {
+                    Some(existing) => format!("{existing};{sizing}"),
+                    None => sizing,
+                });
             }
             let meta = json!({
                 "width": proto.width.unwrap_or(1920.0) as i64,
@@ -929,7 +928,7 @@ fn extract_pseudo_rules_with(css: &str, lenient: bool) -> Vec<PseudoRuleRaw> {
     while let Some(brace) = css[from..].find('{') {
         let open = from + brace;
         let prelude_start = css[..open]
-            .rfind(|c| c == '}' || c == ';')
+            .rfind(['}', ';'])
             .map(|i| i + 1)
             .unwrap_or(0);
         let prelude = &css[prelude_start..open];
@@ -1246,7 +1245,7 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
     let id = state.assign_id(view.get("id"));
     state.record_proto(&id, &view);
 
-    let items = lower_children(handle, state, pre)?;
+    let items = lower_children(handle, state)?;
     let has_element_children = items.iter().any(|i| matches!(i, Lowered::Element(_)));
     let inline = matches!(
         tag.as_str(),
@@ -1405,7 +1404,7 @@ fn lower_element(handle: &Handle, state: &mut LoweringState) -> Result<Option<Do
     Ok(Some(element))
 }
 
-fn lower_children(handle: &Handle, state: &mut LoweringState, pre: bool) -> Result<Vec<Lowered>> {
+fn lower_children(handle: &Handle, state: &mut LoweringState) -> Result<Vec<Lowered>> {
     let node = handle.borrow();
     let contents = match &node.data {
         SinkData::Element {
@@ -1423,8 +1422,7 @@ fn lower_children(handle: &Handle, state: &mut LoweringState, pre: bool) -> Resu
     for kid in kids {
         match &kid.borrow().data {
             SinkData::Text(t) => {
-                let chunk = if pre { t.clone() } else { t.clone() };
-                text_acc.push_str(&chunk);
+                text_acc.push_str(t);
                 acc_dirty = true;
             }
             SinkData::Comment => {}
@@ -1438,7 +1436,7 @@ fn lower_children(handle: &Handle, state: &mut LoweringState, pre: bool) -> Resu
                     continue;
                 }
                 if tag_of(&kid).as_deref() == Some("template") {
-                    for item in lower_children(&kid, state, pre)? {
+                    for item in lower_children(&kid, state)? {
                         if acc_dirty {
                             items.push(Lowered::TextRun(std::mem::take(&mut text_acc)));
                             acc_dirty = false;
@@ -1454,7 +1452,7 @@ fn lower_children(handle: &Handle, state: &mut LoweringState, pre: bool) -> Resu
                         acc_dirty = false;
                         text_acc.clear();
                     }
-                    items.push(Lowered::Element(el));
+                    items.push(Lowered::Element(Box::new(el)));
                 }
             }
             SinkData::Document => {}
@@ -1476,7 +1474,7 @@ fn assemble_children(
     let mut out = Vec::new();
     for (index, item) in items.into_iter().enumerate() {
         match item {
-            Lowered::Element(el) => out.push(el),
+            Lowered::Element(el) => out.push(*el),
             Lowered::TextRun(raw) => {
                 let mut text = collapse_ws(&raw, pre);
                 if !pre {
@@ -1684,23 +1682,24 @@ fn markup_unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+pub type HostAncestor = (String, String, String, Vec<(String, String)>);
+
 pub struct SvgInnerPaintCtx {
     pub sheet: std::sync::Arc<crate::css::CssStylesheet>,
-    pub host_ancestors: std::sync::Arc<Vec<(String, String, String, Vec<(String, String)>)>>,
+    pub host_ancestors: std::sync::Arc<Vec<HostAncestor>>,
 }
 
 pub(crate) fn inject_markup_paint(
     markup: &str,
     sheet: &crate::css::CssStylesheet,
-    host_ancestors: &[(String, String, String, Vec<(String, String)>)],
+    host_ancestors: &[HostAncestor],
 ) -> String {
     use crate::css::{SelectorContext, SelectorNode, match_rules_ctx};
     use lightningcss::printer::PrinterOptions;
     use lightningcss::properties::PropertyId;
 
     let mut out = String::with_capacity(markup.len() + 128);
-    let mut ancestors: Vec<(String, String, String, Vec<(String, String)>)> =
-        host_ancestors.to_vec();
+    let mut ancestors: Vec<HostAncestor> = host_ancestors.to_vec();
     let mut at_root = true;
     let bytes = markup.as_bytes();
     let mut i = 0;

@@ -295,45 +295,41 @@ impl EngineLoader {
                     .expect("Unset LottieSource was already filtered above");
                 new_handles.push((bundle_id.clone(), cached_path.clone()));
 
-                if let Ok(primary) = std::fs::read(&cached_path) {
-                    if let Ok(json) = std::str::from_utf8(&primary) {
-                        if let Ok(deps) = crate::probe::scan_lottie_dependencies(json) {
-                            let primary_dir = match &lottie_req.source {
-                                LottieSource::Path(p) => {
-                                    let full = if std::path::Path::new(p).is_relative() {
-                                        base_dir.join(p)
-                                    } else {
-                                        std::path::PathBuf::from(p)
-                                    };
-                                    full.parent().map(|d| d.to_path_buf())
-                                }
-                                _ => None,
+                if let Ok(primary) = std::fs::read(&cached_path)
+                    && let Ok(json) = std::str::from_utf8(&primary)
+                    && let Ok(deps) = crate::probe::scan_lottie_dependencies(json)
+                {
+                    let primary_dir = match &lottie_req.source {
+                        LottieSource::Path(p) => {
+                            let full = if std::path::Path::new(p).is_relative() {
+                                base_dir.join(p)
+                            } else {
+                                std::path::PathBuf::from(p)
                             };
-                            for file_name in deps {
-                                let dep_id = AssetId::new(
-                                    ResourceKind::Lottie,
-                                    format!("{}:dep:{}", bundle_id.key, file_name),
-                                );
-                                if file_name.starts_with("http://")
-                                    || file_name.starts_with("https://")
-                                {
-                                    let _ = self.fetcher.fetch_bytes(&dep_id, &file_name).await?;
-                                    let path = cache_file_path(&cache_dir, &dep_id);
-                                    new_handles.push((dep_id, path));
-                                } else if let Some(dir) = &primary_dir {
-                                    let candidates = [
-                                        dir.join(&file_name),
-                                        dir.join("images").join(&file_name),
-                                        base_dir.join(&file_name),
-                                        base_dir.join("images").join(&file_name),
-                                    ];
-                                    if let Some(src) = candidates.into_iter().find(|c| c.is_file())
-                                    {
-                                        copy_local_to_cache(&src, &base_dir, &cache_dir, &dep_id)?;
-                                        let path = cache_file_path(&cache_dir, &dep_id);
-                                        new_handles.push((dep_id, path));
-                                    }
-                                }
+                            full.parent().map(|d| d.to_path_buf())
+                        }
+                        _ => None,
+                    };
+                    for file_name in deps {
+                        let dep_id = AssetId::new(
+                            ResourceKind::Lottie,
+                            format!("{}:dep:{}", bundle_id.key, file_name),
+                        );
+                        if file_name.starts_with("http://") || file_name.starts_with("https://") {
+                            let _ = self.fetcher.fetch_bytes(&dep_id, &file_name).await?;
+                            let path = cache_file_path(&cache_dir, &dep_id);
+                            new_handles.push((dep_id, path));
+                        } else if let Some(dir) = &primary_dir {
+                            let candidates = [
+                                dir.join(&file_name),
+                                dir.join("images").join(&file_name),
+                                base_dir.join(&file_name),
+                                base_dir.join("images").join(&file_name),
+                            ];
+                            if let Some(src) = candidates.into_iter().find(|c| c.is_file()) {
+                                copy_local_to_cache(&src, &base_dir, &cache_dir, &dep_id)?;
+                                let path = cache_file_path(&cache_dir, &dep_id);
+                                new_handles.push((dep_id, path));
                             }
                         }
                     }

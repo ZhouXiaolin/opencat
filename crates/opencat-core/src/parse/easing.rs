@@ -437,7 +437,7 @@ fn parse_gsap_back(input: &str) -> Option<f32> {
 
 fn parse_gsap_elastic(input: &str, is_in: bool) -> Option<Easing> {
     let parts: Vec<&str> = input.split(',').collect();
-    if parts.len() >= 1 {
+    if !parts.is_empty() {
         let _amplitude: f32 = parts[0].parse().ok()?;
     }
     if is_in {

@@ -56,7 +56,7 @@ pub(super) fn validate_interleaved_len(samples: usize, channels: u32) -> Result<
     if samples == 0 {
         return Err(EncoderError::EmptyInput);
     }
-    if samples % channels as usize == 0 {
+    if samples.is_multiple_of(channels as usize) {
         return Ok(());
     }
 

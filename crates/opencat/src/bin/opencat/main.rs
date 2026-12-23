@@ -60,11 +60,11 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn default_render_subcommand(mut args: Vec<OsString>) -> Vec<OsString> {
-    let inject = match args.get(1).and_then(|s| s.to_str()) {
+    let inject = !matches!(
+        args.get(1).and_then(|s| s.to_str()),
         Some("render") | Some("view") | Some("help") | Some("-h") | Some("--help") | Some("-V")
-        | Some("--version") => false,
-        _ => true,
-    };
+            | Some("--version")
+    );
     if inject {
         args.insert(1, OsString::from("render"));
     }

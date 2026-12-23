@@ -36,7 +36,7 @@ fn decode_b64(text: &str) -> Result<Vec<u8>> {
         .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
         .collect();
     let mut out = Vec::with_capacity(clean.len() * 3 / 4);
-    for chunk in clean.chunks_exact(4) {
+    for chunk in clean.as_chunks::<4>().0.iter() {
         let n = (val(chunk[0])? << 18) | (val(chunk[1])? << 12) | (val(chunk[2])? << 6) | val(chunk[3])?;
         out.push((n >> 16) as u8);
         out.push((n >> 8) as u8);
@@ -124,10 +124,10 @@ async fn run(cli: Cli, envelope: &str) -> Result<()> {
                      return 'irLen=' + r.ir.length + ' plan=' + JSON.stringify(r.mediaPlan).slice(0, 120); }})()"
                 )
             }
-            s if s == "open2" => {
+            "open2" => {
                 format!("__opencatOracle.openDesign({env})")
             }
-            s if s == "tprobe" => {
+            "tprobe" => {
                 r#"(() => new Promise(async (resolve) => {
                   const shimmed = String(setTimeout).includes('__ocTimers');
                   const flushRaf = typeof globalThis.__ocFlushRaf;
@@ -144,13 +144,13 @@ async fn run(cli: Cli, envelope: &str) -> Result<()> {
                   resolve(JSON.stringify({ shimmed, flushRaf, runDue, clockMs, rafFn, rafN, fired, waited: Math.round(performance.now() - t0) }));
                 }))()"#.to_string()
             }
-            s if s == "kick" => {
+            "kick" => {
                 format!("__ocDbg.kickSession({env})")
             }
-            s if s == "flags" => {
+            "flags" => {
                 "__ocDbg.flags()".to_string()
             }
-            s if s == "oclogs" => {
+            "oclogs" => {
                 "(() => JSON.stringify({ logs: (globalThis.__ocLogs || []).slice(-12), unset: (globalThis.__ocUncaughtList || []).slice(-6) }))()".to_string()
             }
             s if s.starts_with("session") => {

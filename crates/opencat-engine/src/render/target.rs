@@ -337,6 +337,7 @@ impl FramePump {
 }
 
 impl StreamRunner {
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn<T, F>(
         make_target: F,
         loader: Arc<EngineLoader>,
@@ -521,12 +522,12 @@ impl StreamRunner {
                                         }
                                     }
                                     if kind == FrameKind::Last {
-                                        if deferred && pump.pending().is_some() {
-                                            if let Ok(Some(px)) = target.drain() {
-                                                if let Some((out_label, px)) = pump.after_drain(px) {
-                                                    let _ = tx_px.send((out_label, px));
-                                                }
-                                            }
+                                        if deferred
+                                            && pump.pending().is_some()
+                                            && let Ok(Some(px)) = target.drain()
+                                            && let Some((out_label, px)) = pump.after_drain(px)
+                                        {
+                                            let _ = tx_px.send((out_label, px));
                                         }
                                         break;
                                     }

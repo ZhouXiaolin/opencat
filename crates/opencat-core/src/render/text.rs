@@ -163,7 +163,7 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
         ctx.font_db,
     );
 
-    let stroke_paint = item.style.text_stroke.clone();
+    let stroke_paint = item.style.text_stroke;
     let paint_ids = {
         let builder = &mut ctx.builder;
         text_fill_specs(item, &raster.lines)
@@ -293,7 +293,7 @@ fn render_clipped_background_text(
     ctx.builder.push(DrawOp::Save);
     let _ = emit_glyph_clip(ctx, item, &raster);
     super::paint_background_box(
-        &mut ctx.builder,
+        ctx.builder,
         ctx.catalog,
         bg_box,
         layers,
@@ -637,7 +637,7 @@ fn inline_background_box(item: &TextDisplayItem, raster: &crate::text::TextRaste
         top = top.min(baseline - a - item.pad_top);
         bottom = bottom.max(baseline + d + item.pad_bottom);
     }
-    if !(top < bottom) {
+    if top >= bottom || top.is_nan() || bottom.is_nan() {
         return item.bounds;
     }
     DisplayRect {
@@ -667,7 +667,7 @@ pub fn render_text_with_shadows(
             item.bounds
         };
         super::paint_background_box(
-            &mut ctx.builder,
+            ctx.builder,
             ctx.catalog,
             bg_box,
             &item.background,

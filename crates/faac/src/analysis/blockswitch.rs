@@ -56,7 +56,7 @@ impl PsyInfo {
 
         let lastband = self.data.lastband as usize;
         let firstband: usize = 2;
-        self.block_type = WindowType::OnlyLongWindow;
+        self.block_type = WindowType::OnlyLong;
 
         let mut lasteng: Option<&[Psyfloat]> = None;
         for win in 0..(PREVS + 8 + NEXTS) {
@@ -78,7 +78,7 @@ impl PsyInfo {
                     volchg += (e - le).abs();
                 }
                 if (volchg / toteng) * quality > 3.0 {
-                    self.block_type = WindowType::OnlyShortWindow;
+                    self.block_type = WindowType::OnlyShort;
                     break;
                 }
             }
@@ -104,8 +104,7 @@ impl GlobalPsyInfo {
             })
             .collect();
 
-        for channel in 0..num_channels as usize {
-            let p = &mut psy[channel];
+        for p in psy.iter_mut().take(num_channels as usize) {
             p.size = BLOCK_LEN_LONG as i32;
             p.size_s = BLOCK_LEN_SHORT as i32;
             p.prev_samples = [0.0f64; BLOCK_LEN_LONG];
@@ -188,8 +187,7 @@ impl PsyInfo {
                     break;
                 }
                 let mut e = 0.0f64;
-                for l in (first as usize)..(last as usize) {
-                    let v = gpsy.shared_work_buff_short[l];
+                for &v in &gpsy.shared_work_buff_short[first as usize..last as usize] {
                     e += v * v;
                 }
                 self.data.eng_next2[win][sfb] = e as Psyfloat;
@@ -228,7 +226,7 @@ pub fn psy_calculate(
                 hi[0].check_short(quality);
             }
             ElementType::Lfe => {
-                psy[channel].block_type = WindowType::OnlyLongWindow;
+                psy[channel].block_type = WindowType::OnlyLong;
             }
             ElementType::Sce => {
                 psy[channel].check_short(quality);
@@ -239,28 +237,28 @@ pub fn psy_calculate(
 }
 
 pub fn block_switch(coder: &mut [CoderInfo], psy: &[PsyInfo], num_channels: u32) {
-    let mut desire = WindowType::OnlyLongWindow;
-    for channel in 0..num_channels as usize {
-        if psy[channel].block_type == WindowType::OnlyShortWindow {
-            desire = WindowType::OnlyShortWindow;
+    let mut desire = WindowType::OnlyLong;
+    for p in psy.iter().take(num_channels as usize) {
+        if p.block_type == WindowType::OnlyShort {
+            desire = WindowType::OnlyShort;
         }
     }
-    for channel in 0..num_channels as usize {
-        let lasttype = coder[channel].block_type;
-        let want_short = desire == WindowType::OnlyShortWindow
-            || coder[channel].desired_block_type == WindowType::OnlyShortWindow;
+    for c in coder.iter_mut().take(num_channels as usize) {
+        let lasttype = c.block_type;
+        let want_short =
+            desire == WindowType::OnlyShort || c.desired_block_type == WindowType::OnlyShort;
         if want_short {
-            if lasttype == WindowType::OnlyLongWindow || lasttype == WindowType::ShortLongWindow {
-                coder[channel].block_type = WindowType::LongShortWindow;
+            if lasttype == WindowType::OnlyLong || lasttype == WindowType::ShortLong {
+                c.block_type = WindowType::LongShort;
             } else {
-                coder[channel].block_type = WindowType::OnlyShortWindow;
+                c.block_type = WindowType::OnlyShort;
             }
-        } else if lasttype == WindowType::OnlyShortWindow || lasttype == WindowType::LongShortWindow
+        } else if lasttype == WindowType::OnlyShort || lasttype == WindowType::LongShort
         {
-            coder[channel].block_type = WindowType::ShortLongWindow;
+            c.block_type = WindowType::ShortLong;
         } else {
-            coder[channel].block_type = WindowType::OnlyLongWindow;
+            c.block_type = WindowType::OnlyLong;
         }
-        coder[channel].desired_block_type = desire;
+        c.desired_block_type = desire;
     }
 }

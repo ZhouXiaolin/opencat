@@ -138,6 +138,7 @@ pub fn omp_prep(ir: &JsonValue) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn omp_take(
     team: &dyn OmpTeam,
     store: &mut MutationStore,
@@ -168,6 +169,7 @@ pub fn omp_take(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn take_isolate(
     team: &dyn OmpTeam,
     key: &str,
@@ -285,7 +287,7 @@ fn take_isolate(
                 .flat_map(|r| {
                     let op = r.get(0).and_then(|v| v.as_str()).unwrap_or("+");
                     let n = r.get(1).and_then(|v| v.as_array()).map_or(0, |a| a.len());
-                    std::iter::repeat(op).take(n)
+                    std::iter::repeat_n(op, n)
                 })
                 .collect()
         })
@@ -318,7 +320,7 @@ fn take_isolate(
                 writes.push(w);
             }
         }
-        for o in row.ovals.chunks_exact(7) {
+        for o in row.ovals.as_chunks::<7>().0 {
             let (cx, cy, r) = (o[0], o[1], o[2]);
             oval_rects.extend_from_slice(&[
                 (cx - r) as f32,

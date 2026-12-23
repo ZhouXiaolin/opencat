@@ -478,10 +478,11 @@ fn shape_cache_get_line(key: u64, db: &fontdb::Database) -> Option<LineMeasure> 
 fn shape_cache_put_line(key: u64, db: &fontdb::Database, val: LineMeasure) {
     let addr = db_addr(db);
     SHAPE_CACHE.with(|cell| {
-        if let Some(c) = cell.borrow_mut().as_mut() {
-            if db_addr(&c.db) == addr && c.line.len() < SHAPE_CACHE_CAP {
-                c.line.insert(key, val);
-            }
+        if let Some(c) = cell.borrow_mut().as_mut()
+            && db_addr(&c.db) == addr
+            && c.line.len() < SHAPE_CACHE_CAP
+        {
+            c.line.insert(key, val);
         }
     });
 }
@@ -501,10 +502,11 @@ fn shape_cache_get_text(key: u64, db: &fontdb::Database) -> Option<TextMeasureme
 fn shape_cache_put_text(key: u64, db: &fontdb::Database, val: TextMeasurement) {
     let addr = db_addr(db);
     SHAPE_CACHE.with(|cell| {
-        if let Some(c) = cell.borrow_mut().as_mut() {
-            if db_addr(&c.db) == addr && c.text.len() < SHAPE_CACHE_CAP {
-                c.text.insert(key, val);
-            }
+        if let Some(c) = cell.borrow_mut().as_mut()
+            && db_addr(&c.db) == addr
+            && c.text.len() < SHAPE_CACHE_CAP
+        {
+            c.text.insert(key, val);
         }
     });
 }
@@ -941,14 +943,14 @@ pub fn measure_text(
     } else {
         None
     };
-    if let Some(k) = cache_key {
-        if let Some(hit) = shape_cache_get_text(k, font_db) {
-            return hit;
-        }
+    if let Some(k) = cache_key
+        && let Some(hit) = shape_cache_get_text(k, font_db)
+    {
+        return hit;
     }
     let attrs = text_attrs(style, font_db);
     let (measured_width, mut measured_height, line_height) = with_shape_font_system(
-        &font_db,
+        font_db,
         style.font_generic,
         text_prefers_emoji(text),
         text_needs_symbol_fallback(text),
@@ -994,10 +996,11 @@ pub struct LineMeasure {
     pub line_height: f32,
 }
 
+type MlCacheMap = HashMap<(usize, usize, usize), (usize, LineMeasure)>;
+
 thread_local! {
     static ML_CACHE_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static ML_CACHE: std::cell::RefCell<HashMap<(usize, usize, usize), (usize, LineMeasure)>> =
-        std::cell::RefCell::default();
+    static ML_CACHE: std::cell::RefCell<MlCacheMap> = std::cell::RefCell::default();
 }
 
 pub(crate) struct MlCacheScope;
@@ -1047,10 +1050,10 @@ pub fn measure_line(
     } else {
         None
     };
-    if let Some(k) = cache_key {
-        if let Some(hit) = shape_cache_get_line(k, font_db) {
-            return hit;
-        }
+    if let Some(k) = cache_key
+        && let Some(hit) = shape_cache_get_line(k, font_db)
+    {
+        return hit;
     }
     let attrs = text_attrs(style, font_db);
     let out = with_shape_font_system(
@@ -1177,7 +1180,7 @@ fn normal_line_height_px(font: swash::FontRef, size: f32) -> f32 {
 fn baseline_offset(font: swash::FontRef, size: f32, line_height: f32) -> f32 {
     let raw = font.metrics(&[]);
     let upem = raw.units_per_em as f32;
-    if !(upem > 0.0) {
+    if upem <= 0.0 || upem.is_nan() {
         return line_height * 0.5;
     }
     let k = size / upem;
@@ -1248,7 +1251,7 @@ pub fn rasterize_glyphs(
 
     let attrs = text_attrs(style, font_db);
     let (glyphs, lines, font_metrics, line_height) = with_shape_font_system(
-        &font_db,
+        font_db,
         style.font_generic,
         text_prefers_emoji(&rendered),
         text_needs_symbol_fallback(&rendered),

@@ -40,6 +40,10 @@ pub struct PreviewPresenter {
 }
 
 impl PreviewPresenter {
+    /// # Safety
+    ///
+    /// `window` 的句柄必须指向调用方创建且仍然有效的原生窗口/视图对象，
+    /// 其生命周期不短于返回的 `PreviewPresenter`。
     pub unsafe fn for_window(
         window: WindowHandle,
         _pipeline: &EnginePipeline,

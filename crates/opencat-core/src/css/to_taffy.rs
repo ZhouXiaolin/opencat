@@ -427,7 +427,7 @@ fn track_min(b: &TrackBreadth, ctx: &EvalContext) -> MinTrackSizingFunction {
 
 fn track_max(b: &TrackBreadth, ctx: &EvalContext) -> MaxTrackSizingFunction {
     match b {
-        TrackBreadth::Flex(f) => MaxTrackSizingFunction::from_fr(*f as f32),
+        TrackBreadth::Flex(f) => MaxTrackSizingFunction::from_fr(*f),
         TrackBreadth::Length(inner) => match lp(inner, ctx) {
             Some(v) => MaxTrackSizingFunction::from(v),
             None => MaxTrackSizingFunction::AUTO,
@@ -600,8 +600,8 @@ fn dim_lp(v: &LengthPercentage, ctx: &EvalContext) -> Dimension {
             .unwrap_or_else(Dimension::auto),
         LengthPercentage::Percentage(p) => Dimension::percent(p.0),
         LengthPercentage::Calc(calc) => match calc_px_pct(calc, ctx) {
-            Some((px, pct)) if pct == 0.0 => Dimension::length(px),
-            Some((px, pct)) if px == 0.0 => Dimension::percent(pct),
+            Some((px, 0.0)) => Dimension::length(px),
+            Some((0.0, pct)) => Dimension::percent(pct),
             _ => Dimension::auto(),
         },
     }

@@ -388,7 +388,8 @@ impl MediaContext {
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
         let mut pix = vec![0_u8; (w as usize) * (h as usize) * 4];
-        for (p, d) in rgba.pixels().zip(pix.chunks_exact_mut(4)) {
+        let (chunks, _) = pix.as_chunks_mut::<4>();
+        for (p, d) in rgba.pixels().zip(chunks.iter_mut()) {
             let a = p.0[3] as f64 / 255.0;
             d[0] = (p.0[0] as f64 * a + 0.5) as u8;
             d[1] = (p.0[1] as f64 * a + 0.5) as u8;

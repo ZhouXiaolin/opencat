@@ -1,16 +1,10 @@
 use super::{DATASIZE, MAX_SCFAC_BANDS, MAX_SHORT_WINDOWS, NSFB_LONG, WindowShape, WindowType};
 use crate::coding::TnsInfo;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct SpectralData {
     pub data: i32,
     pub len: i32,
-}
-
-impl Default for SpectralData {
-    fn default() -> Self {
-        Self { data: 0, len: 0 }
-    }
 }
 
 #[derive(Clone)]
@@ -51,8 +45,8 @@ impl Default for CoderInfo {
         Self {
             window_shape: WindowShape::Sine,
             prev_window_shape: WindowShape::Sine,
-            block_type: WindowType::OnlyLongWindow,
-            desired_block_type: WindowType::OnlyLongWindow,
+            block_type: WindowType::OnlyLong,
+            desired_block_type: WindowType::OnlyLong,
             global_gain: 0,
             sf: [0; MAX_SCFAC_BANDS],
             book: [0; MAX_SCFAC_BANDS],

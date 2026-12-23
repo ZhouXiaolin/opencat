@@ -2,7 +2,7 @@ use std::io::{Cursor, Write};
 
 use bitvec::{order::Msb0, slice::BitSlice};
 use bytes::{Buf, BufMut};
-use safer_bytes::{error::Truncated, SafeBuf};
+use safer_bytes::error::Truncated;
 use thiserror::Error;
 
 use crate::buffer_util::{pad_to_multiple_of_four, BufExt};
@@ -381,7 +381,7 @@ impl<'a> Woff2GlyfDecoder<'a, &'a [u8]> {
     }
 }
 
-pub fn decode_glyf_table<'a>(glyf_table: &'a [u8]) -> Result<(Vec<u8>, Vec<u8>), GlyfDecoderError> {
+pub fn decode_glyf_table(glyf_table: &[u8]) -> Result<(Vec<u8>, Vec<u8>), GlyfDecoderError> {
     let mut decoder = Woff2GlyfDecoder::new(glyf_table)?;
     let res = decoder.parse_all_glyphs()?;
     if decoder.has_read_all() {

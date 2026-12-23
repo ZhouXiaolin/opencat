@@ -22,13 +22,17 @@ const EGL_VULKAN_QUEUE_FAMILY_INDEX_ANGLE: i32 = 0x34D0;
 const EGL_VULKAN_GET_INSTANCE_PROC_ADDR: i32 = 0x34D1;
 const EGL_PLATFORM_ANGLE_ANGLE: u32 = 0x3202;
 const EGL_PLATFORM_ANGLE_TYPE_ANGLE: i32 = 0x3203;
+#[cfg(not(target_os = "macos"))]
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE: i32 = 0x3209;
+#[cfg(not(target_os = "macos"))]
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_HARDWARE_ANGLE: i32 = 0x320A;
+#[cfg(not(target_os = "macos"))]
 const EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE: i32 = 0x3450;
 const EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE: i32 = 0x3489;
 // `EGL_ANGLE_metal_texture_client_buffer`：eglCreateImageKHR 的 target，
 // 把 id<MTLTexture> 包成 EGLImage（ANGLE Metal backend）。
 const EGL_METAL_TEXTURE_ANGLE: u32 = 0x34A7;
+#[cfg(not(target_os = "macos"))]
 const EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE: i32 = 0x3487;
 const EGL_SURFACE_TYPE: i32 = 0x3033;
 const EGL_PBUFFER_BIT: i32 = 0x0001;
@@ -70,7 +74,9 @@ struct Egl {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AngleDevice {
+    #[cfg(not(target_os = "macos"))]
     VulkanHardware,
+    #[cfg(not(target_os = "macos"))]
     VulkanSwiftShader,
     #[cfg(target_os = "macos")]
     Metal,
@@ -89,6 +95,7 @@ pub(crate) fn swiftshader_requested() -> bool {
     env_flag("OC_ANGLE_SWIFTSHADER")
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn hardware_requested() -> bool {
     env_flag("OC_ANGLE_GPU") && !swiftshader_requested()
 }
@@ -209,11 +216,11 @@ fn angle_libs_in_chrome_app(app: &std::path::Path) -> Option<std::path::PathBuf>
 #[cfg(target_os = "macos")]
 fn discover_angle_dir() -> Option<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.to_path_buf());
-            candidates.push(dir.join("angle"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.to_path_buf());
+        candidates.push(dir.join("angle"));
     }
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("angle"));
@@ -256,10 +263,10 @@ fn discover_angle_dir() -> Option<std::path::PathBuf> {
                         continue;
                     };
                     for e in inner.filter_map(|e| e.ok()).map(|e| e.path()) {
-                        if e.is_dir() {
-                            if let Some(libs) = angle_libs_in_chrome_app(&e) {
-                                return Some(libs);
-                            }
+                        if e.is_dir()
+                            && let Some(libs) = angle_libs_in_chrome_app(&e)
+                        {
+                            return Some(libs);
                         }
                     }
                 }
@@ -365,12 +372,12 @@ fn load_egl() -> std::result::Result<Egl, String> {
         }
     }
     macro_rules! resolve {
-        ($name:literal) => {{
+        ($name:literal, $t:ty) => {{
             let p = unsafe { get_proc(concat!($name, "\0").as_ptr().cast()) };
             if p.is_null() {
                 return Err(format!("angle: {} unresolved", $name));
             }
-            unsafe { std::mem::transmute::<*const c_void, _>(p) }
+            unsafe { std::mem::transmute::<*const c_void, $t>(p) }
         }};
     }
     #[cfg(unix)]
@@ -418,23 +425,59 @@ fn load_egl() -> std::result::Result<Egl, String> {
         });
     Ok(Egl {
         get_proc,
-        get_platform_display: resolve!("eglGetPlatformDisplayEXT"),
-        initialize: resolve!("eglInitialize"),
+        get_platform_display: resolve!(
+            "eglGetPlatformDisplayEXT",
+            unsafe extern "system" fn(u32, *mut c_void, *const i32) -> Display
+        ),
+        initialize: resolve!(
+            "eglInitialize",
+            unsafe extern "system" fn(Display, *mut i32, *mut i32) -> u32
+        ),
         query_display_attrib,
         query_device_attrib,
-        choose_config: resolve!("eglChooseConfig"),
-        create_context: resolve!("eglCreateContext"),
-        create_pbuffer_surface: resolve!("eglCreatePbufferSurface"),
-        make_current: resolve!("eglMakeCurrent"),
-        get_error: resolve!("eglGetError"),
-        destroy_surface: resolve!("eglDestroySurface"),
-        destroy_context: resolve!("eglDestroyContext"),
-        terminate: resolve!("eglTerminate"),
-        release_thread: resolve!("eglReleaseThread"),
-        get_current_display: resolve!("eglGetCurrentDisplay"),
-        get_current_surface: resolve!("eglGetCurrentSurface"),
-        get_current_context: resolve!("eglGetCurrentContext"),
-        destroy_image: resolve!("eglDestroyImageKHR"),
+        choose_config: resolve!(
+            "eglChooseConfig",
+            unsafe extern "system" fn(Display, *const i32, *mut Config, i32, *mut i32) -> u32
+        ),
+        create_context: resolve!(
+            "eglCreateContext",
+            unsafe extern "system" fn(Display, Config, Context, *const i32) -> Context
+        ),
+        create_pbuffer_surface: resolve!(
+            "eglCreatePbufferSurface",
+            unsafe extern "system" fn(Display, Config, *const i32) -> Surface
+        ),
+        make_current: resolve!(
+            "eglMakeCurrent",
+            unsafe extern "system" fn(Display, Surface, Surface, Context) -> u32
+        ),
+        get_error: resolve!("eglGetError", unsafe extern "system" fn() -> i32),
+        destroy_surface: resolve!(
+            "eglDestroySurface",
+            unsafe extern "system" fn(Display, Surface) -> u32
+        ),
+        destroy_context: resolve!(
+            "eglDestroyContext",
+            unsafe extern "system" fn(Display, Context) -> u32
+        ),
+        terminate: resolve!("eglTerminate", unsafe extern "system" fn(Display) -> u32),
+        release_thread: resolve!("eglReleaseThread", unsafe extern "system" fn() -> u32),
+        get_current_display: resolve!(
+            "eglGetCurrentDisplay",
+            unsafe extern "system" fn() -> Display
+        ),
+        get_current_surface: resolve!(
+            "eglGetCurrentSurface",
+            unsafe extern "system" fn(i32) -> Surface
+        ),
+        get_current_context: resolve!(
+            "eglGetCurrentContext",
+            unsafe extern "system" fn() -> Context
+        ),
+        destroy_image: resolve!(
+            "eglDestroyImageKHR",
+            unsafe extern "system" fn(Display, *mut c_void) -> u32
+        ),
         device,
     })
 }
@@ -467,6 +510,7 @@ impl AngleContext {
             egl.device
         };
         let attribs: Vec<i32> = match device {
+            #[cfg(not(target_os = "macos"))]
             AngleDevice::VulkanHardware => vec![
                 EGL_PLATFORM_ANGLE_TYPE_ANGLE,
                 EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
@@ -474,6 +518,7 @@ impl AngleContext {
                 EGL_PLATFORM_ANGLE_DEVICE_TYPE_HARDWARE_ANGLE,
                 EGL_NONE,
             ],
+            #[cfg(not(target_os = "macos"))]
             AngleDevice::VulkanSwiftShader => vec![
                 EGL_PLATFORM_ANGLE_TYPE_ANGLE,
                 EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE,
@@ -807,8 +852,14 @@ pub fn create_metal_image(texture_ptr: *const c_void) -> Option<*mut c_void> {
     }
 }
 
+/// 销毁 create_metal_image 创建的 Metal 纹理 EGLImage。
+///
+/// # Safety
+///
+/// `image` 必须是 create_metal_image 返回的、尚未销毁的有效 EGLImage 指针；
+/// 传入其它指针属于未定义行为。
 #[cfg(target_os = "macos")]
-pub fn destroy_metal_image(image: *mut c_void) {
+pub unsafe fn destroy_metal_image(image: *mut c_void) {
     if let Ok(egl) = egl() {
         unsafe {
             (egl.destroy_image)((egl.get_current_display)(), image);

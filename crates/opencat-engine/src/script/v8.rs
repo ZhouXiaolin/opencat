@@ -274,14 +274,10 @@ fn omp_to_u8_clamp(v: f64) -> u8 {
     }
     let f = v.floor();
     let rem = v - f;
-    let m = if rem > 0.5 {
+    let m = if rem > 0.5 || (rem == 0.5 && (f as i64) % 2 != 0) {
         f + 1.0
-    } else if rem < 0.5 {
-        f
-    } else if (f as i64) % 2 == 0 {
-        f
     } else {
-        f + 1.0
+        f
     };
     m as u8
 }
@@ -339,10 +335,10 @@ fn json_number(n: f64) -> JsonValue {
         return JsonValue::Null;
     }
     if n.fract() == 0.0 && n.abs() < 1e21 {
-        if n >= 0.0 && n < 18_446_744_073_709_551_616.0 {
+        if (0.0..18_446_744_073_709_551_616.0).contains(&n) {
             return JsonValue::from(n as u64);
         }
-        if n < 0.0 && n >= -9_223_372_036_854_775_808.0 {
+        if (-9_223_372_036_854_775_808.0..0.0).contains(&n) {
             return JsonValue::from(n as i64);
         }
     }
@@ -636,8 +632,10 @@ fn canvas_path_flat(
     let mut raw = vec![0u8; flat_v8.byte_length()];
     let copied = v8::ArrayBufferView::copy_contents(&flat_v8, &mut raw);
     let flat: Vec<f64> = raw[..copied]
-        .chunks_exact(8)
-        .map(|c| f64::from_ne_bytes(c.try_into().expect("8-byte chunk")))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| f64::from_ne_bytes(*c))
         .collect();
     let number = |index: i32| {
         args.get(index)
@@ -1003,7 +1001,7 @@ fn fill_oval_batch(
         .to_number(scope)
         .map(|n| n.value())
         .unwrap_or(0.0);
-    if !(count >= 0.0 && count <= 1.0e7) {
+    if !((0.0..=1.0e7).contains(&count)) {
         throw(scope, "fillOvalBatch: bad count");
         return;
     }
@@ -1015,7 +1013,9 @@ fn fill_oval_batch(
     let copied = v8::ArrayBufferView::copy_contents(&colors, &mut color_bytes);
     color_bytes.truncate(copied);
     let rects_f32: Vec<f32> = rect_bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         .collect();
     let Ok(mut store) = state.store.lock() else {
@@ -1203,8 +1203,10 @@ fn omp_take(
         let copied = v8::ArrayBufferView::copy_contents(&fa, &mut bytes);
         bytes.truncate(copied);
         prng = bytes
-            .chunks_exact(8)
-            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| f64::from_le_bytes(*b))
             .collect();
     }
     let mut writes: Vec<crate::script::omp::protocol::IsolateWrite> = Vec::new();
@@ -1291,11 +1293,15 @@ pub struct V8JsContext {
     natives: Rc<NativeState>,
 }
 
+pub(crate) type GlslReflector =
+    Box<dyn Fn(&str, &str) -> anyhow::Result<serde_json::Value> + Send>;
+pub(crate) type AssetReader = Box<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send>;
+pub(crate) type ImageDecoder = Box<dyn Fn(&[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> + Send>;
+pub(crate) type VideoFrameDecoder =
+    Box<dyn Fn(&str, f64) -> anyhow::Result<(Vec<u8>, u32, u32)> + Send>;
+
 impl V8JsContext {
-    pub fn set_glsl_reflector(
-        &self,
-        f: Box<dyn Fn(&str, &str) -> anyhow::Result<serde_json::Value> + Send>,
-    ) {
+    pub fn set_glsl_reflector(&self, f: GlslReflector) {
         let mut guard = self
             .natives
             .store
@@ -1304,7 +1310,7 @@ impl V8JsContext {
         guard.set_glsl_reflector(f);
     }
 
-    pub fn set_asset_reader(&self, f: Box<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send>) {
+    pub fn set_asset_reader(&self, f: AssetReader) {
         let mut guard = self
             .natives
             .store
@@ -1313,10 +1319,7 @@ impl V8JsContext {
         guard.set_asset_reader(f);
     }
 
-    pub fn set_image_decoder(
-        &self,
-        f: Box<dyn Fn(&[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> + Send>,
-    ) {
+    pub fn set_image_decoder(&self, f: ImageDecoder) {
         let mut guard = self
             .natives
             .store
@@ -1325,10 +1328,7 @@ impl V8JsContext {
         guard.set_image_decoder(f);
     }
 
-    pub fn set_video_frame_decoder(
-        &self,
-        f: Box<dyn Fn(&str, f64) -> anyhow::Result<(Vec<u8>, u32, u32)> + Send>,
-    ) {
+    pub fn set_video_frame_decoder(&self, f: VideoFrameDecoder) {
         let mut guard = self
             .natives
             .store

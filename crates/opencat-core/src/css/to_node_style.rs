@@ -356,10 +356,10 @@ pub fn apply_property(
         }
         Property::Order(v, _) => style.order = Some(*v),
         Property::AspectRatio(v) => {
-            if let Some(r) = &v.ratio {
-                if r.1 != 0.0 {
-                    style.aspect_ratio = Some(r.0 / r.1);
-                }
+            if let Some(r) = &v.ratio
+                && r.1 != 0.0
+            {
+                style.aspect_ratio = Some(r.0 / r.1);
             }
         }
         Property::Overflow(v) => {
@@ -640,12 +640,12 @@ pub fn apply_property(
                 if is_generic_sans_stack(list) {
                     style.use_document_default_font = true;
                 }
-            } else if let Some(CssFontFamily::FamilyName(name)) = list.first() {
-                if let Ok(s) = name.to_css_string(PrinterOptions::default()) {
-                    let cleaned = s.trim_matches(|c| c == '"' || c == '\'');
-                    style.font_face_id = Some(cleaned.to_string());
-                    style.font_family = Some(cleaned.to_string());
-                }
+            } else if let Some(CssFontFamily::FamilyName(name)) = list.first()
+                && let Ok(s) = name.to_css_string(PrinterOptions::default())
+            {
+                let cleaned = s.trim_matches(|c| c == '"' || c == '\'');
+                style.font_face_id = Some(cleaned.to_string());
+                style.font_family = Some(cleaned.to_string());
             }
             if !style.use_document_default_font
                 && let Some(g) = list.iter().find_map(|f| match f {
@@ -748,14 +748,14 @@ pub fn apply_property(
         }
         Property::StrokeWidth(v) => style.stroke_width = lp_to_px(v, ctx),
         Property::StrokeDasharray(v) => {
-            if let lightningcss::properties::svg::StrokeDasharray::Values(pattern) = v {
-                if let Some(dash) = pattern.first().and_then(|first| lp_to_px(first, ctx)) {
-                    let gap = pattern
-                        .get(1)
-                        .and_then(|v| lp_to_px(v, ctx))
-                        .filter(|gap| *gap > 0.0);
-                    style.stroke_dasharray = Some(crate::style::StrokeDash::from_pair(dash, gap));
-                }
+            if let lightningcss::properties::svg::StrokeDasharray::Values(pattern) = v
+                && let Some(dash) = pattern.first().and_then(|first| lp_to_px(first, ctx))
+            {
+                let gap = pattern
+                    .get(1)
+                    .and_then(|v| lp_to_px(v, ctx))
+                    .filter(|gap| *gap > 0.0);
+                style.stroke_dasharray = Some(crate::style::StrokeDash::from_pair(dash, gap));
             }
         }
         Property::StrokeDashoffset(v) => style.stroke_dashoffset = lp_to_px(v, ctx),
@@ -937,9 +937,9 @@ fn parse_font_feature_settings(value: &TokenList<'static>) -> Vec<crate::style::
     let mut out: Vec<crate::style::OpenTypeFeature> = Vec::new();
     let mut cur_tag: Option<u32> = None;
     let mut cur_value: Option<u32> = None;
-    let mut flush = |cur_tag: &mut Option<u32>,
-                     cur_value: &mut Option<u32>,
-                     out: &mut Vec<crate::style::OpenTypeFeature>| {
+    let flush = |cur_tag: &mut Option<u32>,
+                 cur_value: &mut Option<u32>,
+                 out: &mut Vec<crate::style::OpenTypeFeature>| {
         if let Some(tag) = cur_tag.take() {
             out.push(crate::style::OpenTypeFeature {
                 tag,
@@ -1056,8 +1056,8 @@ fn color_from_var<V: VarSource + ?Sized>(v: &Variable<'static>, vars: &V) -> Opt
         match item {
             TokenOrValue::Color(c) => return color_token(c),
             TokenOrValue::Function(f) => return color_from_function(f),
-            TokenOrValue::Token(Token::Hash(h)) => return hex_color(&h),
-            TokenOrValue::Token(Token::IDHash(h)) => return hex_color(&h),
+            TokenOrValue::Token(Token::Hash(h)) => return hex_color(h),
+            TokenOrValue::Token(Token::IDHash(h)) => return hex_color(h),
             _ => {}
         }
     }
@@ -1838,7 +1838,7 @@ fn conic_to_fill(
 ) -> Option<BackgroundFill> {
     Some(BackgroundFill::ArbitraryGradient {
         gradient: crate::style::ArbitraryGradient::ConicGradient {
-            angle_deg: Some(cg.angle.to_degrees() as f32),
+            angle_deg: Some(cg.angle.to_degrees()),
             center: Some(css_position_ratio(&cg.position)),
             stops: conic_items_to_stops(&cg.items)?,
             size: None,
@@ -1864,9 +1864,7 @@ fn conic_items_to_stops(
         use lightningcss::values::percentage::DimensionPercentage;
         let (pos, unit) = match &stop.position {
             Some(DimensionPercentage::Percentage(p)) => (p.0, StopUnit::Fraction),
-            Some(DimensionPercentage::Dimension(a)) => {
-                (a.to_degrees() as f32 / 360.0, StopUnit::Fraction)
-            }
+            Some(DimensionPercentage::Dimension(a)) => (a.to_degrees() / 360.0, StopUnit::Fraction),
             None => (i as f32 / (total - 1.0), StopUnit::Fraction),
             _ => continue,
         };
@@ -2086,24 +2084,21 @@ pub fn background_from_css(
         leaked,
         lightningcss::stylesheet::ParserOptions::default(),
     );
-    match parsed {
-        Ok(Property::BackgroundImage(images)) => {
-            layers.extend(images.iter().filter_map(image_to_fill));
-        }
-        _ => {}
+    if let Ok(Property::BackgroundImage(images)) = parsed {
+        layers.extend(images.iter().filter_map(image_to_fill));
     }
-    if layers.is_empty() {
-        if let Ok(Property::Background(bgs)) = Property::parse_string(
+    if layers.is_empty()
+        && let Ok(Property::Background(bgs)) = Property::parse_string(
             PropertyId::Background,
             leaked,
             lightningcss::stylesheet::ParserOptions::default(),
-        ) {
-            for bg in bgs.iter() {
-                color = color.or_else(|| color_token(&bg.color));
-                if let Some(mut fill) = image_to_fill(&bg.image) {
-                    apply_shorthand_box(&mut fill, bg);
-                    layers.push(fill);
-                }
+        )
+    {
+        for bg in bgs.iter() {
+            color = color.or_else(|| color_token(&bg.color));
+            if let Some(mut fill) = image_to_fill(&bg.image) {
+                apply_shorthand_box(&mut fill, bg);
+                layers.push(fill);
             }
         }
     }

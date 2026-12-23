@@ -49,9 +49,10 @@ pub fn dispatch_binding(store: &mut MutationStore, name: &str, args: &[Value]) -
                     __idx += 1;
                 )*
                 let _ = __idx;
-                let __r: Result<()> = (|| -> Result<()> {
+                let mut __call = || -> Result<()> {
                     { $($body)* }.into_result()
-                })();
+                };
+                let __r: Result<()> = __call();
                 __r.map_err(|e| anyhow!("{}: {}", stringify!($bn), e))?;
                 return Ok(Value::Null);
             }
@@ -69,7 +70,8 @@ pub fn dispatch_binding(store: &mut MutationStore, name: &str, args: &[Value]) -
                 )*
                 let _ = __idx;
                 let $st = &mut *store;
-                let __result: $ret = (|| -> Result<$ret> { $body })()
+                let mut __call = || -> Result<$ret> { $body };
+                let __result: $ret = __call()
                     .map_err(|e| anyhow!("{}: {}", stringify!($bn), e))?;
                 return serde_json::to_value(__result)
                     .map_err(|e| anyhow!("{}: encode return: {}", stringify!($bn), e));
@@ -88,7 +90,8 @@ pub fn dispatch_binding(store: &mut MutationStore, name: &str, args: &[Value]) -
                 )*
                 let _ = __idx;
                 let $st = &*store;
-                let __result: $ret = (|| -> Result<$ret> { $body })()
+                let mut __call = || -> Result<$ret> { $body };
+                let __result: $ret = __call()
                     .map_err(|e| anyhow!("{}: {}", stringify!($bn), e))?;
                 return serde_json::to_value(__result)
                     .map_err(|e| anyhow!("{}: encode return: {}", stringify!($bn), e));
@@ -106,7 +109,8 @@ pub fn dispatch_binding(store: &mut MutationStore, name: &str, args: &[Value]) -
                     __idx += 1;
                 )*
                 let _ = __idx;
-                let __result: $ret = (|| -> Result<$ret> { $body })()
+                let mut __call = || -> Result<$ret> { $body };
+                let __result: $ret = __call()
                     .map_err(|e| anyhow!("{}: {}", stringify!($bn), e))?;
                 return serde_json::to_value(__result)
                     .map_err(|e| anyhow!("{}: encode return: {}", stringify!($bn), e));

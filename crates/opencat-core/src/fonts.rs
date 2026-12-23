@@ -73,10 +73,10 @@ impl FontManifest {
     }
 
     pub fn apply_font_refs_to_style(&self, index: &FontFamilyIndex, style: &mut NodeStyle) {
-        if style.use_document_default_font {
-            if let Some(family) = self.default_family(index) {
-                style.font_family = Some(family.to_string());
-            }
+        if style.use_document_default_font
+            && let Some(family) = self.default_family(index)
+        {
+            style.font_family = Some(family.to_string());
         }
         if let Some(id) = style.font_face_id.take() {
             if let Some(family) = self.family_for_id(index, &id) {

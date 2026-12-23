@@ -30,7 +30,7 @@ fn video_color_matrices(
         .filter_map(|(id, meta)| meta.color_matrix.map(|m| (id.key.clone(), m)))
         .collect()
 }
-use crate::resolve::resolve::resolve_ui_tree_with_script_cache;
+use crate::resolve::resolve_ui_tree_with_script_cache;
 use crate::script::ScriptHost;
 use crate::text::DefaultFontProvider;
 
@@ -102,13 +102,13 @@ pub(crate) fn evaluate_frame_layout(
         .map(|t| t.elapsed().as_secs_f64() * 1e3)
         .unwrap_or(0.0);
     let (js, probe, drv, meas, meas_n, slab1, slabn) = if timing {
-        crate::resolve::resolve::take_script_timings()
+        crate::resolve::take_script_timings()
     } else {
         (0.0, 0.0, 0.0, 0.0, 0, 0, 0)
     };
     if timing {
         let (sty, mut_, ast, fpu, cln, n_res, n_sty, dsum, dn) =
-            crate::resolve::resolve::take_tree_breakdown();
+            crate::resolve::take_tree_breakdown();
         let other = tree - js - probe - sty - mut_ - ast - fpu - cln;
         eprintln!(
             "[timing-tree] f{} sty={:.2} mut={:.2} ast={:.2} fp={:.2} cln={:.2} other={:.2} (tree={:.2} js={:.2} probe={:.2}) nodes={} stycalls={} avgstack={:.1}",
@@ -127,14 +127,14 @@ pub(crate) fn evaluate_frame_layout(
             if dn > 0 { dsum as f64 / dn as f64 } else { 0.0 },
         );
         let (seed, init, cln2, fs, inst, n_seed) =
-            crate::resolve::resolve::take_tree_breakdown2();
+            crate::resolve::take_tree_breakdown2();
         let other2 = other - seed - init - cln2 - fs - inst;
         eprintln!(
             "[timing-tree2] f{} seed={:.2} init={:.2} cln2={:.2} fs={:.2} inst={:.2} rest2={:.2} scopes={}",
             frame_index, seed, init, cln2, fs, inst, other2, n_seed,
         );
         let (kinds, entry, root, chd, ihs, idt, en, shk) =
-            crate::resolve::resolve::take_tree_breakdown3();
+            crate::resolve::take_tree_breakdown3();
         eprintln!(
             "[timing-tree3] f{} entry={:.2} root={:.2} chd={:.2} ihs={:.2} idt={:.2} en={:.2} shk={:.2} div={:.2} text={:.2} svg={:.2}",
             frame_index, entry, root, chd, ihs, idt, en, shk, kinds[0], kinds[1], kinds[4],
@@ -331,14 +331,14 @@ pub fn render_frame_with_state(
                             tx += x;
                             ty += y;
                         }
-                        crate::ir::draw_op::DrawOp::RRect { rect, .. } => {
-                            if rect.width > 590.0 && rect.width < 600.0 {
-                                eprintln!(
-                                    "[dbg-rr] f{f} depth={d} acc=({tx:.1},{ty:.1}) rect={rect:?}",
-                                    f = frame_ctx.frame,
-                                    d = stack.len(),
-                                );
-                            }
+                        crate::ir::draw_op::DrawOp::RRect { rect, .. }
+                            if rect.width > 590.0 && rect.width < 600.0 =>
+                        {
+                            eprintln!(
+                                "[dbg-rr] f{f} depth={d} acc=({tx:.1},{ty:.1}) rect={rect:?}",
+                                f = frame_ctx.frame,
+                                d = stack.len(),
+                            );
                         }
                         _ => {}
                     }
@@ -353,11 +353,12 @@ pub fn render_frame_with_state(
             _ => {
                 let mut shown = 0;
                 for (i, op) in frame.ops.iter().enumerate() {
-                    if let crate::ir::draw_op::DrawOp::Translate { x, y } = op {
-                        if (*y < -400.0 || *x < -400.0) && shown < 8 {
-                            shown += 1;
-                            eprintln!("[dbg-ops] op[{i}] Translate x={x} y={y}");
-                        }
+                    if let crate::ir::draw_op::DrawOp::Translate { x, y } = op
+                        && (*y < -400.0 || *x < -400.0)
+                        && shown < 8
+                    {
+                        shown += 1;
+                        eprintln!("[dbg-ops] op[{i}] Translate x={x} y={y}");
                     }
                 }
             }

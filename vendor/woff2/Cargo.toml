@@ -26,7 +26,6 @@ keywords = [
 ]
 license = "Apache-2.0"
 repository = "https://github.com/Cimpress-MCP/woff2-rs"
-resolver = "2"
 
 [dependencies.bitvec]
 version = "1.0.0"

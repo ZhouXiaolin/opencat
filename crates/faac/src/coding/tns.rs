@@ -108,7 +108,7 @@ impl TnsInfo {
         spec: &mut [f64],
         temp: &mut [f64],
     ) {
-        if block_type == WindowType::OnlyShortWindow {
+        if block_type == WindowType::OnlyShort {
             self.tns_data_present = false;
             return;
         }
@@ -265,9 +265,7 @@ fn levinson_durbin(f_order: i32, data_size: i32, data: &[f64], k_array: &mut [f6
 
     if signal == 0.0 {
         k_array[0] = 1.0;
-        for order in 1..=f_order as usize {
-            k_array[order] = 0.0;
-        }
+        k_array[1..f_order as usize + 1].fill(0.0);
         return 0.0;
     }
 
@@ -314,8 +312,6 @@ fn step_up(f_order: i32, k_array: &[f64], a_array: &mut [f64]) {
         for i in 1..=order {
             a_temp[i] = a_array[i] + k_array[order] * a_array[order - i];
         }
-        for i in 1..=order {
-            a_array[i] = a_temp[i];
-        }
+        a_array[1..order + 1].copy_from_slice(&a_temp[1..order + 1]);
     }
 }

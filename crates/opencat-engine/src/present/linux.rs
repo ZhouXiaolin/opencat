@@ -84,7 +84,7 @@ impl Presenter {
             .current_surface
             .as_mut()
             .ok_or_else(|| anyhow!("end_frame called before begin_frame"))?;
-        self.skia.flush_and_submit_surface(surface, None);
+        let _ = self.skia.flush_and_submit_surface(surface, None);
         Ok(())
     }
 

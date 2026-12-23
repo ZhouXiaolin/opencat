@@ -12,7 +12,7 @@ use oxc_semantic::{IsGlobalReference, Scoping, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType, Span};
 use serde_json::Value as JsonValue;
 
-fn span_text<'s>(source: &'s str, s: Span) -> &'s str {
+fn span_text(source: &str, s: Span) -> &str {
     &source[s.start as usize..s.end as usize]
 }
 
@@ -620,26 +620,23 @@ fn ctx_user_names(semantic: &Semantic<'_>, scoping: &Scoping, span: Span) -> Vec
                 if !span_within(span, call.span) {
                     continue;
                 }
-                if let Expression::StaticMemberExpression(sme) = &call.callee {
-                    if let Expression::Identifier(id) = &sme.object {
-                        if is_ctx_receiver(id) {
-                            push_unique(&mut out, &id.name);
-                        }
-                    }
+                if let Expression::StaticMemberExpression(sme) = &call.callee
+                    && let Expression::Identifier(id) = &sme.object
+                    && is_ctx_receiver(id)
+                {
+                    push_unique(&mut out, &id.name);
                 }
             }
             AstKind::AssignmentExpression(ae) => {
                 if !span_within(span, ae.span) || ae.operator != AssignmentOperator::Assign {
                     continue;
                 }
-                if let AssignmentTarget::StaticMemberExpression(sme) = &ae.left {
-                    if sme.property.name.as_str() == "fillStyle" {
-                        if let Expression::Identifier(id) = &sme.object {
-                            if is_ctx_receiver(id) {
-                                push_unique(&mut out, &id.name);
-                            }
-                        }
-                    }
+                if let AssignmentTarget::StaticMemberExpression(sme) = &ae.left
+                    && sme.property.name.as_str() == "fillStyle"
+                    && let Expression::Identifier(id) = &sme.object
+                    && is_ctx_receiver(id)
+                {
+                    push_unique(&mut out, &id.name);
                 }
             }
             _ => {}
@@ -811,10 +808,10 @@ fn build_site(
                 if !span_within(loop_span, ue.span) {
                     continue;
                 }
-                if let SimpleAssignmentTarget::ComputedMemberExpression(cme) = &ue.argument {
-                    if matches!(&cme.object, Expression::Identifier(_)) {
-                        return no("`++`/`--` on an array element unsupported");
-                    }
+                if let SimpleAssignmentTarget::ComputedMemberExpression(cme) = &ue.argument
+                    && matches!(&cme.object, Expression::Identifier(_))
+                {
+                    return no("`++`/`--` on an array element unsupported");
                 }
             }
             _ => {}
@@ -861,7 +858,7 @@ fn build_site(
             )
         })
         .collect();
-    edits.sort_by(|a, b| b.0.cmp(&a.0));
+    edits.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (s, e, txt) in edits {
         row_body.replace_range(s..e, &txt);
     }
@@ -910,10 +907,10 @@ fn function_decl_span(semantic: &Semantic<'_>, decl: Span) -> Option<Span> {
         if f.r#type != FunctionType::FunctionDeclaration {
             continue;
         }
-        if let Some(id) = &f.id {
-            if id.span == decl {
-                return Some(node.span());
-            }
+        if let Some(id) = &f.id
+            && id.span == decl
+        {
+            return Some(node.span());
         }
     }
     None
@@ -1166,7 +1163,7 @@ fn build_wrapper(site: &LoopSite) -> Option<(String, Option<String>)> {
     let args_part = if irobj
         .get("args")
         .and_then(|v| v.as_array())
-        .map_or(true, |a| a.is_empty())
+        .is_none_or(|a| a.is_empty())
     {
         String::new()
     } else {

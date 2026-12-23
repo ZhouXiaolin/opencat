@@ -159,18 +159,16 @@ impl BrowserHarness {
             &self.session_id,
             "execute/async",
             json!({
-                "script": format!(
-                    r#"
+                "script": r#"
                     const userScript = arguments[0];
                     const done = arguments[arguments.length - 1];
-                    (async () => {{
+                    (async () => {
                         // eslint-disable-next-line no-eval
                         return eval(userScript);
-                    }})()
-                      .then((v) => done({{ ok: true, value: v === undefined ? null : JSON.stringify(v) }}))
-                      .catch((err) => done({{ ok: false, error: String(err && (err.stack || err.message) || err) }}));
-                    "#
-                ),
+                    })()
+                      .then((v) => done({ ok: true, value: v === undefined ? null : JSON.stringify(v) }))
+                      .catch((err) => done({ ok: false, error: String(err && (err.stack || err.message) || err) }));
+                    "#,
                 "args": [script],
             }),
         )
@@ -401,7 +399,7 @@ fn decode_hex_rgba(hex: &str, expected_len: usize) -> Result<Vec<u8>> {
     }
 
     let mut rgba = Vec::with_capacity(expected_len);
-    for pair in hex.as_bytes().chunks_exact(2) {
+    for pair in hex.as_bytes().as_chunks::<2>().0.iter() {
         let high = hex_nibble(pair[0])?;
         let low = hex_nibble(pair[1])?;
         rgba.push((high << 4) | low);

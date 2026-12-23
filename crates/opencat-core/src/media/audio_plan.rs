@@ -154,11 +154,11 @@ fn find_scene_timing_in_node(node: &Node, scene_id: &str, ctx: &FrameCtx) -> Opt
             }
             let bounds = tl.segment_frame_bounds(ctx);
             for (index, segment) in tl.segments().iter().enumerate() {
-                if let TimelineSegment::Scene { scene, .. } = segment {
-                    if scene.style_ref().id == scene_id {
-                        let start = bounds[index];
-                        return Some((start, bounds[index + 1].saturating_sub(start)));
-                    }
+                if let TimelineSegment::Scene { scene, .. } = segment
+                    && scene.style_ref().id == scene_id
+                {
+                    let start = bounds[index];
+                    return Some((start, bounds[index + 1].saturating_sub(start)));
                 }
             }
             None

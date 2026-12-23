@@ -229,10 +229,8 @@ fn subject_split_possible(
                     return false;
                 }
             }
-            Component::Class(name) => {
-                if !classes.contains(name.0.as_ref()) {
-                    return false;
-                }
+            Component::Class(name) if !classes.contains(name.0.as_ref()) => {
+                return false;
             }
             _ => {}
         }
@@ -349,7 +347,7 @@ fn compound_matches_parts(
         Component::Combinator(Combinator::PseudoElement) => true,
         Component::LocalName(name) => {
             let n: &str = name.lower_name.as_ref();
-            info.tags.iter().any(|t| *t == n)
+            info.tags.contains(&n)
         }
         Component::ID(id) => info.id == id.0.as_ref(),
         Component::Class(name) => info.classes.contains(name.0.as_ref()),

@@ -5,7 +5,7 @@ use four_cc::FourCC;
 use thiserror::Error;
 
 use crate::{
-    buffer_util::{pad_to_multiple_of_four, Base128Error, BufExt, SafeBuf, TruncatedError},
+    buffer_util::{pad_to_multiple_of_four, Base128Error, BufExt, TruncatedError},
     checksum::{calculate_checksum, set_checksum_adjustment, ChecksumError},
     glyf_decoder::{decode_glyf_table, GlyfDecoderError},
     ttf_header::TableRecord,
@@ -52,7 +52,6 @@ impl Woff2TableDirectory {
             let complete_entry = TableDirectoryEntry {
                 transformed: entry.transformed,
                 tag: entry.tag,
-                dest_length: entry.orig_length,
                 src_length,
                 src_offset,
             };
@@ -79,8 +78,7 @@ impl Woff2TableDirectory {
         assert_eq!(out_buffer.len() & 3, 0);
         let num_tables = self.tables.len();
         let mut ttf_tables = Vec::with_capacity(num_tables);
-        let mut tables_iter = self.tables.iter();
-        while let Some(&table) = tables_iter.next() {
+        for &table in &self.tables {
             match table.tag {
                 GLYF_TAG => {
                     // The spec wants `loca` right after `glyf`, but browsers (OTS + the reference
@@ -169,8 +167,6 @@ impl Woff2TableDirectory {
 pub struct TableDirectoryEntry {
     pub transformed: bool,
     pub tag: FourCC,
-    /// The original length of the table (before any transformations)
-    pub dest_length: u32,
     /// The length of the table in the decompressed table data
     pub src_length: u32,
     /// The starting offset of the table in the decompressed table data

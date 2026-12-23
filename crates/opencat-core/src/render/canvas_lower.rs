@@ -107,7 +107,7 @@ pub fn render_draw_script(
                 execute_script_runtime_effect(ctx, command, &item.hidden_subtree, &mut state)?;
             }
             other => {
-                lower_canvas_op(&mut ctx.builder, other, &mut state)?;
+                lower_canvas_op(ctx.builder, other, &mut state)?;
             }
         }
     }

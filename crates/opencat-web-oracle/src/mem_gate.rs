@@ -73,12 +73,11 @@ fn session_rss_mb(pids: &BTreeSet<i32>) -> u64 {
     let page_bytes = 4096u64;
     let mut total = 0u64;
     for pid in pids {
-        if let Ok(statm) = fs::read_to_string(format!("/proc/{pid}/statm")) {
-            if let Some(resident) = statm.split_whitespace().nth(1) {
-                if let Ok(pages) = resident.parse::<u64>() {
-                    total += pages * page_bytes;
-                }
-            }
+        if let Ok(statm) = fs::read_to_string(format!("/proc/{pid}/statm"))
+            && let Some(resident) = statm.split_whitespace().nth(1)
+            && let Ok(pages) = resident.parse::<u64>()
+        {
+            total += pages * page_bytes;
         }
     }
     total / (1024 * 1024)
@@ -104,16 +103,14 @@ async fn watch(
     let rss_cap = gate_session_rss_cap_mb();
     loop {
         tokio::time::sleep(POLL_INTERVAL).await;
-        if let Some(avail) = mem_available_mb() {
-            if avail < min_avail {
-                eprintln!(
-                    "[mem-gate] MemAvailable {avail}MB < {min_avail}MB — killing session chrome tree {:?}",
-                    pids
-                );
-                kill_tree(&pids);
-                abort_reason.store(1, Ordering::SeqCst);
-                return "system available memory below floor";
-            }
+        if let Some(avail) = mem_available_mb() && avail < min_avail {
+            eprintln!(
+                "[mem-gate] MemAvailable {avail}MB < {min_avail}MB — killing session chrome tree {:?}",
+                pids
+            );
+            kill_tree(&pids);
+            abort_reason.store(1, Ordering::SeqCst);
+            return "system available memory below floor";
         }
         let rss = session_rss_mb(&pids);
         if rss > rss_cap {

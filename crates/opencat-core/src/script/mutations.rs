@@ -390,7 +390,7 @@ impl NodeStyleMutations {
             }
             if let Some(v) = self.justify_content {
                 use taffy::prelude::JustifyContent as TaffyJustifyContent;
-                t.justify_content = Some(match v {
+                t.justify_content = match v {
                     crate::style::JustifyContent::Start => TaffyJustifyContent::START,
                     crate::style::JustifyContent::Center => TaffyJustifyContent::CENTER,
                     crate::style::JustifyContent::End => TaffyJustifyContent::END,
@@ -398,16 +398,16 @@ impl NodeStyleMutations {
                     crate::style::JustifyContent::Around => TaffyJustifyContent::SPACE_AROUND,
                     crate::style::JustifyContent::Evenly => TaffyJustifyContent::SPACE_EVENLY,
                     crate::style::JustifyContent::Stretch => TaffyJustifyContent::STRETCH,
-                });
+                };
             }
             if let Some(v) = self.align_items {
-                t.align_items = Some(match v {
+                t.align_items = match v {
                     crate::style::AlignItems::Start => TaffyAlignItems::START,
                     crate::style::AlignItems::Center => TaffyAlignItems::CENTER,
                     crate::style::AlignItems::End => TaffyAlignItems::END,
                     crate::style::AlignItems::Baseline => TaffyAlignItems::BASELINE,
                     crate::style::AlignItems::Stretch => TaffyAlignItems::STRETCH,
-                });
+                };
             }
             if let Some(v) = self.gap {
                 t.gap = taffy::geometry::Size {

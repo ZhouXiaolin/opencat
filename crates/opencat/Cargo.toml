@@ -32,5 +32,5 @@ name = "opencat-frames"
 path = "src/bin/opencat-frames.rs"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
-rodio = "0.22.2"
+rodio = "0.23.0"
 

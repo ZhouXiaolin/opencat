@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 opencat-core = { path = "../opencat-core" }
-glow = "0.13.1"
+glow = "0.18.0"
 fontdb = "0.23.0"
 anyhow.workspace = true
 flume.workspace = true
@@ -34,14 +34,14 @@ num_cpus = "1.17.0"
 dirs = "7.0.0"
 
 imagesize = "=0.15.0"
-nom-exif = "=3.8.0"
+nom-exif = "=3.8.1"
 
-ffmpeg-next = "9.0.0"
-v8 = { version = "152.2.0", features = ["use_custom_libcxx"] }
+ffmpeg-next = "9.1.0"
+v8 = { version = "158.1.0", features = ["use_custom_libcxx"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "socks"] }
-tokio = { version = "1.53.2", features = ["rt-multi-thread", "fs"] }
-pollster = "1.0.1"
-wgpu = "30.0.1"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "fs"] }
+pollster = "1.0.3"
+wgpu = "31.0.1"
 ash = "0.38"
 
 [target.'cfg(unix)'.dependencies]
@@ -49,7 +49,7 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 khronos-egl = { version = "6", features = ["dynamic"] }
-skia-safe = { version = "0.153.3", features = [
+skia-safe = { version = "0.159.0", features = [
     "binary-cache",
     "embed-icudtl",
     "pdf",
@@ -70,18 +70,18 @@ skia-safe = { version = "0.153.3", features = [
 cocoa = "0.27.0"
 foreign-types = "0.5.0"
 metal = "0.33.0"
-skia-safe = { version = "0.153.3", features = ["ganesh", "metal", "binary-cache"] }
+skia-safe = { version = "0.159.0", features = ["ganesh", "metal", "binary-cache"] }
 core-graphics-types = "0.2.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-skia-safe = { version = "0.153.3", features = [
+skia-safe = { version = "0.159.0", features = [
     "binary-cache",
     "ganesh",
     "pdf",
     "textlayout",
     "vulkan",
 ] }
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_OpenGL",

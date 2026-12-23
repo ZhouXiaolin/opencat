@@ -34,7 +34,7 @@ pub fn transform(source: &str) -> Result<Transformed> {
         bail!("ESM 解析失败: {first} @ {}", diag_loc(source, &first));
     }
     let mut program = parsed.program;
-    let ast = AstBuilder::new(&allocator);
+    let ast = AstBuilder::from_counter(&allocator, program.next_node_id);
     let mut requires: Vec<String> = Vec::new();
     let mut trailer: Vec<(String, String)> = Vec::new();
     let mut kept: Vec<Statement<'_>> = Vec::new();
@@ -44,7 +44,7 @@ pub fn transform(source: &str) -> Result<Transformed> {
         match stmt {
             Statement::ImportDeclaration(mut imp) => {
                 let imp = imp.take_in(&ast.allocator());
-                let spec = imp.source.value.as_str();
+                let spec = module_spec(&imp.source, source, imp.span)?;
                 requires.push(spec.to_string());
                 for binding in import_bindings(&ast, spec, imp.specifiers) {
                     kept.push(binding);
@@ -117,7 +117,7 @@ pub fn transform(source: &str) -> Result<Transformed> {
             }
             Statement::ExportFromDeclaration(mut ef) => {
                 let ef = ef.take_in(&ast.allocator());
-                let spec = ef.source.value.as_str();
+                let spec = module_spec(&ef.source, source, ef.span)?;
                 requires.push(spec.to_string());
                 for spec_item in ef.specifiers {
                     let local = export_name(&spec_item.local, source)?;
@@ -132,7 +132,7 @@ pub fn transform(source: &str) -> Result<Transformed> {
             }
             Statement::ExportAllDeclaration(mut ea) => {
                 let ea = ea.take_in(&ast.allocator());
-                let spec = ea.source.value.as_str();
+                let spec = module_spec(&ea.source, source, ea.span)?;
                 requires.push(spec.to_string());
                 let exports_expr = Expression::new_static_member_expression(
                     SPAN,
@@ -198,6 +198,19 @@ impl<'a> Visit<'a> for TlaFinder {
         }
         walk::walk_for_of_statement(self, it);
     }
+}
+
+fn module_spec<'a>(
+    literal: &oxc_ast::ast::StringLiteral<'a>,
+    source: &str,
+    span: Span,
+) -> Result<&'a str> {
+    literal.value.as_str().ok_or_else(|| {
+        anyhow::anyhow!(
+            "ESM 降级: 模块说明符含孤立代理项 @ {}",
+            span_loc(source, span)
+        )
+    })
 }
 
 fn import_bindings<'a>(

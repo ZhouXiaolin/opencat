@@ -459,6 +459,7 @@ impl WgpuStreamExecutor {
                 label: Some("opencat-wgpu-stream"),
                 required_features: want_features,
                 required_limits: device_limits,
+                default_queue: Default::default(),
                 experimental_features: Default::default(),
                 memory_hints: Default::default(),
                 trace: Default::default(),
@@ -557,6 +558,7 @@ fn create_out_texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -811,9 +813,10 @@ fn execute_stream(
                     .get("size")
                     .and_then(Value::as_u64)
                     .ok_or_else(|| anyhow!("BUFFER_CREATE: 缺 size: {v}"))?;
-                let usage = BufferUsages::from_bits_truncate(
+                let usage = BufferUsages::from_bits_truncate(wgpu::wgt::BufferUsagesBits([
                     v.get("usage").and_then(Value::as_u64).unwrap_or(0) as u32,
-                ) | BufferUsages::COPY_DST;
+                    0,
+                ])) | BufferUsages::COPY_DST;
                 let buffer = rt.device.create_buffer(&BufferDescriptor {
                     label: None,
                     size: size.max(4),
@@ -846,6 +849,7 @@ fn execute_stream(
                         v.get("usage").and_then(Value::as_u64).unwrap_or(0) as u32,
                     ) | TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 res.textures.insert(handle, texture);
                 res.kind_of.insert(handle, Kind::Texture);
@@ -907,7 +911,10 @@ fn execute_stream(
                     entries.push(BindGroupLayoutEntry {
                         binding: field_u32(e, "binding")?,
                         visibility: wgpu::ShaderStages::from_bits_truncate(
-                            e.get("visibility").and_then(Value::as_u64).unwrap_or(0) as u32,
+                            wgpu::wgt::ShaderStagesBits([
+                                e.get("visibility").and_then(Value::as_u64).unwrap_or(0) as u32,
+                                0,
+                            ]),
                         ),
                         ty: binding_type_of(e)?,
                         count: None,
@@ -3590,6 +3597,7 @@ fn view_desc_of(v: &Value) -> Result<TextureViewDescriptor<'_>> {
         mip_level_count: u32_opt(v.get("mipLevelCount")),
         base_array_layer: v.get("baseArrayLayer").and_then(Value::as_u64).unwrap_or(0) as u32,
         array_layer_count: u32_opt(v.get("arrayLayerCount")),
+        swizzle: Default::default(),
     })
 }
 

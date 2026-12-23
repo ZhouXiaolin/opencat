@@ -924,7 +924,7 @@ fn readback_sync(
             height as i32,
             glow::RGBA,
             glow::UNSIGNED_BYTE,
-            glow::PixelPackData::Slice(&mut rgba),
+            glow::PixelPackData::Slice(Some(rgba.as_mut_slice())),
         );
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
     }
@@ -1421,7 +1421,7 @@ impl<'a> Replay<'a> {
                                 0,
                                 format as u32,
                                 ty as u32,
-                                data.as_deref(),
+                                glow::PixelUnpackData::Slice(data.as_deref()),
                             );
                             if level == 0 {
                                 gl.tex_parameter_i32(
@@ -1600,7 +1600,7 @@ impl<'a> Replay<'a> {
                             0,
                             format as u32,
                             ty as u32,
-                            data.as_deref(),
+                            glow::PixelUnpackData::Slice(data.as_deref()),
                         );
                     }
                     gl_opcode::TEX_SUB_IMAGE_2D => {
@@ -1648,7 +1648,7 @@ impl<'a> Replay<'a> {
                             format as u32,
                             ty as u32,
                             if has_data != 0 {
-                                glow::PixelUnpackData::Slice(data.as_deref().unwrap_or(&[]))
+                                glow::PixelUnpackData::Slice(data.as_deref())
                             } else {
                                 glow::PixelUnpackData::BufferOffset(0)
                             },
@@ -1784,7 +1784,7 @@ impl<'a> Replay<'a> {
                             format as u32,
                             ty as u32,
                             if has_data != 0 {
-                                glow::PixelUnpackData::Slice(data.as_deref().unwrap_or(&[]))
+                                glow::PixelUnpackData::Slice(data.as_deref())
                             } else {
                                 glow::PixelUnpackData::BufferOffset(0)
                             },
@@ -1958,7 +1958,7 @@ impl<'a> Replay<'a> {
                                 1,
                                 glow::RGBA,
                                 glow::UNSIGNED_BYTE,
-                                glow::PixelPackData::Slice(&mut px),
+                                glow::PixelPackData::Slice(Some(&mut px[..])),
                             );
                             eprintln!(
                                 "       glError after draw = {:?} center={px:?}",

@@ -168,7 +168,7 @@ engine 消费 `RenderFrame`，并将合成像素交给编码器。
   WebGL/GLES 语义校验参数：无效参数返回错误，不崩驱动（桌面 GL
   直调路径已退役，PMREM 在 WGL 上段错误的教训）。来源唯一：动态
   加载（`OC_ANGLE_DIR` 指向 ANGLE 目录；仓库预编译件在
-  `tools/angle-linux`，Docker 镜像直接 COPY）。静态 mozangle
+  `tools/angle-linux` 与 `tools/angle-mac`，Docker 镜像直接 COPY）。静态 mozangle
   （D3D11）已退出离线渲染路径。
 - **wgpu**：wgpu op stream 的执行后端（`gpu/wgpu_executor.rs`）。
   opcode 到 wgpu crate 一对一映射；render pass 命令录到 PASS_END
@@ -361,18 +361,12 @@ terminate 池再重建——宁杀勿猜（stale worker 会把完成计数永久
 
 - **opencat-web-oracle**：对拍 harness 与 headless 渲染入口
   （`bin/opencat-web-render.rs`）。静态服务设 COOP/COEP（SAB 可用）。
-- **原始 HTML 对齐**：`scripts/regression-gate.sh` 从 `REF_ROOT` 指定的
-  `hyperframes-launches` 目录读取 `k3-promo`、`vfx-heygen-combined` 和
-  `inspector-launch` 的 `index.html`，并与各自的 SWGL 录像比较。
-  仓库内 `examples/` 还包含作者工程，经构建后的 `dist/index.html` 走同一
-  HTML 入口。
-- **scripts**：`walksheet.sh`（全语料逐例 walk_sheet）、
-  `render-guard.sh`、`dist-full-align.sh`。
-- SWGL 参考为 MP4。全片用 k3diff 与 FFmpeg SSIM 比较。检查重构时，两次
-  engine 渲染使用同一输入、设备和编码参数。定位单帧像素差时，优先使用
-  PNG，以排除 H.264 编码带来的差异。
-- 唯一存留的对齐数据文档：`docs/html-align/
-  VULKAN-SWEEP-PROFILE-2026-11-15.md`。
+- **渲染对比**：`scripts/render-compare.py` 枚举 `hyperframes-launches` 中
+  的项目，先用原始 HyperFrames CLI 渲染，再用 `opencat` CLI 渲染，最后
+  对两者视频计算全片 MAE、PSNR 与 SSIM。比较按参考视频尺寸与帧率归一化，
+  并截取较短帧数；结果写入 `out/render-compare/`。
+- 检查重构时，两次 engine 渲染使用同一输入、设备和编码参数。定位单帧
+  像素差时，优先使用 PNG，以排除 H.264 编码带来的差异。
 
 ## 7. 设计不变量
 

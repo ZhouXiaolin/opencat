@@ -6,7 +6,9 @@
 # feature 组合算出 key，然后从 SKIA_BINARIES_URL 指定的地址取包。
 #
 # 本脚本把官方包下载到本地缓存目录，SKIA_BINARIES_URL 指向本地：
-#   file:///home/solaren/skia-binaries/skia-binaries-{key}.tar.gz
+#   file:///path/to/opencat/tools/skia-binaries/skia-binaries-{key}.tar.gz
+# 例如在仓库根目录构建：
+#   SKIA_BINARIES_URL="file://$PWD/tools/skia-binaries/skia-binaries-{key}.tar.gz" cargo build --release
 #
 # 用法：
 #   tools/skia-binaries/fetch.sh                # 拉 engine 当前 feature 组合的包
@@ -19,12 +21,12 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CACHE="${SKIA_BINARIES_CACHE:-$HOME/skia-binaries}"
-TAG="${SKIA_BINARIES_TAG:-0.153.3}"
+CACHE="${SKIA_BINARIES_CACHE:-$DIR}"
+TAG="${SKIA_BINARIES_TAG:-0.159.0}"
 REPO="https://github.com/rust-skia/skia-binaries/releases/download"
 
 # engine 当前 Linux feature 组合对应的 key（见 crates/opencat-engine/Cargo.toml）。
-DEFAULT_KEY="b7f043e0b1e2a850e702-x86_64-unknown-linux-gnu-egl-ganesh-gl-jpegd-jpege-pdf-skottie-svg-textlayout-vulkan-wayland-webpd-webpe-x11"
+DEFAULT_KEY="3efd44b091e3bab76a56-x86_64-unknown-linux-gnu-egl-ganesh-gl-jpegd-jpege-pdf-skottie-svg-textlayout-vulkan-wayland-webpd-webpe-x11"
 KEY="${1:-$DEFAULT_KEY}"
 
 mkdir -p "$CACHE"

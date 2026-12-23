@@ -6,7 +6,7 @@ use std::rc::Rc;
 use anyhow::Result;
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::tree_builder::{
-    ElemName, ElementFlags, NextParserState, NodeOrText, QuirksMode, TreeSink,
+    ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink,
 };
 use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName, parse_document};
 use serde_json::{Value, json};
@@ -284,10 +284,6 @@ impl TreeSink for OpenCtHtmlSink {
             kid.borrow_mut().parent = Some(Rc::downgrade(new_parent));
             new_parent.borrow_mut().children.push(kid);
         }
-    }
-
-    fn complete_script(&self, _node: &Handle) -> NextParserState {
-        NextParserState::Continue
     }
 }
 

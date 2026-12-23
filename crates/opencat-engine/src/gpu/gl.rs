@@ -92,7 +92,7 @@ pub fn create_texture_rgba8(gl: &glow::Context, width: u32, height: u32) -> Opti
             0,
             glow::RGBA,
             glow::UNSIGNED_BYTE,
-            None,
+            glow::PixelUnpackData::Slice(None),
         );
         gl.tex_parameter_i32(
             glow::TEXTURE_2D,

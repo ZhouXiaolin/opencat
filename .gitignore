@@ -14,7 +14,7 @@ __pycache__/
 .commandcode/
 .cache/
 .opencat/
-# 本地草稿：k3diff/对比输出（~200M）、agent 任务记录、临时探针文件
+# 本地草稿：对比输出、agent 任务记录、临时探针文件
 /build/
 /.pi/
 /json/
@@ -26,6 +26,10 @@ tools/angle-linux/libEGL.so
 tools/angle-linux/libGLESv2.so
 tools/angle-linux/libvk_swiftshader.so
 tools/angle-linux/libvulkan.so.1
+
+# ANGLE macOS 运行时（取自 Electron 发行包，与 angle-linux 同源）。
+# 二进制不入库——文件保留在本地 tools/angle-mac。
+tools/angle-mac/*.dylib
 
 # 大体积素材不入库（Solaren：先不上传）——文件保留在本地磁盘，源头可从参考仓库重拷。
 # 参考仓库（组合源码 + swgl 参考视频）：/Users/solaren/Projects/hyperframes-launches
@@ -110,7 +114,7 @@ node_modules/
 node_modules
 
 # 示例 bundle（构建产物：gsap/three 段体积大，渲染前用
-# scripts/build-example-bundle.mjs 或 vite 插件现生成）
+# vite 插件现生成）
 examples/*/dist/
 examples/dist/
 
@@ -156,6 +160,8 @@ docs/g2-align/
 
 # 预编译包由 docker/fetch-prebuilt.sh 下载，不入库
 docker/prebuilt/
+# Skia 预编译包缓存在 tools/skia-binaries/，大二进制不入库
+tools/skia-binaries/*.tar.gz
 
 # 引擎本地缓存（字体 vendor + CDN 快照），按工程显式忽略
 examples/omp-reduction/.oc-cache/

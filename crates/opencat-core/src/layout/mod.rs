@@ -629,7 +629,7 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
             style.display = taffy::prelude::Display::Flex;
             style.flex_direction = taffy::prelude::FlexDirection::Row;
             style.flex_wrap = taffy::prelude::FlexWrap::NoWrap;
-            style.align_items = Some(taffy::prelude::AlignItems::START);
+            style.align_items = taffy::prelude::AlignItems::START;
         }
         return style;
     }
@@ -683,7 +683,9 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
                     crate::style::GridAutoRows::Fr => TrackSizingFunction::from_fr(1.0_f32),
                 }]
             }),
-            justify_items: layout.justify_items.map(map_align_items_to_justify_items),
+            justify_items: layout
+                .justify_items
+                .map_or(taffy::prelude::AlignItems::NORMAL, map_align_items_to_justify_items),
             grid_column: resolve_grid_axis_placement(layout.col_start, layout.col_end),
             grid_row: resolve_grid_axis_placement(layout.row_start, layout.row_end),
             max_size: taffy::geometry::Size {
@@ -734,14 +736,16 @@ fn taffy_style_for_element(element: &ElementNode) -> Style {
                 bottom: taffy::style::LengthPercentage::length(layout.padding_bottom),
             },
             flex_direction: map_flex_direction(Some(layout.flex_direction)),
-            justify_content: Some(map_justify(layout.justify_content)),
-            align_items: Some(map_align(layout.align_items)),
+            justify_content: map_justify(layout.justify_content),
+            align_items: map_align(layout.align_items),
             gap: taffy::geometry::Size {
                 width: taffy::style::LengthPercentage::length(layout.gap_x.unwrap_or(layout.gap)),
                 height: taffy::style::LengthPercentage::length(layout.gap_y.unwrap_or(layout.gap)),
             },
             flex_wrap: map_flex_wrap(layout.flex_wrap),
-            align_content: layout.align_content.map(map_align_content),
+            align_content: layout
+                .align_content
+                .map_or(TaffyAlignContent::NORMAL, map_align_content),
             ..base_style(element)
         },
         ElementKind::Text(_) => Style {

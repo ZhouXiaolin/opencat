@@ -256,55 +256,57 @@ fn map_overflow(k: &lightningcss::properties::overflow::OverflowKeyword) -> taff
     }
 }
 
-fn map_justify_content(v: &JustifyContent) -> Option<TaffyJustifyContent> {
+fn map_justify_content(v: &JustifyContent) -> TaffyJustifyContent {
     match v {
-        JustifyContent::Normal => None,
-        JustifyContent::ContentDistribution(d) => Some(match d {
+        JustifyContent::Normal => TaffyJustifyContent::NORMAL,
+        JustifyContent::ContentDistribution(d) => match d {
             ContentDistribution::SpaceBetween => TaffyJustifyContent::SPACE_BETWEEN,
             ContentDistribution::SpaceAround => TaffyJustifyContent::SPACE_AROUND,
             ContentDistribution::SpaceEvenly => TaffyJustifyContent::SPACE_EVENLY,
             ContentDistribution::Stretch => TaffyJustifyContent::STRETCH,
-        }),
-        JustifyContent::ContentPosition { value, .. } => Some(TaffyJustifyContent {
+        },
+        JustifyContent::ContentPosition { value, .. } => TaffyJustifyContent {
             keyword: content_keyword(value),
             safety: AlignmentSafety::Unsafe,
-        }),
-        _ => None,
+        },
+        _ => TaffyJustifyContent::NORMAL,
     }
 }
 
-fn map_align_content(v: &AlignContent) -> Option<TaffyAlignContent> {
+fn map_align_content(v: &AlignContent) -> TaffyAlignContent {
     match v {
-        AlignContent::Normal => None,
-        AlignContent::ContentDistribution(d) => Some(match d {
+        AlignContent::Normal => TaffyAlignContent::NORMAL,
+        AlignContent::ContentDistribution(d) => match d {
             ContentDistribution::SpaceBetween => TaffyAlignContent::SPACE_BETWEEN,
             ContentDistribution::SpaceAround => TaffyAlignContent::SPACE_AROUND,
             ContentDistribution::SpaceEvenly => TaffyAlignContent::SPACE_EVENLY,
             ContentDistribution::Stretch => TaffyAlignContent::STRETCH,
-        }),
-        AlignContent::ContentPosition { value, .. } => Some(TaffyAlignContent {
+        },
+        AlignContent::ContentPosition { value, .. } => TaffyAlignContent {
             keyword: content_keyword(value),
             safety: AlignmentSafety::Unsafe,
-        }),
-        _ => None,
+        },
+        _ => TaffyAlignContent::NORMAL,
     }
 }
 
-fn map_align_items(v: &AlignItems) -> Option<TaffyAlignItems> {
+fn map_align_items(v: &AlignItems) -> TaffyAlignItems {
     let keyword = match v {
         AlignItems::Normal | AlignItems::Stretch => AlignItemsKeyword::Stretch,
         AlignItems::BaselinePosition(_) => AlignItemsKeyword::Baseline,
         AlignItems::SelfPosition { value, .. } => {
-            return self_keyword(value).map(|k| TaffyAlignItems {
-                keyword: k,
-                safety: AlignmentSafety::Unsafe,
-            });
+            return self_keyword(value)
+                .map(|k| TaffyAlignItems {
+                    keyword: k,
+                    safety: AlignmentSafety::Unsafe,
+                })
+                .unwrap_or(TaffyAlignItems::NORMAL);
         }
     };
-    Some(TaffyAlignItems {
+    TaffyAlignItems {
         keyword,
         safety: AlignmentSafety::Unsafe,
-    })
+    }
 }
 
 fn map_align_self(v: &AlignSelf) -> Option<TaffyAlignItems> {
@@ -319,15 +321,17 @@ fn map_align_self(v: &AlignSelf) -> Option<TaffyAlignItems> {
     }
 }
 
-fn map_justify_items(v: &JustifyItems) -> Option<TaffyAlignItems> {
+fn map_justify_items(v: &JustifyItems) -> TaffyAlignItems {
     match v {
-        JustifyItems::Normal | JustifyItems::Stretch => Some(TaffyAlignItems::STRETCH),
-        JustifyItems::BaselinePosition(_) => Some(TaffyAlignItems::BASELINE),
-        JustifyItems::SelfPosition { value, .. } => self_keyword(value).map(|k| TaffyAlignItems {
-            keyword: k,
-            safety: AlignmentSafety::Unsafe,
-        }),
-        _ => None,
+        JustifyItems::Normal | JustifyItems::Stretch => TaffyAlignItems::STRETCH,
+        JustifyItems::BaselinePosition(_) => TaffyAlignItems::BASELINE,
+        JustifyItems::SelfPosition { value, .. } => self_keyword(value)
+            .map(|k| TaffyAlignItems {
+                keyword: k,
+                safety: AlignmentSafety::Unsafe,
+            })
+            .unwrap_or(TaffyAlignItems::NORMAL),
+        _ => TaffyAlignItems::NORMAL,
     }
 }
 

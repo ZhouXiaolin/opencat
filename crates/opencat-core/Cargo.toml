@@ -12,7 +12,7 @@ anyhow.workspace = true
 # default-features = false 关掉 import（会拖 image 解码栈）；utils 提供遍历工具。
 # calc feature 会让 CompactLength 内部变成裸指针 tagged pointer（Style 非
 # Send/Sync）。我们的 CSS 求值层已把 calc() 全部化简成字面值，用不到它。
-taffy = { version = "0.14.0", default-features = false, features = [
+taffy = { version = "0.17.0", default-features = false, features = [
     "std",
     "taffy_tree",
     "flexbox",
@@ -26,8 +26,8 @@ serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 ahash = "0.8"
 hashbrown = "0.17"
-kurbo = "0.13.1"
-unicode-segmentation = "1.13"
+kurbo = "0.13.2"
+unicode-segmentation = "1.14"
 # 行内格式化断行（UAX#14，layout::inline），与 cosmic-text 0.19 内部同版本。
 unicode-linebreak = "0.1.5"
 # Version cosmic-text 0.19 pins internally; needed to implement its `Fallback`
@@ -78,7 +78,7 @@ parcel_selectors = "0.28.3"
 # 标准 HTML 解析器（docs/html-align/DESIGN.md：.html 直渲入口）。rcdom 是
 # html5ever 官方参考树构建器：产出的 DOM 树交 parse::html 降级成 DomElement
 # 种子（json 值形态，与 JSX extract 同构，单通道进 JS realm）。
-html5ever = "0.29"
+html5ever = "0.40.1"
 
 [dependencies.tracing]
 version = "0.1"

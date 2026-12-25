@@ -3385,6 +3385,7 @@ dependencies = [
  "clap 4.6.10",
  "dirs",
  "libm",
+ "log",
  "opencat-core",
  "opencat-engine",
  "raw-window-handle",

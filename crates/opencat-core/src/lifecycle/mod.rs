@@ -155,6 +155,7 @@ impl HostInputs {
             base_font_faces: Vec::new(),
             font_fallback_dirs: Vec::new(),
             sans_serif_family: String::new(),
+            monospace_family: String::new(),
             catalog: PreparedResourceCatalog::default(),
             document_fonts: HashMap::new(),
             script_texts: HashMap::new(),
@@ -188,6 +189,15 @@ impl HostInputs {
 
     pub fn sans_serif_family(&self) -> &str {
         &self.sans_serif_family
+    }
+
+    pub fn with_monospace_family(mut self, family: impl Into<String>) -> Self {
+        self.monospace_family = family.into();
+        self
+    }
+
+    pub fn monospace_family(&self) -> &str {
+        &self.monospace_family
     }
 
     pub fn insert_image(
@@ -407,6 +417,20 @@ fn extend_db_with_fallback_dirs(db: fontdb::Database, inputs: &HostInputs) -> fo
         .collect();
     let dir_refs: Vec<&str> = dirs.iter().map(|s| s.as_str()).collect();
     crate::text::push_font_dirs_cached(&mut db, &dir_refs);
+    let mono = inputs.monospace_family();
+    if !mono.is_empty()
+        && db
+            .faces()
+            .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(mono)))
+    {
+        db.set_monospace_family(mono);
+    }
+    if db
+        .faces()
+        .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case("Arial")))
+    {
+        db.set_sans_serif_family("Arial");
+    }
     db
 }
 

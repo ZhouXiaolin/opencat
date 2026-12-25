@@ -101,6 +101,7 @@ pub struct NodeStyleMutations {
     pub transform_css: Option<String>,
     pub transform_origin: Option<crate::style::TransformOrigin>,
     pub perspective: Option<f32>,
+    pub perspective_origin: Option<crate::style::TransformOrigin>,
     pub transform_style_preserve_3d: Option<bool>,
     pub backface_visibility_hidden: Option<bool>,
     pub text_color: Option<ColorToken>,
@@ -161,6 +162,16 @@ impl NodeStyleMutations {
         match parse_transform_origin(value) {
             Some(origin) => {
                 self.transform_origin = Some(origin);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_perspective_origin(&mut self, value: &str) -> bool {
+        match parse_transform_origin(value) {
+            Some(origin) => {
+                self.perspective_origin = Some(origin);
                 true
             }
             None => false,
@@ -539,6 +550,9 @@ impl NodeStyleMutations {
         if let Some(v) = self.perspective {
             style.perspective = Some(v);
         }
+        if let Some(v) = self.perspective_origin {
+            style.perspective_origin = Some(v);
+        }
         if let Some(v) = self.transform_style_preserve_3d {
             style.transform_style_preserve_3d = Some(v);
         }
@@ -552,8 +566,12 @@ impl NodeStyleMutations {
             style.text_px = Some(v);
         }
         if let Some(v) = &self.font_family {
+            let stack = self.font_stack.clone().unwrap_or_else(|| vec![v.clone()]);
             style.font_family = Some(v.clone());
-            style.font_stack = self.font_stack.clone().unwrap_or_else(|| vec![v.clone()]);
+            if let Some(g) = crate::style::GenericFamily::from_stack(&stack) {
+                style.font_generic = Some(g);
+            }
+            style.font_stack = stack;
         }
         if let Some(v) = self.font_weight {
             style.font_weight = Some(v);
@@ -744,13 +762,21 @@ fn apply_bg_position_to_layers(style: &mut crate::style::NodeStyle, css: &str) {
         }
     }
     let px_pair = [pos_px[0].unwrap_or(0.0), pos_px[1].unwrap_or(0.0)];
+    let parts = [[pos[0], px_pair[0]], [pos[1], px_pair[1]]];
+    style.bg_position = Some(parts);
+    style.bg_position_list = vec![parts];
     for layer in &mut style.background_layers {
         if let crate::style::BackgroundFill::Image { image } = layer {
-            image.position = [0, 1].map(|i| [pos[i], pos_px[i].unwrap_or(0.0)]);
+            image.position = parts;
             continue;
         }
         if let crate::style::BackgroundFill::ArbitraryGradient { gradient } = layer
             && let crate::style::ArbitraryGradient::LinearGradient {
+                position,
+                position_px,
+                ..
+            }
+            | crate::style::ArbitraryGradient::RadialGradient {
                 position,
                 position_px,
                 ..

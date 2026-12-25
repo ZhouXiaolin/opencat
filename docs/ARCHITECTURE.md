@@ -340,7 +340,7 @@ TA 的写落行私有缓冲，写不出本次执行——TA 实为只读面。
 一次 eval 多帧复用（按 bundle.key 缓存）。
 
 **诊断开关**：路由决定打一行日志（`isolate` / `degraded` /
-`explain`），`OC_OMP_ROUTE=0` 静音；`OC_OMP_TRACE=1` 挂计时；
+`explain`），仅 `OC_OMP_ROUTE=1` 或设置 `OC_DEBUG_OMP` 时输出；`OC_OMP_TRACE=1` 挂计时；
 `OC_OMP_DISABLE=1` 全关走串行。
 
 ### 5.3 确定性三保证

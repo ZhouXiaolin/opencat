@@ -38,6 +38,35 @@ fn cache_file_name(url: &str) -> String {
     name
 }
 
+fn global_oc_cache_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    if home.is_empty() {
+        return None;
+    }
+    Some(
+        PathBuf::from(home)
+            .join(".opencat")
+            .join("cache")
+            .join("oc-cache"),
+    )
+}
+
+fn cache_read_candidates(base_dir: &Path, rel: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(g) = global_oc_cache_dir() {
+        out.push(g.join(rel));
+    }
+    out.push(base_dir.join(rel));
+    out
+}
+
+fn cache_write_dir(base_dir: &Path, sub: &str) -> PathBuf {
+    match global_oc_cache_dir() {
+        Some(g) => g.join(sub),
+        None => base_dir.join(".oc-cache").join(sub),
+    }
+}
+
 fn fetch_remote_text(base_dir: &Path, url: &str) -> Result<String> {
     let (_, bytes) = fetch_remote_bytes(base_dir, url)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -47,13 +76,15 @@ pub(crate) fn fetch_remote_bytes(base_dir: &Path, url: &str) -> Result<(PathBuf,
     let rel = Path::new(".oc-cache")
         .join("net")
         .join(cache_file_name(url));
-    let path = base_dir.join(&rel);
-    if let Ok(bytes) = std::fs::read(&path) {
-        return Ok((rel, bytes));
+    for path in cache_read_candidates(base_dir, &rel) {
+        if let Ok(bytes) = std::fs::read(&path) {
+            return Ok((rel, bytes));
+        }
     }
-    let dir = base_dir.join(".oc-cache").join("net");
+    let dir = cache_write_dir(base_dir, "net");
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("html: failed to create cache dir {}", dir.display()))?;
+    let path = dir.join(cache_file_name(url));
     let client = build_http_client("html: failed to build http client")?;
     let rt = build_preload_runtime("html remote resources")?;
     let mut last: Option<anyhow::Error> = None;
@@ -181,7 +212,7 @@ fn css_font_faces(
 ) -> Result<(Vec<FontFaceAsset>, Vec<String>)> {
     let sheet = opencat_core::css::CssStylesheet::parse(css)?;
     let declared: Vec<String> = sheet.font_faces.iter().map(|f| f.family.clone()).collect();
-    let mut out: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
+    let mut out: Vec<FontFaceAsset> = Vec::new();
     for face in &sheet.font_faces {
         let Some(url) = face.urls.iter().find(|u| {
             let lower = u.split(['?', '#']).next().unwrap_or(u).to_ascii_lowercase();
@@ -211,15 +242,14 @@ fn css_font_faces(
             .to_ascii_lowercase()
             .ends_with(".woff2");
         let (rel, bytes) = if is_woff2 {
-            let dir = base_dir.join(".oc-cache").join("fonts");
             let name = format!(
                 "woff2-{}.ttf",
                 cache_file_name(url.split(['?', '#']).next().unwrap_or(url))
             );
             let cache_rel = PathBuf::from(".oc-cache/fonts").join(&name);
-            let cache_path = dir.join(&name);
-            let cached = std::fs::read(&cache_path)
-                .ok()
+            let cached = cache_read_candidates(base_dir, &cache_rel)
+                .into_iter()
+                .find_map(|p| std::fs::read(&p).ok())
                 .filter(|b| !b.starts_with(b"wOF2"));
             if let Some(cached) = cached {
                 (cache_rel, cached)
@@ -229,6 +259,8 @@ fn css_font_faces(
                     eprintln!("html: @font-face `{}` woff2 解码失败，跳过", face.family);
                     continue;
                 }
+                let dir = cache_write_dir(base_dir, "fonts");
+                let cache_path = dir.join(&name);
                 if let Err(err) =
                     std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&cache_path, &decoded))
                 {
@@ -257,12 +289,9 @@ fn css_font_faces(
     Ok((sorted, declared))
 }
 
-fn append_default_html_fonts(
-    base_dir: &Path,
-    css: &str,
-    mut faces: Vec<(String, PathBuf, Vec<u8>)>,
-    declared: &[String],
-) -> Vec<(String, PathBuf, Vec<u8>)> {
+fn append_default_html_fonts(css: &str, mut faces: Vec<FontFaceAsset>, declared: &[String]) -> Vec<FontFaceAsset> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = home.join(".opencat").join("cache").join("html-fonts");
     for face in crate::fonts::html_default_font_faces() {
         let family = face.family;
         if declared.iter().any(|d| d.eq_ignore_ascii_case(family)) {
@@ -271,18 +300,15 @@ fn append_default_html_fonts(
         if !css.contains(family) {
             continue;
         }
-        let dir = base_dir.join(".oc-cache").join("fonts");
         let path = dir.join(face.file);
         if !path.exists()
-            && let Err(err) =
+            && let Err(_) =
                 std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, face.bytes))
         {
-            eprintln!("html: 默认字体 `{family}` 缓存失败，跳过：{err:#}");
             continue;
         }
-        let rel = PathBuf::from(".oc-cache/fonts").join(face.file);
-        if faces.iter().all(|(_, p, _)| *p != rel) {
-            faces.push((family.to_string(), rel, face.bytes.to_vec()));
+        if faces.iter().all(|(_, p, _)| *p != path) {
+            faces.push((family.to_string(), path, face.bytes.to_vec()));
         }
     }
     faces
@@ -330,7 +356,7 @@ pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Resul
     let imported = expand_css_imports(base, &css_text)?;
     css_text.push_str(&imported);
     let (css_fonts, declared_families) = css_font_faces(base, &css_text)?;
-    let css_fonts = append_default_html_fonts(base, &css_text, css_fonts, &declared_families);
+    let css_fonts = append_default_html_fonts(&css_text, css_fonts, &declared_families);
 
     let seed = json!({
         "meta": meta,
@@ -981,7 +1007,7 @@ closest: function (sel) { return document.querySelector(sel); } });\n",
     driver.push_str("        var __ocNow = function () { return (globalThis.ctx && globalThis.ctx.current ? globalThis.ctx.current.time : 0); };\n");
     driver.push_str("        var __ocPlayAct = function (tl, at, id) {\n");
     driver.push_str("            try { tl.play(); } catch (error) {}\n");
-    driver.push_str("            try { var late = __ocNow() - at; if (late > 0.0001 && typeof tl.seek === 'function') { var __ocFps = 30; var __ocC = globalThis.ctx && globalThis.ctx.current; if (__ocC && __ocC.time > 0 && __ocC.frame > 0) { var __ocR = Math.round(__ocC.frame / __ocC.time); if (__ocR > 0) __ocFps = __ocR; } var __ocW = Math.min(8, Math.floor(late * __ocFps)); for (var __ocK = __ocW; __ocK >= 1; __ocK--) tl.seek(Math.max(0, late - __ocK / __ocFps), false); tl.seek(late, false); tl.seek(late - 0.0001, true); tl.seek(late, false); } } catch (error) { if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') __ocStderr('[seek-err] ' + id + ' :: ' + (error && (error.stack || error.message || String(error)))); }\n");
+    driver.push_str("            try { var late = __ocNow() - at; if (typeof tl.seek === 'function') { if (late <= 0.0001) { tl.seek(Math.max(late, 0.0001), false); tl.seek(Math.max(late, 0), true); } else { var __ocFps = 30; var __ocC = globalThis.ctx && globalThis.ctx.current; if (__ocC && __ocC.time > 0 && __ocC.frame > 0) { var __ocR = Math.round(__ocC.frame / __ocC.time); if (__ocR > 0) __ocFps = __ocR; } var __ocW = Math.min(8, Math.floor(late * __ocFps)); for (var __ocK = __ocW; __ocK >= 1; __ocK--) tl.seek(Math.max(0, late - __ocK / __ocFps), false); tl.seek(late, false); tl.seek(late - 0.0001, true); tl.seek(late, false); } } } catch (error) { if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') __ocStderr('[seek-err] ' + id + ' :: ' + (error && (error.stack || error.message || String(error)))); }\n");
     driver.push_str("            if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') { var __ocLate = __ocNow() - at; __ocStderr('[act-play] ' + id + ' now=' + __ocNow().toFixed(3) + ' late=' + __ocLate.toFixed(3) + ' tltime=' + (typeof tl.time === 'function' ? tl.time().toFixed(3) : '?')); }\n");
     driver.push_str("        };\n");
     driver.push_str("        for (var id in reg) {\n");
@@ -989,7 +1015,7 @@ closest: function (sel) { return document.querySelector(sel); } });\n",
     driver.push_str("            var tl = reg[id];\n");
     driver.push_str("            if (!tl || typeof tl.play !== 'function') continue;\n");
     driver.push_str("            var at = Number(offs[id]) || 0;\n");
-    driver.push_str("            if (at > 0 && __ocNow() < at) continue;\n");
+    driver.push_str("            if (at > 0 && __ocNow() < at - 1e-6) continue;\n");
     driver.push_str("            played[id] = true;\n");
     driver.push_str("            if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') __ocStderr('[act] ' + id + ' at=' + at + ' now=' + __ocNow().toFixed(3));\n");
     driver.push_str("            __ocPlayAct(tl, at, id);\n");

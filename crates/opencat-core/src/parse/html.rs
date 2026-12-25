@@ -1642,6 +1642,28 @@ fn xml_escape(text: &str, attr: bool) -> String {
 }
 
 
+fn harvest_declaration_vars(
+    matched: &[crate::css::AppliedDeclaration],
+    vars: &mut HashMap<String, String>,
+) {
+    use crate::css::literal_text;
+    use lightningcss::properties::Property;
+    use lightningcss::properties::custom::CustomPropertyName;
+
+    let eval_ctx = crate::css::EvalContext::default();
+    for applied in matched {
+        if let Property::Custom(custom) = &applied.property
+            && let CustomPropertyName::Custom(name) = &custom.name
+            && let Some(text) = literal_text(&custom.value, &eval_ctx)
+        {
+            vars.insert(
+                name.0.trim_start_matches("--").to_string(),
+                text.trim().to_string(),
+            );
+        }
+    }
+}
+
 fn is_svg_paint_property(prop: &lightningcss::properties::Property<'static>) -> bool {
     use lightningcss::properties::PropertyId;
     use lightningcss::traits::ToCss;
@@ -1694,9 +1716,28 @@ pub(crate) fn inject_markup_paint(
     sheet: &crate::css::CssStylesheet,
     host_ancestors: &[HostAncestor],
 ) -> String {
-    use crate::css::{SelectorContext, SelectorNode, match_rules_ctx};
+    use crate::css::{SelectorContext, SelectorNode, literal_text, match_rules_ctx};
     use lightningcss::printer::PrinterOptions;
     use lightningcss::properties::PropertyId;
+
+    let needs_vars = sheet.has_custom_props;
+    let mut vars: HashMap<String, String> = HashMap::new();
+    if needs_vars {
+        let eval_ctx = crate::css::EvalContext::default();
+        for (key, tokens) in &sheet.root_vars {
+            if let Some(text) = literal_text(tokens, &eval_ctx) {
+                vars.insert(key.clone(), text.trim().to_string());
+            }
+        }
+        for (tag, id, class, attrs) in host_ancestors.iter().rev() {
+            let ctx = SelectorContext {
+                subject_attrs: attrs,
+                ..SelectorContext::default()
+            };
+            let matched = match_rules_ctx(sheet, class, id, tag, &ctx);
+            harvest_declaration_vars(&matched, &mut vars);
+        }
+    }
 
     let mut out = String::with_capacity(markup.len() + 128);
     let mut ancestors: Vec<HostAncestor> = host_ancestors.to_vec();
@@ -1835,11 +1876,20 @@ pub(crate) fn inject_markup_paint(
                 })
                 .unwrap_or_default();
             let mut decls = String::new();
-            for applied in match_rules_ctx(sheet, &class, &id, &tag_lower, &ctx) {
+            let matched = match_rules_ctx(sheet, &class, &id, &tag_lower, &ctx);
+            if needs_vars {
+                harvest_declaration_vars(&matched, &mut vars);
+            }
+            for applied in &matched {
                 if !is_svg_paint_property(&applied.property) {
                     continue;
                 }
-                if at_root && matches!(applied.property.property_id(), PropertyId::Opacity) {
+                if at_root
+                    && matches!(
+                        applied.property.property_id(),
+                        PropertyId::Opacity | PropertyId::Filter(..)
+                    )
+                {
                     continue;
                 }
                 if let Ok(css) = applied
@@ -1852,7 +1902,13 @@ pub(crate) fn inject_markup_paint(
                             continue;
                         }
                     }
-                    decls.push_str(&css);
+                    if needs_vars {
+                        decls.push_str(&crate::render::svg::substitute_var_refs(
+                            &css, &vars, 0,
+                        ));
+                    } else {
+                        decls.push_str(&css);
+                    }
                     decls.push(';');
                 }
             }

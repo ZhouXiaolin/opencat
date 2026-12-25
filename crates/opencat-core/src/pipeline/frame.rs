@@ -466,7 +466,7 @@ fn collect_generated_image_refs(
     }
 }
 
-fn gpu_stream_has_draw_call(ops: &[u8]) -> bool {
+pub(crate) fn gpu_stream_has_draw_call(ops: &[u8]) -> bool {
     use crate::ir::gpu_stream::gl_opcode::{self, PAYLOAD_LEN};
     let mut o = 0usize;
     while o < ops.len() {

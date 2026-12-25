@@ -413,6 +413,17 @@ pub(crate) fn execute_draw_op(
             state.ctm *= kurbo::Affine::new([m[0], m[1], m[3], m[4], m[6], m[7]]);
             b.push(DrawOp::Concat { matrix: *matrix });
         }
+        DrawOp::SetMatrix44 { m } => {
+            state.ctm = kurbo::Affine::new([
+                m[0] as f64,
+                m[1] as f64,
+                m[4] as f64,
+                m[5] as f64,
+                m[12] as f64,
+                m[13] as f64,
+            ]);
+            b.push(DrawOp::SetMatrix44 { m: *m });
+        }
 
         DrawOp::SetFillStyle { color } => {
             state.fill_color = *color;

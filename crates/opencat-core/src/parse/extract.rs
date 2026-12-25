@@ -56,8 +56,9 @@ pub fn from_extract(
     }
     doc.audio = tree_audio_from_extract(extract)?;
 
-    let tree = serde_json::from_value::<Vec<DomElement>>(Value::Array(tree.clone()))
+    let mut tree = serde_json::from_value::<Vec<DomElement>>(Value::Array(tree.clone()))
         .map_err(|e| anyhow::anyhow!("html extract: bad `tree`: {e}"))?;
+    crate::parse::dom::normalize_runtime_breaks(&mut tree);
     match tree.len() {
         0 => {}
         1 => doc.root = Some(tree.into_iter().next().expect("len == 1")),

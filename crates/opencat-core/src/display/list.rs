@@ -34,6 +34,7 @@ pub struct DisplayTransform {
     pub origin: crate::style::TransformOrigin,
     pub local_m4: Option<crate::geom::Mat4>,
     pub perspective: Option<f32>,
+    pub perspective_origin: crate::style::TransformOrigin,
     pub preserve_3d: bool,
     pub backface_hidden: bool,
     pub rotation_m4: Option<crate::geom::Mat4>,
@@ -81,6 +82,15 @@ pub struct TextDisplayItem {
     pub pad_right: f32,
     pub pad_bottom: f32,
     pub inline_bg: bool,
+    pub border_ring: Option<TextBorderRing>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TextBorderRing {
+    pub widths: [f32; 4],
+    pub colors: [Option<crate::style::ColorToken>; 4],
+    pub style: Option<crate::style::BorderStyle>,
+    pub radius: crate::style::BorderRadius,
 }
 
 #[derive(Clone, Debug)]

@@ -28,6 +28,7 @@ pub struct ScriptRealm<C: JsContext> {
     apply_sync: bool,
     document_base: Option<String>,
     pending_gpu: Option<crate::ir::GpuSection>,
+    last_gpu_drawn: HashMap<String, crate::script::recorder::GpuStreamRecord>,
     svg_filters: Option<std::sync::Arc<HashMap<String, (f32, f32)>>>,
 }
 
@@ -45,6 +46,7 @@ impl<C: JsContext> ScriptRealm<C> {
             apply_sync: false,
             document_base: None,
             pending_gpu: None,
+            last_gpu_drawn: HashMap::new(),
             svg_filters: None,
         })
     }
@@ -423,6 +425,13 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
         });
     }
 
+    fn push_computed_style(&mut self, id: &str, style: &crate::style::NodeStyle) {
+        if self.ensure_runtime().is_err() {
+            return;
+        }
+        self.ctx.with_store_mut(|s| s.push_computed_style(id, style));
+    }
+
     fn text_leaf_ranges(&mut self, id: &str) -> Vec<(Vec<String>, usize, usize)> {
         self.ctx.with_store_mut(|s| s.text_leaf_ranges(id))
     }
@@ -430,7 +439,29 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
 
 impl<C: JsContext> ScriptRealm<C> {
     fn export_gpu_streams(&mut self) -> Result<Option<crate::ir::GpuSection>> {
-        let streams = self.ctx.with_store_mut(|s| s.take_gpu_streams());
+        let mut streams = self.ctx.with_store_mut(|s| s.take_gpu_streams());
+        for stream in &streams {
+            if crate::pipeline::frame::gpu_stream_has_draw_call(&stream.ops) {
+                self.last_gpu_drawn
+                    .insert(stream.target_id.clone(), stream.clone());
+            }
+        }
+        let present: std::collections::HashSet<String> =
+            streams.iter().map(|s| s.target_id.clone()).collect();
+        for stream in streams.iter_mut() {
+            if !crate::pipeline::frame::gpu_stream_has_draw_call(&stream.ops)
+                && let Some(rec) = self.last_gpu_drawn.get(&stream.target_id)
+            {
+                stream.ops = rec.ops.clone();
+                stream.bytes = rec.bytes.clone();
+                stream.byte_ranges = rec.byte_ranges.clone();
+            }
+        }
+        for (target_id, rec) in &self.last_gpu_drawn {
+            if !present.contains(target_id) {
+                streams.push(rec.clone());
+            }
+        }
         if streams.is_empty() {
             return Ok(None);
         }

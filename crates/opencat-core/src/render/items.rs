@@ -724,6 +724,9 @@ pub(crate) fn paint_background_box(
                 BackgroundFill::ArbitraryGradient {
                     gradient: ArbitraryGradient::LinearGradient { bg_repeat, .. },
                 } => bg_repeat.unwrap_or([true, true]),
+                BackgroundFill::ArbitraryGradient {
+                    gradient: ArbitraryGradient::RadialGradient { bg_repeat, .. },
+                } => bg_repeat.unwrap_or([true, true]),
                 _ => [true, true],
             };
             let (tw, th) = (tile.width() as f32, tile.height() as f32);
@@ -1071,12 +1074,20 @@ pub(crate) fn rect4_xywh(x: f32, y: f32, w: f32, h: f32) -> Rect4 {
 }
 
 pub fn render_svg(ctx: &mut RenderCtx, item: &SvgDisplayItem) -> Result<(), RenderError> {
-    let tree = match &item.inline {
-        Some(markup) => crate::render::svg::load_tree_markup(markup),
-        None => ctx
-            .catalog
-            .svg(&crate::ir::asset_id::asset_id_for_svg(&item.src))
-            .and_then(|doc| doc.tree()),
+    let (tree, root_markup) = match &item.inline {
+        Some(markup) => (crate::render::svg::load_tree_markup(markup), markup.clone()),
+        None => {
+            let doc = ctx
+                .catalog
+                .svg(&crate::ir::asset_id::asset_id_for_svg(&item.src))
+                .cloned();
+            let tree = doc.as_ref().and_then(|doc| doc.tree());
+            let markup = doc.map_or_else(
+                || std::sync::Arc::from(String::new()),
+                |doc| doc.markup().into(),
+            );
+            (tree, markup)
+        }
     };
     let Some(tree) = tree else {
         return Err(RenderError::MissingResource(match &item.inline {
@@ -1095,6 +1106,7 @@ pub fn render_svg(ctx: &mut RenderCtx, item: &SvgDisplayItem) -> Result<(), Rend
             height: b.height() as f32,
         },
         item.clip_overflow,
+        &root_markup,
     );
     Ok(())
 }

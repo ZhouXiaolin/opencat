@@ -440,53 +440,45 @@ fn is_backfacing(space: Space3, transform: &DisplayTransform) -> bool {
     if !transform.backface_hidden {
         return false;
     }
-    let Some(rotation) = transform.rotation_m4 else {
-        return false;
+    let normal = match transform.rotation_m4 {
+        Some(rotation) => space.abs.mul(&rotation),
+        None => space.abs,
     };
-    let normal = space.abs.mul(&rotation);
     normal.0[10] <= 0.0
 }
 
 fn enter_node_space(ctx: &mut RenderCtx, transform: &DisplayTransform) -> Space3 {
     let parent = ctx.space3;
-    let Some(node) = node_abs(parent, transform) else {
+    let local = crate::display::build::local_m4_always(
+        &transform.transforms,
+        transform.origin,
+        transform.bounds,
+    );
+    let node = parent
+        .compose(Mat4::translate(
+            transform.translation_x,
+            transform.translation_y,
+            0.0,
+        ))
+        .compose(local);
+    if node.abs == parent.abs {
         return parent;
-    };
-    let Some(node_h) = node.abs_h else {
-        return parent;
-    };
-    let after_translate = parent.compose(Mat4::translate(
-        transform.translation_x,
-        transform.translation_y,
-        0.0,
-    ));
-    let matrix = match after_translate.abs_h {
-        None => node_h,
-        Some(parent_h) => match crate::geom::invert3(parent_h) {
-            Some(inv) => crate::geom::mul3(inv, node_h),
-            None => return parent,
-        },
-    };
-    ctx.builder.push(DrawOp::Concat { matrix });
+    }
+    ctx.builder.push(DrawOp::SetMatrix44 { m: node.abs.0 });
     ctx.space3 = node;
     node
 }
 
-fn child_space(ctx: &mut RenderCtx, node: Space3, transform: &DisplayTransform) -> Space3 {
+fn child_space(node: Space3, transform: &DisplayTransform) -> Space3 {
     let mut space = match transform.perspective {
         Some(distance) if distance > 0.0 => {
-            let projected = node.compose(Mat4::perspective(distance));
-            if let Some(projected_h) = projected.abs_h {
-                let matrix = match node.abs_h {
-                    None => projected_h,
-                    Some(node_h) => match crate::geom::invert3(node_h) {
-                        Some(inv) => crate::geom::mul3(inv, projected_h),
-                        None => node_h,
-                    },
-                };
-                ctx.builder.push(DrawOp::Concat { matrix });
-            }
-            projected
+            let (ox, oy) = transform
+                .perspective_origin
+                .point(transform.bounds.width, transform.bounds.height);
+            let persp = Mat4::translate(ox, oy, 0.0)
+                .mul(&Mat4::perspective(distance))
+                .mul(&Mat4::translate(-ox, -oy, 0.0));
+            node.compose(persp)
         }
         _ => node,
     };
@@ -574,7 +566,7 @@ fn render_reused_subtree(ctx: &mut RenderCtx, node: &DisplayNode) -> Result<(), 
     let parent_space = ctx.space3;
     let apply_frame = begin_node_composite(ctx.builder, &apply_plan);
     let node_space = enter_node_space(ctx, apply_plan.transform);
-    ctx.space3 = child_space(ctx, node_space, apply_plan.transform);
+    ctx.space3 = child_space(node_space, apply_plan.transform);
 
     let has_paint_clip = node.paint_clip.is_some();
     let has_clip = node.clip.is_some();
@@ -625,7 +617,7 @@ fn render_live_subtree(
     let parent_space = ctx.space3;
     let apply_frame = begin_node_composite(ctx.builder, &apply_plan);
     let node_space = enter_node_space(ctx, apply_plan.transform);
-    ctx.space3 = child_space(ctx, node_space, apply_plan.transform);
+    ctx.space3 = child_space(node_space, apply_plan.transform);
 
     if let DisplayItem::Timeline(timeline) = &node.item
         && let Some(ref transition) = timeline.transition
@@ -1017,6 +1009,19 @@ pub(crate) fn apply_transform(builder: &mut DrawOpBuilder, transform: &DisplayTr
             }
             Transform::TranslateZ { .. } => {}
             Transform::TranslateXPercent { .. } | Transform::TranslateYPercent { .. } => {}
+            Transform::Matrix3d { values } => {
+                builder.push(DrawOp::Translate {
+                    x: center_x,
+                    y: center_y,
+                });
+                builder.push(DrawOp::Concat {
+                    matrix: crate::geom::Mat4(values).to_homography3(),
+                });
+                builder.push(DrawOp::Translate {
+                    x: -center_x,
+                    y: -center_y,
+                });
+            }
             Transform::Rotate3 {
                 rotation_x,
                 rotation_y,

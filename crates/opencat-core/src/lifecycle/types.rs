@@ -28,6 +28,7 @@ pub struct HostInputs {
     pub(super) base_font_faces: Vec<Vec<u8>>,
     pub(super) font_fallback_dirs: Vec<std::path::PathBuf>,
     pub(super) sans_serif_family: String,
+    pub(super) monospace_family: String,
     pub(super) catalog: PreparedResourceCatalog,
     pub(super) document_fonts: HashMap<AssetId, Vec<u8>>,
     pub(super) script_texts: HashMap<AssetId, String>,

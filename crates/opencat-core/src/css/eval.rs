@@ -102,14 +102,17 @@ fn resolve_unparsed<V: VarSource + ?Sized>(
     ctx: &EvalContext,
 ) -> Vec<Property<'static>> {
     let Some(literal) = eval_token_list(&unparsed.value, vars, ctx, 0) else {
-        log::warn!(
+        log::debug!(
             "css: {} 无法求值（var 缺失或不可化简），已丢弃",
             unparse_name(unparsed)
         );
         return Vec::new();
     };
     let Some(text) = serialize_tokens(&literal) else {
-        log::warn!("css: {} 含不可序列化 token，已丢弃", unparse_name(unparsed));
+        super::warn_dedup(format!(
+            "css: {} 含不可序列化 token，已丢弃",
+            unparse_name(unparsed)
+        ));
         return Vec::new();
     };
     let leaked: &'static str = Box::leak(text.clone().into_boxed_str());
@@ -120,11 +123,11 @@ fn resolve_unparsed<V: VarSource + ?Sized>(
     ) {
         Ok(typed) => vec![typed],
         Err(_) => {
-            log::warn!(
+            super::warn_dedup(format!(
                 "css: {} 值 {:?} 无法解析，已丢弃",
                 unparse_name(unparsed),
                 text
-            );
+            ));
             Vec::new()
         }
     }

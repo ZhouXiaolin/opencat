@@ -75,7 +75,6 @@ impl DisplayBuildSession {
             &mut stats,
             None,
         )?;
-
         self.root = Some(cached);
         Ok((DisplayTree { root: node }, stats))
     }
@@ -159,6 +158,57 @@ fn refresh_paint_epochs(node: &mut DisplayNode, frame: u64) {
     node.recorded_subtree_fingerprint = display_recorded_subtree_fingerprint(node);
 }
 
+fn stacking_context_breaks(style: &crate::resolve::style::ComputedStyle) -> bool {
+    let layout = &style.layout;
+    let visual = &style.visual;
+    (layout.positioned && layout.z_index != 0)
+        || visual.opacity < 1.0
+        || !visual.transforms.is_empty()
+        || visual.perspective.is_some()
+        || !visual.css_filter.is_empty()
+        || !visual.backdrop_filter.is_empty()
+        || visual.backdrop_blur_sigma.is_some()
+        || visual.isolate
+        || visual.mask_image.is_some()
+        || visual.clip_path.is_some()
+        || visual.blend_mode != crate::canvas::paint::BlendMode::SrcOver
+}
+
+fn paints_own_box(element: &ElementNode) -> bool {
+    if !matches!(element.kind, ElementKind::Div(_)) {
+        return true;
+    }
+    let visual = &element.style.visual;
+    visual.fill.is_some()
+        || !visual.background.is_empty()
+        || !visual.box_shadow.is_empty()
+        || !visual.inset_shadow.is_empty()
+        || visual.border_width.is_some()
+        || visual.border_top_width.is_some()
+        || visual.border_right_width.is_some()
+        || visual.border_bottom_width.is_some()
+        || visual.border_left_width.is_some()
+}
+
+fn ordering_z(element: &ElementNode) -> i32 {
+    let own = element.style.layout.z_index;
+    if stacking_context_breaks(&element.style) || paints_own_box(element) {
+        return own;
+    }
+    let mut best = own;
+    fn walk(element: &ElementNode, best: &mut i32) {
+        for child in element.children.iter() {
+            if stacking_context_breaks(&child.style) || paints_own_box(child) {
+                *best = (*best).max(child.style.layout.z_index);
+            } else {
+                walk(child, best);
+            }
+        }
+    }
+    walk(element, &mut best);
+    best
+}
+
 fn patch_cached_subtree_apply<'a>(
     mut cached: CachedDisplayNode,
     element: &'a ElementNode,
@@ -178,7 +228,7 @@ fn patch_cached_subtree_apply<'a>(
         .iter()
         .zip(layout.children.iter())
         .collect();
-    child_pairs.sort_by_key(|(child, _)| child.style.layout.z_index);
+    child_pairs.sort_by_key(|(child, _)| ordering_z(child));
     let mut built_children: Vec<DisplayNode> = Vec::with_capacity(child_pairs.len());
     let mut cached_children: Vec<CachedDisplayNode> = Vec::with_capacity(child_pairs.len());
 
@@ -235,7 +285,13 @@ fn update_or_build<'a>(
 
         stats.apply_only_nodes += entry.node_count;
         let entry = cached.expect("just checked Some");
-        let patched = patch_cached_subtree_apply(entry, element, layout, frame_ctx, None);
+        let patched = patch_cached_subtree_apply(
+            entry,
+            element,
+            layout,
+            frame_ctx,
+            None,
+        );
         return Ok((patched.node.clone(), patched));
     }
 
@@ -262,7 +318,7 @@ fn update_or_build<'a>(
         .iter()
         .zip(layout.children.iter())
         .collect();
-    child_pairs.sort_by_key(|(child, _)| child.style.layout.z_index);
+    child_pairs.sort_by_key(|(child, _)| ordering_z(child));
 
     let mut built_children: Vec<DisplayNode> = Vec::with_capacity(child_pairs.len());
     let mut cached_children_next: Vec<CachedDisplayNode> = Vec::with_capacity(child_pairs.len());
@@ -336,11 +392,20 @@ pub(crate) fn local_m4(
                 | Transform::RotateXDeg { .. }
                 | Transform::RotateYDeg { .. }
                 | Transform::Rotate3 { .. }
-        )
+        ) || matches!(t, Transform::Matrix3d { values } if Mat4(*values).is_3d())
     });
     if !has_3d {
         return None;
     }
+    Some(local_m4_always(transforms, origin, bounds))
+}
+
+pub(crate) fn local_m4_always(
+    transforms: &[crate::style::Transform],
+    origin: crate::style::TransformOrigin,
+    bounds: DisplayRect,
+) -> Mat4 {
+    use crate::style::Transform;
 
     let mut m = Mat4::IDENTITY;
     let (ox, oy) = origin.point(bounds.width, bounds.height);
@@ -369,9 +434,10 @@ pub(crate) fn local_m4(
                 rotation_y,
                 perspective,
             } => Mat4::rotate3(rotation_x, rotation_y, perspective),
+            Transform::Matrix3d { values } => Mat4(values),
         });
     }
-    Some(pivot.mul(&m).mul(&unpivot))
+    pivot.mul(&m).mul(&unpivot)
 }
 
 pub(crate) fn rotation_m4(
@@ -552,6 +618,7 @@ fn assemble_display_node(
                     bounds,
                 ),
                 perspective: element.style.visual.perspective,
+                perspective_origin: element.style.visual.perspective_origin,
                 preserve_3d: element.style.visual.transform_style_preserve_3d,
                 backface_hidden: element.style.visual.backface_visibility_hidden,
             }
@@ -802,6 +869,7 @@ fn append_list_marker(element: &ElementNode, node: &mut DisplayNode, ordinal: u3
                     pad_right: 0.0,
                     pad_bottom: 0.0,
                     inline_bg: false,
+                    border_ring: None,
                 }),
             )
         }
@@ -833,6 +901,7 @@ fn append_list_marker(element: &ElementNode, node: &mut DisplayNode, ordinal: u3
             origin: Default::default(),
             local_m4: None,
             perspective: None,
+            perspective_origin: Default::default(),
             preserve_3d: false,
             backface_hidden: false,
             rotation_m4: None,
@@ -986,6 +1055,7 @@ fn display_item_for_node(
                 pad_bottom: element.style.layout.padding_bottom,
                 inline_bg: element.style.layout.inline_level
                     && !element.style.layout.inline_atomic,
+                border_ring: text_border_ring(element),
             })
         }
         ElementKind::Bitmap(bitmap) => DisplayItem::Bitmap(BitmapDisplayItem {
@@ -1040,6 +1110,31 @@ fn display_item_for_node(
             clip_overflow: !element.style.visual.overflow_visible,
         }),
     }
+}
+
+fn text_border_ring(element: &ElementNode) -> Option<crate::display::list::TextBorderRing> {
+    let visual = &element.style.visual;
+    let uniform = visual.border_width.unwrap_or(0.0);
+    let widths = [
+        visual.border_top_width.unwrap_or(uniform),
+        visual.border_right_width.unwrap_or(uniform),
+        visual.border_bottom_width.unwrap_or(uniform),
+        visual.border_left_width.unwrap_or(uniform),
+    ];
+    if widths.iter().all(|w| *w <= 0.0) {
+        return None;
+    }
+    Some(crate::display::list::TextBorderRing {
+        widths,
+        colors: [
+            visual.border_top_color,
+            visual.border_right_color,
+            visual.border_bottom_color,
+            visual.border_left_color,
+        ],
+        style: visual.border_style,
+        radius: visual.border_radius.clone(),
+    })
 }
 
 fn conservative_text_visual_expansion(

@@ -141,6 +141,7 @@ fn opcode_constants(ts: &mut String) {
         ("ROTATE", opcode::ROTATE),
         ("SKEW", opcode::SKEW),
         ("CONCAT", opcode::CONCAT),
+        ("SET_MATRIX_44", opcode::SET_MATRIX_44),
         ("SET_FILL_STYLE", opcode::SET_FILL_STYLE),
         ("SET_STROKE_STYLE", opcode::SET_STROKE_STYLE),
         ("SET_LINE_WIDTH", opcode::SET_LINE_WIDTH),

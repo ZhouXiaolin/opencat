@@ -187,7 +187,10 @@
             if (m) { parts.push({ kind: 'tag', name: m[0].toLowerCase() }); i += m[0].length; }
             for (;;) {
                 var ch = s[i];
-                if (ch === '#') {
+                if (ch === '*') {
+                    parts.push({ kind: 'tag', name: '*' });
+                    i += 1;
+                } else if (ch === '#') {
                     m = /^([\w-]+)/.exec(s.slice(i + 1));
                     if (!m) return null;
                     parts.push({ kind: 'id', name: m[1] }); i += 1 + m[0].length;
@@ -383,7 +386,7 @@
             return !!f2 && nthHits(pos2, f2);
         }
         if (name === 'empty') {
-            var kids = el.__kids || [];
+            var kids = ocKids(el);
             for (var ie = 0; ie < kids.length; ie++) {
                 if (kids[ie].nodeType === 1 || kids[ie].nodeType === 3) return false;
             }
@@ -476,7 +479,7 @@
         for (var i = 0; i < parts.length; i++) {
             var p = parts[i];
             if (p.kind === 'tag') {
-                if (elTag(el) !== p.name) {
+                if (p.name !== '*' && elTag(el) !== p.name) {
                     if (!((p.name === 'html' || p.name === 'body') && el === rootFace)) return false;
                 }
             } else if (p.kind === 'id') {
@@ -543,6 +546,12 @@
         }
     }
 
+    function ocKids(el) {
+        if (!el) return [];
+        if (el.__svgKids !== undefined) return el.__svgKids;
+        return el.__kids || [];
+    }
+
     function walkAll(el, out) {
         var kids = el.__kids || [];
         for (var i = 0; i < kids.length; i++) {
@@ -564,7 +573,7 @@
     function elementSiblings(el) {
         var parent = el.parentNode;
         if (!parent) return [];
-        return (parent.__kids || []).filter(function (k) { return k.nodeType === 1; });
+        return ocKids(parent).filter(function (k) { return k.nodeType === 1; });
     }
 
     function queryAll(roots, sel) {
@@ -680,7 +689,8 @@
             uaTag: tag,
             id: node.attrs.id || nextSynthId(tag),
             className: node.attrs['class'] || '',
-            style: node.attrs['style'] || ''
+            style: node.attrs['style'] || '',
+            __svgTag: String(node.tag),
         };
         var face = createElementFace(payload);
         face.__svgNode = node;
@@ -731,7 +741,47 @@
         }
     }
 
+    function createSvgElementFace(tag) {
+        var tagStr = String(tag == null ? '' : tag) || 'svg';
+        var lower = tagStr.toLowerCase();
+        if (lower === 'svg') {
+            var svgNode = { tag: 'svg', attrs: {}, kids: [] };
+            var payload = {
+                type: 'svg',
+                uaTag: 'svg',
+                id: nextSynthId('svg'),
+                className: '',
+                style: '',
+                __svgTag: 'svg',
+            };
+            var el = createElementFace(payload);
+            el.__svgXml = { tag: '#root', attrs: {}, kids: [svgNode] };
+            el.__svgNode = svgNode;
+            el.__svgRoot = el;
+            el.__svgDirty = true;
+            el.__svgKids = [];
+            nodes[payload.id] = el;
+            attachSvgQueryFaces(el, '');
+            return el;
+        }
+        var xmlNode = { tag: tagStr, attrs: {}, kids: [] };
+        var subPayload = {
+            type: lower,
+            uaTag: tagStr,
+            id: nextSynthId(lower),
+            className: '',
+            style: '',
+            __svgTag: tagStr,
+        };
+        var face = createElementFace(subPayload);
+        face.__svgNode = xmlNode;
+        face.__svgRoot = null;
+        face.__svgKids = [];
+        return face;
+    }
+
     function svgWriteAttr(face, name, value) {
+        if (!face.__svgNode) return;
         var attrs = face.__svgNode.attrs;
         var lower = name.toLowerCase();
         var key = name;
@@ -741,6 +791,7 @@
         if (value === null) delete attrs[key];
         else attrs[key] = value;
         var root = face.__svgRoot;
+        if (!root || !root.__svgXml) return;
         root.__svgDirty = true;
         if (typeof __svg_set_markup === 'function' && root.__payload && root.__payload.id) {
             __svg_set_markup(root.__payload.id, svgInlineFromXml(root.__svgXml));
@@ -753,6 +804,104 @@
             s += kid.text !== undefined ? xmlEscape(kid.text) : xmlSerialize(kid);
         });
         return s;
+    }
+
+    function syncSvgRoot(root) {
+        if (!root || !root.__svgXml) return;
+        root.__svgDirty = true;
+        if (typeof __svg_set_markup === 'function' && root.__payload && root.__payload.id) {
+            __svg_set_markup(root.__payload.id, svgInlineFromXml(root.__svgXml));
+        }
+    }
+
+    function svgRetargetRoot(face, root) {
+        if (!face) return;
+        face.__svgRoot = root;
+        var kids = face.__svgKids;
+        if (kids) {
+            for (var i = 0; i < kids.length; i++) svgRetargetRoot(kids[i], root);
+        }
+    }
+
+    function svgXmlContainer(parent) {
+        if (!parent) return null;
+        if (parent.__svgNode && parent.__svgNode.kids) return parent.__svgNode.kids;
+        var xml = parent.__svgXml;
+        if (!xml || !xml.kids) return null;
+        for (var i = 0; i < xml.kids.length; i++) {
+            if (String(xml.kids[i].tag).toLowerCase() === 'svg' && xml.kids[i].kids) return xml.kids[i].kids;
+        }
+        return null;
+    }
+
+    function svgDetachFace(face) {
+        var node = face.__svgNode;
+        var parent = face.parentNode;
+        if (node && parent) {
+            var xmlKids = svgXmlContainer(parent);
+            if (xmlKids) {
+                var idx = xmlKids.indexOf(node);
+                if (idx >= 0) xmlKids.splice(idx, 1);
+            }
+        }
+        if (parent && parent.__svgKids) {
+            var j = parent.__svgKids.indexOf(face);
+            if (j >= 0) parent.__svgKids.splice(j, 1);
+        }
+    }
+
+    function svgInsertChild(parent, child, index) {
+        if (!child) return child;
+        var kids = parent.__svgKids || (parent.__svgKids = []);
+        var ci = kids.indexOf(child);
+        svgDetachFace(child);
+        var at = (index === undefined || index < 0 || index > kids.length) ? kids.length : index;
+        if (ci >= 0 && ci < at) at -= 1;
+        if (child.__svgNode) {
+            var xmlKids = svgXmlContainer(parent);
+            var refXml = null;
+            for (var ri = at; ri < kids.length; ri++) {
+                if (kids[ri] !== child && kids[ri] && kids[ri].__svgNode) { refXml = kids[ri].__svgNode; break; }
+            }
+            if (xmlKids) {
+                var xmlAt = refXml ? xmlKids.indexOf(refXml) : -1;
+                xmlKids.splice(xmlAt < 0 ? xmlKids.length : xmlAt, 0, child.__svgNode);
+            }
+            kids.splice(at, 0, child);
+            child.parentNode = parent;
+            var root = parent.__svgRoot || parent;
+            svgRetargetRoot(child, root);
+            syncSvgRoot(root);
+            var ocMutIns = globalThis.__ocMutEnqueueChildList;
+            if (ocMutIns) ocMutIns(parent, [child], []);
+            return child;
+        }
+        kids.splice(at, 0, child);
+        child.parentNode = parent;
+        var ocMutIns2 = globalThis.__ocMutEnqueueChildList;
+        if (ocMutIns2) ocMutIns2(parent, [child], []);
+        return child;
+    }
+
+    function svgRemoveChild(parent, child) {
+        if (!child) return child;
+        var root = parent.__svgRoot || parent;
+        if (child.__svgNode) {
+            svgDetachFace(child);
+            child.parentNode = null;
+            svgRetargetRoot(child, null);
+            syncSvgRoot(root);
+        } else if (parent.__svgKids) {
+            var i = parent.__svgKids.indexOf(child);
+            if (i >= 0) {
+                parent.__svgKids.splice(i, 1);
+                child.parentNode = null;
+                syncSvgRoot(root);
+            }
+        }
+        var ocMutRem = globalThis.__ocMutEnqueueChildList;
+        if (ocMutRem) ocMutRem(parent, [], [child]);
+        return child;
     }
 
     function svgStyleDash(prop) {
@@ -954,7 +1103,10 @@
         var hasElement = false;
         var textKids = '';
         el.__kids.forEach(function (k) {
-            if (k.nodeType === 1) hasElement = true;
+            if (k.nodeType === 1) {
+                if (k.__svgNode && !k.__svgXml) return;
+                hasElement = true;
+            }
             else if (k.nodeType === 3) textKids += k.data;
         });
 
@@ -984,6 +1136,7 @@
         };
         el.__kids.forEach(function (k) {
             if (k.nodeType === 3) { run += k.data; return; }
+            if (k.__svgNode && !k.__svgXml) return;
             flush();
             kids.push(serializeNode(k));
         });
@@ -1169,7 +1322,12 @@
             set: function (v) { self.__payload.className = String(v || ''); reportClassChange(self); },
             enumerable: true,
         });
-    Object.defineProperty(this, 'tagName', { get: function () { return elTag(self).toUpperCase(); } });
+    Object.defineProperty(this, 'tagName', {
+        get: function () {
+            if (self.__payload.__svgTag) return self.__payload.__svgTag;
+            return elTag(self).toUpperCase();
+        },
+    });
     this.nodeName = this.tagName;
     Object.defineProperty(this, 'hidden', {
         get: function () { return self.hasAttribute('hidden'); },
@@ -1422,13 +1580,13 @@
             enumerable: true,
         });
         Object.defineProperty(this, 'children', {
-            get: function () { return self.__kids.filter(function (k) { return k.nodeType === 1; }); },
+            get: function () { return ocKids(self).filter(function (k) { return k.nodeType === 1; }); },
         });
         Object.defineProperty(this, 'childNodes', {
-            get: function () { return self.__kids.slice(); },
+            get: function () { return ocKids(self).slice(); },
         });
         Object.defineProperty(this, 'firstChild', {
-            get: function () { return self.__kids.length ? self.__kids[0] : null; },
+            get: function () { var ks = ocKids(self); return ks.length ? ks[0] : null; },
         });
         Object.defineProperty(this, 'outerHTML', {
             get: function () {
@@ -1441,30 +1599,33 @@
             },
         });
         Object.defineProperty(this, 'lastChild', {
-            get: function () { return self.__kids.length ? self.__kids[self.__kids.length - 1] : null; },
+            get: function () { var ks = ocKids(self); return ks.length ? ks[ks.length - 1] : null; },
         });
         Object.defineProperty(this, 'nextSibling', {
             get: function () {
                 var p = self.parentNode;
                 if (!p) return null;
-                var i = p.__kids.indexOf(self);
-                return i >= 0 && i + 1 < p.__kids.length ? p.__kids[i + 1] : null;
+                var ks = ocKids(p);
+                var i = ks.indexOf(self);
+                return i >= 0 && i + 1 < ks.length ? ks[i + 1] : null;
             },
         });
         Object.defineProperty(this, 'previousSibling', {
             get: function () {
                 var p = self.parentNode;
                 if (!p) return null;
-                var i = p.__kids.indexOf(self);
-                return i > 0 ? p.__kids[i - 1] : null;
+                var ks = ocKids(p);
+                var i = ks.indexOf(self);
+                return i > 0 ? ks[i - 1] : null;
             },
         });
         Object.defineProperty(this, 'nextElementSibling', {
             get: function () {
                 var p = self.parentNode;
                 if (!p) return null;
-                for (var i = p.__kids.indexOf(self) + 1; i > 0 && i < p.__kids.length; i++) {
-                    if (p.__kids[i].nodeType === 1) return p.__kids[i];
+                var ks = ocKids(p);
+                for (var i = ks.indexOf(self) + 1; i > 0 && i < ks.length; i++) {
+                    if (ks[i].nodeType === 1) return ks[i];
                 }
                 return null;
             },
@@ -1473,24 +1634,27 @@
             get: function () {
                 var p = self.parentNode;
                 if (!p) return null;
-                for (var i = p.__kids.indexOf(self) - 1; i >= 0; i--) {
-                    if (p.__kids[i].nodeType === 1) return p.__kids[i];
+                var ks = ocKids(p);
+                for (var i = ks.indexOf(self) - 1; i >= 0; i--) {
+                    if (ks[i].nodeType === 1) return ks[i];
                 }
                 return null;
             },
         });
         Object.defineProperty(this, 'firstElementChild', {
             get: function () {
-                for (var i = 0; i < self.__kids.length; i++) {
-                    if (self.__kids[i].nodeType === 1) return self.__kids[i];
+                var ks = ocKids(self);
+                for (var i = 0; i < ks.length; i++) {
+                    if (ks[i].nodeType === 1) return ks[i];
                 }
                 return null;
             },
         });
         Object.defineProperty(this, 'lastElementChild', {
             get: function () {
-                for (var i = self.__kids.length - 1; i >= 0; i--) {
-                    if (self.__kids[i].nodeType === 1) return self.__kids[i];
+                var ks = ocKids(self);
+                for (var i = ks.length - 1; i >= 0; i--) {
+                    if (ks[i].nodeType === 1) return ks[i];
                 }
                 return null;
             },
@@ -1499,7 +1663,7 @@
 
     function detach(child) {
         if (child.parentNode) {
-            var sibs = child.parentNode.__kids;
+            var sibs = ocKids(child.parentNode);
             var i = sibs.indexOf(child);
             if (i >= 0) sibs.splice(i, 1);
         }
@@ -1563,6 +1727,7 @@
             child.__kids = [];
             return child;
         }
+        if (this.__svgKids) return svgInsertChild(this, child, -1);
         detach(child);
         child.parentNode = this;
         this.__kids.push(child);
@@ -1580,6 +1745,10 @@
             kids.forEach(function (k) { self.insertBefore(k, ref); });
             return child;
         }
+        if (this.__svgKids) {
+            var si = this.__svgKids.indexOf(ref);
+            return svgInsertChild(this, child, si < 0 ? -1 : si);
+        }
         detach(child);
         var i = this.__kids.indexOf(ref);
         if (i < 0) { child.parentNode = this; this.__kids.push(child); }
@@ -1590,6 +1759,7 @@
         return child;
     };
     HtmlElement.prototype.removeChild = function (child) {
+        if (this.__svgKids) return svgRemoveChild(this, child);
         var i = this.__kids.indexOf(child);
         if (i >= 0) {
             this.__kids.splice(i, 1);
@@ -1601,6 +1771,13 @@
         return child;
     };
     HtmlElement.prototype.replaceChild = function (nu, old) {
+        if (this.__svgKids) {
+            var arr = this.__svgKids;
+            var ri = arr.indexOf(old);
+            if (ri < 0) return this.appendChild(nu);
+            this.removeChild(old);
+            return this.insertBefore(nu, arr[ri] || null);
+        }
         var i = this.__kids.indexOf(old);
         if (i < 0) return this.appendChild(nu);
         this.removeChild(old);
@@ -1680,8 +1857,20 @@
         else this.__attrs[n] = v;
         if (ocMutAttr) ocMutAttr(this, n, ocOld === null || ocOld === undefined ? null : ocOld);
     };
+    HtmlElement.prototype.setAttributeNS = function (ns, name, value) {
+        this.setAttribute(name, value);
+    };
+    HtmlElement.prototype.getAttributeNS = function (ns, name) {
+        return this.getAttribute(name);
+    };
     HtmlElement.prototype.getAttribute = function (name) {
         var n = String(name).toLowerCase();
+        if (this.__svgNode) {
+            var sattrs = this.__svgNode.attrs || {};
+            for (var sk in sattrs) {
+                if (sk.toLowerCase() === n) return sattrs[sk];
+            }
+        }
         if (n === 'class') return this.__payload.className || null;
         if (n === 'style') return this.__payload.style || null;
         if (n === 'id') return this.__payload.id;
@@ -1738,13 +1927,38 @@
 
     HtmlElement.prototype.insertAdjacentHTML = function (position, html) {
         var pos = String(position == null ? 'beforeend' : position).toLowerCase();
-        var frag = parseFragment(html);
         var self = this;
+        if (self.__svgKids !== undefined || self.__svgNode) {
+            var sTree = parseInlineXml(html);
+            var sKids = sTree.kids || [];
+            var sNodes = [];
+            for (var si2 = 0; si2 < sKids.length; si2++) {
+                if (sKids[si2].tag === '#text') continue;
+                sNodes.push(buildSvgQueryFace(sKids[si2], self));
+            }
+            if (pos === 'beforeend') {
+                sNodes.forEach(function (n) { self.appendChild(n); });
+            } else if (pos === 'afterbegin') {
+                var sfirst = ocKids(self)[0] || null;
+                sNodes.forEach(function (n) { self.insertBefore(n, sfirst); });
+            } else {
+                var sp = self.parentNode;
+                if (!sp) return;
+                if (pos === 'beforebegin') {
+                    sNodes.forEach(function (n) { sp.insertBefore(n, self); });
+                } else {
+                    var sang = self.nextSibling;
+                    sNodes.forEach(function (n) { sp.insertBefore(n, sang); });
+                }
+            }
+            return;
+        }
+        var frag = parseFragment(html);
         var make = function (node) { return materializeFragmentNode(node, null); };
         if (pos === 'beforeend') {
             frag.forEach(function (n) { self.appendChild(make(n)); });
         } else if (pos === 'afterbegin') {
-            var first = self.__kids[0] || null;
+            var first = ocKids(self)[0] || null;
             frag.forEach(function (n) { self.insertBefore(make(n), first); });
         } else if (pos === 'beforebegin' || pos === 'afterend') {
             var p = self.parentNode;
@@ -1763,7 +1977,7 @@
         if (pos === 'beforeend') {
             this.appendChild(el);
         } else if (pos === 'afterbegin') {
-            this.insertBefore(el, this.__kids[0] || null);
+            this.insertBefore(el, ocKids(this)[0] || null);
         } else if (pos === 'beforebegin') {
             if (this.parentNode) this.parentNode.insertBefore(el, this);
             else return null;
@@ -1985,8 +2199,125 @@
         },
     });
 
+    function tfParseNum(v, def) {
+        var n = parseFloat(v);
+        return isFinite(n) ? n : def;
+    }
+    function tfMul(M, N) {
+        return [
+            M[0] * N[0] + M[2] * N[1],
+            M[1] * N[0] + M[3] * N[1],
+            M[0] * N[2] + M[2] * N[3],
+            M[1] * N[2] + M[3] * N[3],
+            M[0] * N[4] + M[2] * N[5] + M[4],
+            M[1] * N[4] + M[3] * N[5] + M[5],
+        ];
+    }
+    function tfMatrixFrom(str) {
+        var m = [1, 0, 0, 1, 0, 0];
+        if (!str) return m;
+        var re = /(matrix|translateX|translateY|translate|scaleX|scaleY|scale|rotate|skewX|skewY)\(([^)]*)\)/g;
+        var match;
+        while ((match = re.exec(str)) !== null) {
+            var name = match[1];
+            var args = match[2]
+                .split(/[\s,]+/)
+                .filter(function (t) { return t.length; })
+                .map(function (t) { return t.replace(/px$/, ''); });
+            var fn = null;
+            if (name === 'matrix') {
+                fn = [
+                    tfParseNum(args[0], 1), tfParseNum(args[1], 0),
+                    tfParseNum(args[2], 0), tfParseNum(args[3], 1),
+                    tfParseNum(args[4], 0), tfParseNum(args[5], 0),
+                ];
+            } else if (name === 'translate') {
+                fn = [1, 0, 0, 1, tfParseNum(args[0], 0), tfParseNum(args[1], 0)];
+            } else if (name === 'translateX') {
+                fn = [1, 0, 0, 1, tfParseNum(args[0], 0), 0];
+            } else if (name === 'translateY') {
+                fn = [1, 0, 0, 1, 0, tfParseNum(args[0], 0)];
+            } else if (name === 'scale') {
+                var s = tfParseNum(args[0], 1);
+                fn = [s, 0, 0, args[1] === undefined ? s : tfParseNum(args[1], s), 0, 0];
+            } else if (name === 'scaleX') {
+                fn = [tfParseNum(args[0], 1), 0, 0, 1, 0, 0];
+            } else if (name === 'scaleY') {
+                fn = [1, 0, 0, tfParseNum(args[0], 1), 0, 0];
+            } else if (name === 'rotate') {
+                var a = (tfParseNum(args[0], 0) * Math.PI) / 180;
+                fn = [Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), 0, 0];
+            } else if (name === 'skewX') {
+                fn = [1, 0, Math.tan((tfParseNum(args[0], 0) * Math.PI) / 180), 1, 0, 0];
+            } else if (name === 'skewY') {
+                fn = [1, Math.tan((tfParseNum(args[0], 0) * Math.PI) / 180), 0, 1, 0, 0];
+            }
+            if (fn) m = tfMul(m, fn);
+        }
+        return m;
+    }
+    function tfOrigin(str, w, h) {
+        var ox = w * 0.5;
+        var oy = h * 0.5;
+        if (str) {
+            var parts = String(str).trim().split(/\s+/);
+            if (parts.length) {
+                if (parts[0].indexOf('%') >= 0) ox = (w * tfParseNum(parts[0], 50)) / 100;
+                else ox = tfParseNum(parts[0], ox);
+                if (parts.length > 1) {
+                    if (parts[1].indexOf('%') >= 0) oy = (h * tfParseNum(parts[1], 50)) / 100;
+                    else oy = tfParseNum(parts[1], oy);
+                }
+            }
+        }
+        return [ox, oy];
+    }
+    function visualBoxOf(el) {
+        var chain = [];
+        for (var cur = el; cur && cur.nodeType === 1; cur = cur.parentNode) chain.push(cur);
+        chain.reverse();
+        var acc = [1, 0, 0, 1, 0, 0];
+        var prev = null;
+        var selfBox = null;
+        for (var i = 0; i < chain.length; i++) {
+            var node = chain[i];
+            var box = boxOf(node);
+            if (!box) continue;
+            var relX = prev ? box.left - prev.left : box.left;
+            var relY = prev ? box.top - prev.top : box.top;
+            var tf = 'none';
+            var origin = '';
+            try {
+                var cs = computedStyleFor(node);
+                tf = String(cs.transform || 'none');
+                origin = String(cs.transformOrigin || '');
+            } catch (e) {}
+            var F = tf === 'none' || !tf ? [1, 0, 0, 1, 0, 0] : tfMatrixFrom(tf);
+            var o = tfOrigin(origin, box.width, box.height);
+            var S = tfMul([1, 0, 0, 1, o[0], o[1]], tfMul(F, [1, 0, 0, 1, -o[0], -o[1]]));
+            acc = tfMul(tfMul(acc, [1, 0, 0, 1, relX, relY]), S);
+            prev = box;
+            if (node === el) selfBox = box;
+        }
+        if (!selfBox) return boxOf(el);
+        var xs = [0, selfBox.width, 0, selfBox.width];
+        var ys = [0, 0, selfBox.height, selfBox.height];
+        var minX = Infinity;
+        var minY = Infinity;
+        var maxX = -Infinity;
+        var maxY = -Infinity;
+        for (var k = 0; k < 4; k++) {
+            var pxx = acc[0] * xs[k] + acc[2] * ys[k] + acc[4];
+            var pyy = acc[1] * xs[k] + acc[3] * ys[k] + acc[5];
+            if (pxx < minX) minX = pxx;
+            if (pxx > maxX) maxX = pxx;
+            if (pyy < minY) minY = pyy;
+            if (pyy > maxY) maxY = pyy;
+        }
+        return { left: minX, top: minY, width: maxX - minX, height: maxY - minY };
+    }
     HtmlElement.prototype.getBoundingClientRect = function () {
-        var b = boxOf(this);
+        var b = visualBoxOf(this);
         return {
             x: b.left, y: b.top, left: b.left, top: b.top,
             right: b.left + b.width, bottom: b.top + b.height,
@@ -2053,18 +2384,56 @@
             return h;
         },
     });
+    function isDisplayNone(el) {
+        try {
+            return String(computedStyleFor(el).display || '') === 'none';
+        } catch (e) {
+            return false;
+        }
+    }
+    function nodeVisualMatrix(el, acc, parentBox) {
+        var box = boxOf(el);
+        var tf = 'none';
+        var origin = '';
+        try {
+            var cs = computedStyleFor(el);
+            tf = String(cs.transform || 'none');
+            origin = String(cs.transformOrigin || '');
+        } catch (e) {}
+        var F = tf === 'none' || !tf ? [1, 0, 0, 1, 0, 0] : tfMatrixFrom(tf);
+        var o = tfOrigin(origin, box.width, box.height);
+        var S = tfMul([1, 0, 0, 1, o[0], o[1]], tfMul(F, [1, 0, 0, 1, -o[0], -o[1]]));
+        return tfMul(tfMul(acc, [1, 0, 0, 1, box.left - parentBox.left, box.top - parentBox.top]), S);
+    }
     function contentExtent(el) {
         var box = boxOf(el);
-        var bottom = box.top + box.height;
-        var right = box.left + box.width;
+        var extent = { bottom: box.height, right: box.width };
+        var stack = [];
         var kids = el.__kids;
         for (var i = 0; kids && i < kids.length; i++) {
-            if (kids[i].nodeType !== 1) continue;
-            var sub = contentExtent(kids[i]);
-            if (sub.bottom > bottom) bottom = sub.bottom;
-            if (sub.right > right) right = sub.right;
+            if (kids[i].nodeType !== 1 || isDisplayNone(kids[i])) continue;
+            stack.push([kids[i], [1, 0, 0, 1, 0, 0], box]);
         }
-        return { bottom: bottom, right: right };
+        while (stack.length) {
+            var entry = stack.pop();
+            var node = entry[0];
+            var m = nodeVisualMatrix(node, entry[1], entry[2]);
+            var nb = boxOf(node);
+            for (var k = 0; k < 4; k++) {
+                var lx = k & 1 ? nb.width : 0;
+                var ly = k & 2 ? nb.height : 0;
+                var py = m[1] * lx + m[3] * ly + m[5];
+                var px = m[0] * lx + m[2] * ly + m[4];
+                if (py > extent.bottom) extent.bottom = py;
+                if (px > extent.right) extent.right = px;
+            }
+            var ck = node.__kids;
+            for (var j = 0; ck && j < ck.length; j++) {
+                if (ck[j].nodeType !== 1 || isDisplayNone(ck[j])) continue;
+                stack.push([ck[j], m, nb]);
+            }
+        }
+        return extent;
     }
     Object.defineProperty(HtmlElement.prototype, 'scrollHeight', {
         get: function () {
@@ -2073,13 +2442,13 @@
             if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') {
                 __ocStderr('[scrollH] id=' + this.__payload.id + ' h=' + box.height.toFixed(1) + ' top=' + box.top.toFixed(1) + ' extBottom=' + ext.bottom.toFixed(1));
             }
-            return Math.max(box.height, ext.bottom - box.top);
+            return Math.max(box.height, ext.bottom);
         },
     });
     Object.defineProperty(HtmlElement.prototype, 'scrollWidth', {
         get: function () {
             var box = boxOf(this);
-            return Math.max(box.width, contentExtent(this).right - box.left);
+            return Math.max(box.width, contentExtent(this).right);
         },
     });
     Object.defineProperty(HtmlElement.prototype, 'offsetParent', {
@@ -2473,6 +2842,10 @@
             return el;
         },
         createElementNS: function (ns, tag) {
+            var nsStr = String(ns == null ? '' : ns);
+            if (nsStr.toLowerCase() === 'http://www.w3.org/2000/svg') {
+                return createSvgElementFace(tag);
+            }
             return this.createElement(tag);
         },
         createTextNode: function (text) { return new HtmlText(text); },
@@ -2628,13 +3001,30 @@
         function svgValue(name) {
             return svgComputedValue(el, name);
         }
+        function usedDim(id, name) {
+            if (typeof __read_layout_box !== 'function') return '';
+            var laid = __read_layout_box(id);
+            if (!laid) return '';
+            var dim = Number(name === 'width' ? laid.width : laid.height);
+            return isFinite(dim) ? dim + 'px' : '';
+        }
         function resolveStyleValue(name) {
             if (id) {
                 var v = readStyle(id, name);
-                if (v !== '') return String(v);
+                if (v !== '') {
+                    var s = String(v);
+                    if ((name === 'width' || name === 'height') && /^\d+(\.\d+)?$/.test(s)) {
+                        return s + 'px';
+                    }
+                    return s;
+                }
             }
             var sv = svgValue(name);
             if (sv !== '') return sv;
+            if (id && (name === 'width' || name === 'height')) {
+                var laid = usedDim(id, name);
+                if (laid !== '') return laid;
+            }
             return Object.prototype.hasOwnProperty.call(defaults, name) ? defaults[name] : '';
         }
         return new Proxy({}, {

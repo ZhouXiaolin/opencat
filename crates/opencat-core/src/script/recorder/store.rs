@@ -88,58 +88,48 @@ fn css_filter_from_value(
 
 
 fn css_transform_string(transforms: &[Transform]) -> String {
-    let mut m = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
-    let mul = |m: [f32; 6], n: [f32; 6]| -> [f32; 6] {
-        [
-            m[0] * n[0] + m[2] * n[1],
-            m[1] * n[0] + m[3] * n[1],
-            m[0] * n[2] + m[2] * n[3],
-            m[1] * n[2] + m[3] * n[3],
-            m[0] * n[4] + m[2] * n[5] + m[4],
-            m[1] * n[4] + m[3] * n[5] + m[5],
-        ]
-    };
+    use crate::geom::Mat4;
+    let mut m = Mat4::IDENTITY;
     for t in transforms {
-        m = match *t {
-            Transform::TranslateX { value } => mul(m, [1.0, 0.0, 0.0, 1.0, value, 0.0]),
-            Transform::TranslateY { value } => mul(m, [1.0, 0.0, 0.0, 1.0, 0.0, value]),
-            Transform::Translate { x, y } => mul(m, [1.0, 0.0, 0.0, 1.0, x, y]),
-            Transform::Scale { value } => mul(m, [value, 0.0, 0.0, value, 0.0, 0.0]),
-            Transform::ScaleX { value } => mul(m, [value, 0.0, 0.0, 1.0, 0.0, 0.0]),
-            Transform::ScaleY { value } => mul(m, [1.0, 0.0, 0.0, value, 0.0, 0.0]),
-            Transform::RotateDeg { value } => {
-                let (sin, cos) = value.to_radians().sin_cos();
-                mul(m, [cos, sin, -sin, cos, 0.0, 0.0])
+        let local = match *t {
+            Transform::TranslateX { value } => Mat4::translate(value, 0.0, 0.0),
+            Transform::TranslateY { value } => Mat4::translate(0.0, value, 0.0),
+            Transform::Translate { x, y } => Mat4::translate(x, y, 0.0),
+            Transform::Scale { value } => Mat4::scale(value, value),
+            Transform::ScaleX { value } => Mat4::scale(value, 1.0),
+            Transform::ScaleY { value } => Mat4::scale(1.0, value),
+            Transform::RotateDeg { value } => Mat4::rotate_z_deg(value),
+            Transform::SkewXDeg { value } => Mat4::skew(value, 0.0),
+            Transform::SkewYDeg { value } => Mat4::skew(0.0, value),
+            Transform::SkewDeg { x, y } => Mat4::skew(x, y),
+            Transform::Rotate3 {
+                rotation_x,
+                rotation_y,
+                perspective,
+            } => Mat4::rotate3(rotation_x, rotation_y, perspective),
+            Transform::TranslateZ { value } => Mat4::translate(0.0, 0.0, value),
+            Transform::RotateXDeg { value } => Mat4::rotate_x_deg(value),
+            Transform::RotateYDeg { value } => Mat4::rotate_y_deg(value),
+            Transform::TranslateXPercent { .. } | Transform::TranslateYPercent { .. } => {
+                Mat4::IDENTITY
             }
-            Transform::SkewXDeg { value } => {
-                mul(m, [1.0, 0.0, value.to_radians().tan(), 1.0, 0.0, 0.0])
-            }
-            Transform::SkewYDeg { value } => {
-                mul(m, [1.0, value.to_radians().tan(), 0.0, 1.0, 0.0, 0.0])
-            }
-            Transform::SkewDeg { x, y } => mul(
-                m,
-                [
-                    1.0,
-                    y.to_radians().tan(),
-                    x.to_radians().tan(),
-                    1.0,
-                    0.0,
-                    0.0,
-                ],
-            ),
-            Transform::Rotate3 { .. }
-            | Transform::TranslateZ { .. }
-            | Transform::RotateXDeg { .. }
-            | Transform::RotateYDeg { .. }
-            | Transform::TranslateXPercent { .. }
-            | Transform::TranslateYPercent { .. } => m,
+            Transform::Matrix3d { values } => Mat4(values),
         };
+        m = m.mul(&local);
     }
-    format!(
-        "matrix({}, {}, {}, {}, {}, {})",
-        m[0], m[1], m[2], m[3], m[4], m[5]
-    )
+    let v = m.0;
+    if m.is_3d() {
+        format!(
+            "matrix3d({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12],
+            v[13], v[14], v[15]
+        )
+    } else {
+        format!(
+            "matrix({}, {}, {}, {}, {}, {})",
+            v[0], v[1], v[4], v[5], v[12], v[13]
+        )
+    }
 }
 
 fn pct_from_value(value: &serde_json::Value) -> Option<f32> {
@@ -301,6 +291,7 @@ fn clip_path_from_value(value: &serde_json::Value) -> Option<Option<ClipPath>> {
 struct StyleStore {
     styles: HashMap<String, std::sync::Arc<NodeStyleMutations>>,
     initial_styles: HashMap<String, HashMap<String, serde_json::Value>>,
+    computed_bg_position: HashMap<String, serde_json::Value>,
     transform_cache: std::cell::RefCell<HashMap<String, (u32, u32, String)>>,
     text_writes: u64,
     persistent: bool,
@@ -592,6 +583,19 @@ impl StyleStore {
                         axis(o.y, o.y_px)
                     )))
                 }
+                "perspectiveOrigin" => {
+                    let o = mutations.perspective_origin.unwrap_or_default();
+                    let axis = |frac: f32, px: f32| match (frac, px) {
+                        (_, 0.0) => format!("{}%", frac * 100.0),
+                        (0.0, _) => format!("{px}px"),
+                        _ => format!("calc({}% + {px}px)", frac * 100.0),
+                    };
+                    Some(json!(format!(
+                        "{} {}",
+                        axis(o.x, o.x_px),
+                        axis(o.y, o.y_px)
+                    )))
+                }
                 "cssText" => None,
                 "filter" => (!mutations.css_filter.is_empty())
                     .then(|| json!(mutations.css_filter.to_css_string())),
@@ -652,9 +656,31 @@ impl StyleStore {
                 return v;
             }
         }
+        if matches!(property, "backgroundPosition" | "background-position") {
+            if let Some(v) = self.computed_bg_position.get(id) {
+                return Some(v.clone());
+            }
+        }
         self.initial_styles
             .get(id)
             .and_then(|props| props.get(property).cloned())
+    }
+
+    fn push_computed_bg_position(&mut self, id: &str, parts: Option<[[f32; 2]; 2]>) {
+        let value = match parts {
+            Some(parts) => {
+                let axis = |p: [f32; 2]| {
+                    if p[1] != 0.0 {
+                        format!("{}% {}px", p[0] * 100.0, p[1])
+                    } else {
+                        format!("{}%", p[0] * 100.0)
+                    }
+                };
+                json!(format!("{} {}", axis(parts[0]), axis(parts[1])))
+            }
+            None => json!(null),
+        };
+        self.computed_bg_position.insert(id.to_string(), value);
     }
 
     fn write_style_value(&mut self, id: &str, property: &str, value: serde_json::Value) {
@@ -665,6 +691,7 @@ impl StyleStore {
             ("transformOrigin" | "svgOrigin", Some(text)) => {
                 Some(self.origin_px_to_fractions(id, text))
             }
+            ("perspectiveOrigin", Some(text)) => Some(self.origin_px_to_fractions(id, text)),
             _ => None,
         };
         let radius_dims = if property == "borderRadius"
@@ -729,6 +756,11 @@ impl StyleStore {
                         y: y as f32,
                         ..Default::default()
                     });
+                }
+            }
+            "perspectiveOrigin" => {
+                if let Some(s) = origin_px.as_deref() {
+                    entry.set_perspective_origin(s);
                 }
             }
             "transform" => {
@@ -1150,6 +1182,9 @@ impl StyleStore {
                     entry.text_shadows = Some(shadows);
                 }
             }
+
+            "gridTemplateColumns" | "gridTemplateRows" | "gridAutoFlow" | "gridAutoColumns"
+            | "gridAutoRows" | "contentVisibility" => {}
 
             _ => {
                 if unknown_key_warn_once(property) {
@@ -1709,6 +1744,10 @@ impl MutationStore {
         self.style.set_initial_style_from_node(id, style);
     }
 
+    pub fn push_computed_style(&mut self, id: &str, style: &NodeStyle) {
+        self.style.push_computed_bg_position(id, style.bg_position);
+    }
+
     pub fn read_style_value(&self, id: &str, property: &str) -> Option<serde_json::Value> {
         self.style.read_style_value(id, property)
     }
@@ -1804,9 +1843,36 @@ impl MutationStore {
             .map(|v| v as f32)
             .or_else(|| self.tree_text.text_styles.get(id).map(|s| s.text_px))
             .unwrap_or(16.0);
+        if let Some(px) = self.font_unit_to_px(id, text, font_px) {
+            return serde_json::json!(px);
+        }
         crate::css::css_text_to_px(text, font_px, self.viewport, None)
             .map(|px| serde_json::json!(px))
             .unwrap_or(value)
+    }
+
+    fn font_unit_to_px(&self, id: &str, text: &str, font_px: f32) -> Option<f32> {
+        let (number, unit) = if let Some(rest) = text.strip_suffix("ch") {
+            (rest, "ch")
+        } else if let Some(rest) = text.strip_suffix("ex") {
+            (rest, "ex")
+        } else {
+            return None;
+        };
+        let count: f32 = number.trim().parse().ok()?;
+        let (ch_advance, x_height) = self
+            .tree_text
+            .text_styles
+            .get(id)
+            .map(|style| {
+                let mut style = style.clone();
+                style.text_px = font_px;
+                crate::text::font_unit_advances(&style, &crate::text::script_font_db())
+                    .unwrap_or((0.6 * font_px, 0.5 * font_px))
+            })
+            .unwrap_or((0.6 * font_px, 0.5 * font_px));
+        let per_unit = if unit == "ch" { ch_advance } else { x_height };
+        (per_unit > 0.0).then(|| count * per_unit)
     }
 
     pub fn computed_transform(&self, id: &str, width: f32, height: f32) -> Option<String> {
@@ -2004,14 +2070,16 @@ impl MutationRecorder for MutationStore {
             if let Some(scale) = read_f32("lineHeight") {
                 style.line_height = Some(scale);
             }
+            let mut own_generic = None;
             if let Some(serde_json::Value::String(family)) =
                 self.read_style_value(source, "fontFamily")
                 && !family.starts_with("var(")
             {
                 style.font_family = Some(family.clone());
-                style.font_stack =
-                    font_stack_from_value(&serde_json::Value::String(family.clone()))
-                        .unwrap_or_else(|| vec![family]);
+                let stack = font_stack_from_value(&serde_json::Value::String(family.clone()))
+                    .unwrap_or_else(|| vec![family]);
+                own_generic = crate::style::GenericFamily::from_stack(&stack);
+                style.font_stack = stack;
             }
             if let Some(weight) = read_f32("fontWeight") {
                 style.font_weight = crate::style::FontWeight(weight as u16);
@@ -2027,6 +2095,9 @@ impl MutationRecorder for MutationStore {
                 style.wrap_text = inherited.wrap_text;
                 style.text_transform = inherited.text_transform;
                 style.text_stroke = inherited.text_stroke;
+            }
+            if let Some(g) = own_generic {
+                style.font_generic = Some(g);
             }
         }
         style

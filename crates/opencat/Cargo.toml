@@ -13,6 +13,7 @@ opencat-core = { path = "../opencat-core" }
 opencat-engine = { path = "../opencat-engine", default-features = false }
 
 anyhow.workspace = true
+log = "0.4"
 clap = { version = "4", features = ["derive"] }
 dirs = "7.0.0"
 tracing = "0.1"

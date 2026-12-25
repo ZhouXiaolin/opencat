@@ -299,16 +299,14 @@ fn match_chain(
             depth == 0
                 && ctx.prev_siblings.first().is_some_and(|prev| {
                     sibling_subject_info!(info, prev);
-                    compound_matches_parts(&compounds[idx + 1], &info, None, ctx)
-                        && idx + 1 == compounds.len() - 1
+                    match_chain(compounds, combinators, idx + 1, 0, &info, ctx)
                 })
         }
         Combinator::LaterSibling => {
             depth == 0
                 && ctx.prev_siblings.iter().any(|prev| {
                     sibling_subject_info!(info, prev);
-                    compound_matches_parts(&compounds[idx + 1], &info, None, ctx)
-                        && idx + 1 == compounds.len() - 1
+                    match_chain(compounds, combinators, idx + 1, 0, &info, ctx)
                 })
         }
         _ => false,

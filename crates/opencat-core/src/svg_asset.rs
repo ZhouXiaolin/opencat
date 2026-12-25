@@ -18,6 +18,10 @@ impl SvgDocument {
         }
     }
 
+    pub fn markup(&self) -> &str {
+        &self.markup
+    }
+
     pub fn tree(&self) -> Option<Arc<usvg::Tree>> {
         let db_id = Arc::as_ptr(&crate::text::script_font_db()) as usize;
         if let Ok(cache) = self.trees.lock()

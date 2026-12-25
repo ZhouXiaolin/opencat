@@ -224,6 +224,18 @@ impl Mat4 {
         Mat4(m)
     }
 
+    pub fn is_3d(&self) -> bool {
+        let m = &self.0;
+        m[2] != 0.0
+            || m[6] != 0.0
+            || m[7] != 0.0
+            || m[8] != 0.0
+            || m[9] != 0.0
+            || m[10] != 1.0
+            || m[11] != 0.0
+            || m[14] != 0.0
+    }
+
     pub fn flatten_depth(&self) -> Mat4 {
         let mut m = self.0;
         m[2] = 0.0;

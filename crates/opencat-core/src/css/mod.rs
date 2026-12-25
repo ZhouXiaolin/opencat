@@ -7,15 +7,18 @@ mod stylesheet;
 mod to_node_style;
 mod to_taffy;
 
-pub use cascade::{HasNode, HasOwnedNode, SelectorContext, SelectorNode, match_rules_ctx};
+pub use cascade::{
+    AppliedDeclaration, HasNode, HasOwnedNode, SelectorContext, SelectorNode, match_rules_ctx,
+};
 pub use eval::VarSource;
 pub use eval_units::to_px as css_text_to_px;
 pub use property_semantics::{origin_px_to_fractions, parse_css_transform};
 pub use stylesheet::{CssStylesheet, sheet_has_has_rules};
 pub use to_node_style::{background_from_css, box_shadow_from_css};
+pub(crate) use eval::literal_text;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::style::NodeStyle;
 use lightningcss::properties::Property;
@@ -77,6 +80,19 @@ fn border_used_px(px: f32) -> f32 {
     }
 }
 
+static WARN_SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+pub(crate) fn warn_dedup(message: String) {
+    let seen = WARN_SEEN.get_or_init(|| Mutex::new(HashSet::new()));
+    if seen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(message.clone())
+    {
+        log::warn!("{message}");
+    }
+}
+
 fn apply_value<V: VarSource + ?Sized>(
     style: &mut NodeStyle,
     taffy_style: &mut taffy::Style,
@@ -98,20 +114,40 @@ fn apply_value<V: VarSource + ?Sized>(
         Property::Custom(cp) => to_node_style::apply_custom_property(style, cp, vars, ctx),
         other => {
             for typed in eval::resolve_to_typed(other, vars, ctx) {
-                to_taffy::apply_property(taffy_style, &typed, ctx);
-                to_node_style::apply_property(style, &typed, ctx);
+                let is_layout = to_taffy::apply_property(taffy_style, &typed, ctx);
+                if !is_layout || needs_node_style_pass(&typed) {
+                    to_node_style::apply_property(style, &typed, ctx);
+                }
+                if is_layout {
+                    to_node_style::sync_layout_from_taffy(style, taffy_style, &typed, ctx);
+                }
             }
         }
     }
+}
+
+fn needs_node_style_pass(property: &Property<'static>) -> bool {
+    matches!(
+        property,
+        Property::Display(_)
+            | Property::Position(_)
+            | Property::Overflow(_)
+            | Property::OverflowX(_)
+            | Property::OverflowY(_)
+            | Property::Border(_)
+            | Property::BorderWidth(_)
+            | Property::BorderTopWidth(_)
+            | Property::BorderRightWidth(_)
+            | Property::BorderBottomWidth(_)
+            | Property::BorderLeftWidth(_)
+    )
 }
 
 #[derive(Debug)]
 pub struct VarDeps {
     pub own: Arc<CssVars>,
     pub own_text: Vec<(String, String)>,
-    replay: Vec<Property<'static>>,
-    resets_transforms: bool,
-    resets_backgrounds: bool,
+    decls: Vec<Property<'static>>,
     ctx: EvalContext,
     parent_font_px: Option<f32>,
 }
@@ -134,27 +170,19 @@ impl VarDeps {
                 );
             }
         }
-        let dependent: HashSet<String> = decls
+        let has_unparsed = decls
             .iter()
-            .filter(|p| matches!(p, Property::Unparsed(_)))
-            .flat_map(|p| touched_names(p))
-            .collect();
-        if dependent.is_empty() && own.is_empty() {
+            .any(|p| matches!(p, Property::Unparsed(_)));
+        if !has_unparsed && own.is_empty() {
             return None;
         }
-        let replay: Vec<Property<'static>> = decls
+        let decls: Vec<Property<'static>> = decls
             .iter()
             .filter(|p| {
                 !matches!(p, Property::Custom(c) if matches!(c.name, CustomPropertyName::Custom(_)))
             })
-            .filter(|p| touched_names(p).iter().any(|name| dependent.contains(name)))
             .map(|p| (*p).clone())
             .collect();
-        let touches = |name: &str| {
-            replay
-                .iter()
-                .any(|p| touched_names(p).iter().any(|n| n == name))
-        };
         let own_text = own
             .iter()
             .filter_map(|(key, tokens)| {
@@ -163,35 +191,13 @@ impl VarDeps {
             })
             .collect();
         Some(Self {
-            resets_transforms: touches(TRANSFORM_FAMILY),
-            resets_backgrounds: touches("background-image"),
             own: Arc::new(own),
             own_text,
-            replay,
+            decls,
             ctx: ctx.clone(),
             parent_font_px,
         })
     }
-}
-
-const TRANSFORM_FAMILY: &str = "<transform-family>";
-
-fn touched_names(property: &Property<'static>) -> Vec<String> {
-    let id = match property {
-        Property::Unparsed(unparsed) => unparsed.property_id.clone(),
-        other => other.property_id(),
-    };
-    let mut names = vec![id.name().to_string()];
-    if let Some(longhands) = id.longhands() {
-        names.extend(longhands.iter().map(|l| l.name().to_string()));
-    }
-    if matches!(
-        names[0].as_str(),
-        "transform" | "translate" | "rotate" | "scale"
-    ) {
-        names.push(TRANSFORM_FAMILY.to_string());
-    }
-    names
 }
 
 #[derive(Debug)]
@@ -258,7 +264,7 @@ pub fn parse_custom_value(name: &str, value: &str) -> Option<TokenList<'static>>
 }
 
 pub fn replay_var_deps<V: VarSource + ?Sized>(style: &mut NodeStyle, deps: &VarDeps, vars: &V) {
-    if deps.replay.is_empty() {
+    if deps.decls.is_empty() {
         return;
     }
     let (mut taffy_style, fp) = style
@@ -266,28 +272,27 @@ pub fn replay_var_deps<V: VarSource + ?Sized>(style: &mut NodeStyle, deps: &VarD
         .take()
         .map(|layout| (layout.0, layout.1))
         .unwrap_or_else(|| (to_taffy::initial_style(), crate::style::CssLayoutFp::default()));
-    if deps.resets_transforms {
-        style.transforms.clear();
-        style.transforms_indep.clear();
-    }
-    if deps.resets_backgrounds {
-        style.background_layers.clear();
-    }
+    style.transforms.clear();
+    style.transforms_indep.clear();
+    style.background_layers.clear();
+    style.bg_position_list.clear();
+    style.bg_repeat_list.clear();
+    style.bg_size_list.clear();
+    style.backdrop_filter.ops.clear();
+    style.svg_paint_css = None;
     let mut ctx = deps.ctx.clone();
     let early = |p: &&Property<'static>| deps.parent_font_px.is_some() && is_font_size(p);
     if let Some(parent) = deps.parent_font_px {
         ctx.em_base = parent;
-        for property in deps.replay.iter().filter(early) {
+        for property in deps.decls.iter().filter(early) {
             apply_value(style, &mut taffy_style, property, vars, &ctx);
         }
         ctx.em_base = style.text_px.unwrap_or(parent);
     }
-    for property in deps.replay.iter().filter(|p| !early(p)) {
+    for property in deps.decls.iter().filter(|p| !early(p)) {
         apply_value(style, &mut taffy_style, property, vars, &ctx);
     }
-    if deps.resets_backgrounds {
-        to_node_style::apply_background_size_to_layers(style);
-    }
+    to_node_style::apply_background_size_to_layers(style);
     style.css_layout = Some(crate::style::CssLayout(taffy_style, fp));
 }
 
@@ -460,15 +465,13 @@ impl CssEngine {
         }
         to_node_style::apply_background_size_to_layers(&mut style);
         style.css_layout = Some(crate::style::CssLayout::sourced(taffy_style));
-        if ctx.tree_root || ctx.inherited_vars.is_some() {
-            style.var_deps = VarDeps::capture(
-                &decls,
-                ctx.tree_root.then_some(&self.sheet.root_vars),
-                &eval_ctx,
-                ctx.parent_font_px,
-            )
-            .map(Arc::new);
-        }
+        style.var_deps = VarDeps::capture(
+            &decls,
+            ctx.tree_root.then_some(&self.sheet.root_vars),
+            &eval_ctx,
+            ctx.parent_font_px,
+        )
+        .map(Arc::new);
         (style, vars)
     }
 

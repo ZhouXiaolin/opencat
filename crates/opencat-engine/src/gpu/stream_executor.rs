@@ -2400,11 +2400,14 @@ fn compile_program_entry(
         } else {
             fs_src
         };
+        let sw_math = std::env::var_os("OC_SW_MATH").is_some();
         let compile = |ty: u32, src: &str| -> Result<glow::Shader> {
             let sh = gl
                 .create_shader(ty)
                 .map_err(|e| anyhow!("create_shader: {e}"))?;
-            gl.shader_source(sh, &swiftshader_math(&ensure_glsl_version(src)));
+            let src = ensure_glsl_version(src);
+            let src = if sw_math { swiftshader_math(&src) } else { src };
+            gl.shader_source(sh, &src);
             gl.compile_shader(sh);
             if !gl.get_shader_compile_status(sh) {
                 let log = gl.get_shader_info_log(sh);

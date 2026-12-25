@@ -119,6 +119,10 @@ impl MediaCollector {
                 let (sx, sy) = self.current_scale;
                 self.current_scale = (sx * det, sy * det);
             }
+            DrawOp::SetMatrix44 { m } => {
+                let det = (m[0] * m[5] - m[1] * m[4]).abs().sqrt();
+                self.current_scale = (det, det);
+            }
             _ => {}
         }
     }

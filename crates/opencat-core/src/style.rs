@@ -513,6 +513,8 @@ pub enum TextTransform {
     #[default]
     None,
     Uppercase,
+    Lowercase,
+    Capitalize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -531,6 +533,10 @@ impl GenericFamily {
             "monospace" | "ui-monospace" => Some(Self::Monospace),
             _ => None,
         }
+    }
+
+    pub fn from_stack(stack: &[String]) -> Option<Self> {
+        stack.iter().rev().find_map(|name| Self::parse_css(name))
     }
 }
 
@@ -937,6 +943,14 @@ pub enum ArbitraryGradient {
         size: Option<[f32; 2]>,
         #[serde(rename = "repeat")]
         repeat: bool,
+        #[serde(rename = "sizePct", default, skip_serializing_if = "Option::is_none")]
+        size_pct: Option<[f32; 2]>,
+        #[serde(rename = "position", default, skip_serializing_if = "Option::is_none")]
+        position: Option<[f32; 2]>,
+        #[serde(rename = "positionPx", default, skip_serializing_if = "Option::is_none")]
+        position_px: Option<[f32; 2]>,
+        #[serde(rename = "bgRepeat", default, skip_serializing_if = "Option::is_none")]
+        bg_repeat: Option<[bool; 2]>,
         #[serde(default, rename = "shape")]
         shape: RadialShape,
         #[serde(default, rename = "radii")]
@@ -1018,6 +1032,10 @@ impl std::hash::Hash for ArbitraryGradient {
                 stops,
                 size,
                 repeat,
+                size_pct,
+                position,
+                position_px,
+                bg_repeat,
                 shape,
                 radii,
                 extent,
@@ -1032,6 +1050,22 @@ impl std::hash::Hash for ArbitraryGradient {
                     s[1].to_bits().hash(state);
                 }
                 repeat.hash(state);
+                if let Some(s) = size_pct {
+                    s[0].to_bits().hash(state);
+                    s[1].to_bits().hash(state);
+                }
+                if let Some(p) = position {
+                    p[0].to_bits().hash(state);
+                    p[1].to_bits().hash(state);
+                }
+                if let Some(p) = position_px {
+                    p[0].to_bits().hash(state);
+                    p[1].to_bits().hash(state);
+                }
+                if let Some(r) = bg_repeat {
+                    r[0].hash(state);
+                    r[1].hash(state);
+                }
                 shape.hash(state);
                 if let Some(r) = radii {
                     r[0].hash(state);
@@ -1345,6 +1379,11 @@ pub enum Transform {
         #[serde(rename = "value")]
         value: f32,
     },
+    #[serde(rename = "matrix3d")]
+    Matrix3d {
+        #[serde(rename = "values")]
+        values: [f32; 16],
+    },
 }
 
 impl std::hash::Hash for Transform {
@@ -1421,6 +1460,12 @@ impl std::hash::Hash for Transform {
             Transform::TranslateYPercent { value } => {
                 13_u8.hash(state);
                 value.to_bits().hash(state);
+            }
+            Transform::Matrix3d { values } => {
+                14_u8.hash(state);
+                for value in values {
+                    value.to_bits().hash(state);
+                }
             }
         }
     }
@@ -1941,6 +1986,8 @@ pub struct NodeStyle {
     pub height_percent: Option<f32>,
     pub height: Option<f32>,
     pub max_width: Option<f32>,
+    pub calc_width_px: Option<f32>,
+    pub calc_height_px: Option<f32>,
 
     pub padding_top: Option<f32>,
     pub padding_right: Option<f32>,
@@ -1988,6 +2035,7 @@ pub struct NodeStyle {
     pub background_blend_mode: Option<BlendMode>,
     pub isolate: bool,
     pub bg_color: Option<ColorToken>,
+    pub bg_color_current: bool,
     pub bg_gradient_from: Option<ColorToken>,
     pub bg_gradient_via: Option<ColorToken>,
     pub bg_gradient_to: Option<ColorToken>,
@@ -2000,6 +2048,9 @@ pub struct NodeStyle {
     pub bg_image_size: Option<BackgroundImageSize>,
     pub bg_position: Option<[[f32; 2]; 2]>,
     pub bg_repeat: Option<[bool; 2]>,
+    pub bg_position_list: Vec<[[f32; 2]; 2]>,
+    pub bg_repeat_list: Vec<[bool; 2]>,
+    pub bg_size_list: Vec<BackgroundImageSize>,
     pub border_radius: Option<BorderRadius>,
     pub border_width: Option<f32>,
     pub border_top_width: Option<f32>,
@@ -2032,6 +2083,7 @@ pub struct NodeStyle {
     pub transforms_indep: Vec<Transform>,
     pub transform_origin: Option<TransformOrigin>,
     pub perspective: Option<f32>,
+    pub perspective_origin: Option<TransformOrigin>,
     pub transform_style_preserve_3d: Option<bool>,
     pub backface_visibility_hidden: Option<bool>,
 
@@ -2054,6 +2106,7 @@ pub struct NodeStyle {
     pub font_style: Option<FontStyle>,
     pub letter_spacing: Option<f32>,
     pub letter_spacing_em: Option<f32>,
+    pub overflow_wrap_break: Option<bool>,
     pub font_kerning: Option<bool>,
     pub font_variant_ligatures_none: Option<bool>,
     pub font_features: Option<Vec<OpenTypeFeature>>,
@@ -2114,6 +2167,7 @@ crate::fp_struct! {
         pub text_transform: TextTransform => [TextLayout, TextPaint, TextPaintDisplay],
         pub wrap_text: bool => [TextLayout, TextPaint, TextPaintDisplay],
         pub no_wrap: bool => [TextLayout],
+        pub overflow_wrap_break: bool => [TextLayout],
         pub line_through: bool => [TextPaint, TextPaintDisplay],
         pub underline: bool => [TextPaint, TextPaintDisplay],
         pub text_stroke: Option<TextStroke> => [TextPaint, TextPaintDisplay],
@@ -2138,6 +2192,7 @@ impl std::hash::Hash for ComputedTextStyle {
         self.line_height_px.map(f32::to_bits).hash(state);
         self.text_transform.hash(state);
         self.wrap_text.hash(state);
+        self.overflow_wrap_break.hash(state);
         self.no_wrap.hash(state);
         self.line_through.hash(state);
         self.underline.hash(state);
@@ -2165,6 +2220,7 @@ impl Default for ComputedTextStyle {
             text_transform: TextTransform::None,
             wrap_text: false,
             no_wrap: false,
+            overflow_wrap_break: false,
             line_through: false,
             underline: false,
             text_stroke: None,
@@ -2216,6 +2272,9 @@ pub fn resolve_text_style(parent: &ComputedTextStyle, style: &NodeStyle) -> Comp
         text_transform: style.text_transform.unwrap_or(parent.text_transform),
         wrap_text: style.wrap_text || parent.wrap_text,
         no_wrap: style.no_wrap || parent.no_wrap,
+        overflow_wrap_break: style
+            .overflow_wrap_break
+            .unwrap_or(parent.overflow_wrap_break),
         line_through: style.line_through,
         underline: style.underline || parent.underline,
         text_stroke: style.text_stroke.or(parent.text_stroke),

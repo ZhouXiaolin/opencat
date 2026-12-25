@@ -1,8 +1,3 @@
-
-use lightningcss::properties::align::{
-    AlignContent, AlignItems as CssAlignItems, AlignSelf as CssAlignSelf, ContentDistribution,
-    ContentPosition, GapValue, JustifyContent as CssJustifyContent, SelfPosition,
-};
 use lightningcss::properties::background::{Background, BackgroundClip, BackgroundSize};
 use lightningcss::properties::border::{Border, BorderSideWidth, LineStyle};
 use lightningcss::properties::border_radius::BorderRadius as CssBorderRadius;
@@ -10,19 +5,18 @@ use lightningcss::properties::box_shadow::BoxShadow as CssBoxShadow;
 use lightningcss::properties::custom::{
     CustomProperty, CustomPropertyName, Function, Token, TokenList, TokenOrValue, Variable,
 };
-use lightningcss::properties::display::{Display, DisplayInside, DisplayOutside};
+use lightningcss::properties::display::{Display, DisplayInside, DisplayKeyword, DisplayOutside};
 use lightningcss::properties::effects::{BlendMode as CssBlendMode, Filter, FilterList};
-use lightningcss::properties::flex::{FlexDirection as CssFlexDirection, FlexWrap as CssFlexWrap};
 use lightningcss::properties::font::{
     AbsoluteFontWeight, FontFamily as CssFontFamily, FontSize, FontStyle as CssFontStyle,
     FontWeight as CssFontWeight, GenericFontFamily, LineHeight as CssLineHeight,
 };
 use lightningcss::properties::overflow::{OverflowKeyword, TextOverflow};
 use lightningcss::properties::position::Position as CssPosition;
-use lightningcss::properties::size::{MaxSize, Size};
 use lightningcss::properties::svg::SVGPaint;
 use lightningcss::properties::text::{
-    Spacing, TextAlign as CssTextAlign, TextDecorationLine, TextTransformCase, WhiteSpace,
+    OverflowWrap, Spacing, TextAlign as CssTextAlign, TextDecorationLine, TextTransformCase,
+    WhiteSpace,
 };
 use lightningcss::properties::transform::{
     BackfaceVisibility, Transform as CssTransform, TransformList,
@@ -43,11 +37,9 @@ use lightningcss::values::position::{
 use crate::canvas::paint::BlendMode;
 use crate::style::{
     ArbitraryGradient, BackgroundFill, BorderRadius, BoxShadow as CatBoxShadow, ColorToken,
-    CssFilter, CssFilterKind, CssFilterOp, FlexDirection, FlexWrap, GenericFamily,
-    GradientDirection, GradientStop, InsetShadow, JustifyContent, LengthPercentageAuto,
-    ObjectPosition, StopUnit,
-    TextAlign, TextShadow as CatTextShadow, TextTransform, Transform as CatTransform,
-    TransformOrigin,
+    CssFilter, CssFilterKind, CssFilterOp, GenericFamily, GradientDirection, GradientStop,
+    InsetShadow, ObjectPosition, StopUnit, TextAlign, TextShadow as CatTextShadow, TextTransform,
+    Transform as CatTransform, TransformOrigin,
 };
 
 use super::EvalContext;
@@ -58,7 +50,39 @@ fn warn_unsupported(pid: PropertyId, why: &str) {
     let name = pid
         .to_css_string(PrinterOptions::default())
         .unwrap_or_else(|_| "<prop>".into());
-    log::warn!("css: {name} 暂不支持（{why}），已跳过");
+    super::warn_dedup(format!("css: {name} 暂不支持（{why}），已跳过"));
+}
+
+fn is_taffy_only_property(pid: &PropertyId) -> bool {
+    matches!(
+        pid.to_css_string(PrinterOptions::default()).ok().as_deref(),
+        Some(
+            "box-sizing" | "justify-items" | "grid-column-start" | "grid-column-end"
+                | "grid-row-start" | "grid-row-end" | "pointer-events" | "content"
+        )
+    )
+}
+
+fn is_silent_skip_property(pid: &PropertyId) -> bool {
+    let Ok(name) = pid.to_css_string(PrinterOptions::default()) else {
+        return false;
+    };
+    let base = name
+        .trim_start_matches('-')
+        .trim_start_matches("webkit-")
+        .to_ascii_lowercase();
+    base.starts_with("animation")
+        || matches!(
+            base.as_str(),
+            "cursor"
+                | "box-decoration-break"
+                | "perspective-origin"
+                | "outline"
+                | "outline-offset"
+                | "mask-composite"
+                | "text-underline-offset"
+                | "text-decoration-thickness"
+        )
 }
 
 pub(crate) fn color_token(color: &CssColor) -> Option<ColorToken> {
@@ -160,16 +184,6 @@ fn len_to_px(len: &Length, ctx: &EvalContext) -> f32 {
     }
 }
 
-fn lpoa_to_cat(v: &LengthPercentageOrAuto, ctx: &EvalContext) -> Option<LengthPercentageAuto> {
-    Some(match v {
-        LengthPercentageOrAuto::Auto => LengthPercentageAuto::Auto,
-        LengthPercentageOrAuto::LengthPercentage(lp) => match lp_to_len_percent(lp, ctx)? {
-            LenPercent::Px(px) => LengthPercentageAuto::Length(px),
-            LenPercent::Pct(p) => LengthPercentageAuto::Percent(p),
-        },
-    })
-}
-
 fn number_or_percentage(n: &NumberOrPercentage) -> f32 {
     match n {
         NumberOrPercentage::Number(v) => *v,
@@ -215,9 +229,11 @@ pub fn apply_property(
             _ => {
                 style.is_flex = false;
                 style.is_grid = false;
-                style.inline_level = false;
-                style.inline_atomic = false;
-                style.display_block_level = true;
+                if !matches!(d, Display::Keyword(DisplayKeyword::None)) {
+                    style.inline_level = false;
+                    style.inline_atomic = false;
+                    style.display_block_level = true;
+                }
                 style.display_list_item = false;
             }
         },
@@ -236,99 +252,6 @@ pub fn apply_property(
                 CssVa::Length(lp) => lp_to_px(lp, ctx).map_or(Va::Baseline, Va::Shift),
             });
         }
-        Property::FlexDirection(v, _) => {
-            style.flex_direction = Some(match v {
-                CssFlexDirection::Row => FlexDirection::Row,
-                CssFlexDirection::Column => FlexDirection::Col,
-                CssFlexDirection::RowReverse => FlexDirection::RowReverse,
-                CssFlexDirection::ColumnReverse => FlexDirection::ColReverse,
-            });
-        }
-        Property::FlexWrap(v, _) => {
-            style.flex_wrap = Some(match v {
-                CssFlexWrap::NoWrap => FlexWrap::NoWrap,
-                CssFlexWrap::Wrap => FlexWrap::Wrap,
-                CssFlexWrap::WrapReverse => FlexWrap::WrapReverse,
-            });
-        }
-        Property::FlexGrow(v, _) => style.flex_grow = Some(*v),
-        Property::FlexShrink(v, _) => style.flex_shrink = Some(*v),
-        Property::FlexBasis(v, _) => style.flex_basis = lpoa_to_cat(v, ctx),
-        Property::Flex(flex, _) => {
-            style.flex_grow = Some(flex.grow);
-            style.flex_shrink = Some(flex.shrink);
-            style.flex_basis = lpoa_to_cat(&flex.basis, ctx);
-        }
-        Property::JustifyContent(v, _) => style.justify_content = justify_to_cat(v),
-        Property::AlignContent(v, _) => style.align_content = align_content_to_cat(v),
-        Property::AlignItems(v, _) => style.align_items = align_items_to_cat(v),
-        Property::AlignSelf(v, _) => style.align_self = align_self_to_cat(v),
-        Property::Gap(g) => {
-            if let Some(px) = gap_to_px(&g.row, ctx) {
-                style.gap = Some(px);
-                style.gap_y = Some(px);
-            }
-            if let Some(px) = gap_to_px(&g.column, ctx) {
-                style.gap_x = Some(px);
-            }
-        }
-        Property::RowGap(v) => style.gap_y = gap_to_px(v, ctx),
-        Property::ColumnGap(v) => style.gap_x = gap_to_px(v, ctx),
-        Property::Width(v) => {
-            if let Size::LengthPercentage(lp) = v {
-                match lp_to_len_percent(lp, ctx) {
-                    Some(LenPercent::Px(px)) => style.width = Some(px),
-                    Some(LenPercent::Pct(p)) => style.width_percent = Some(p),
-                    None => warn_unsupported(PropertyId::Width, "calc"),
-                }
-            }
-        }
-        Property::Height(v) => {
-            if let Size::LengthPercentage(lp) = v {
-                match lp_to_len_percent(lp, ctx) {
-                    Some(LenPercent::Px(px)) => style.height = Some(px),
-                    Some(LenPercent::Pct(p)) => style.height_percent = Some(p),
-                    None => warn_unsupported(PropertyId::Height, "calc"),
-                }
-            }
-        }
-        Property::MinWidth(v) => style.min_width = size_to_cat(v, ctx),
-        Property::MinHeight(v) => style.min_height = size_to_cat(v, ctx),
-        Property::MaxWidth(v) => {
-            if let MaxSize::LengthPercentage(lp) = v {
-                style.max_width = lp_to_px(lp, ctx);
-            }
-        }
-        Property::Padding(v) => {
-            padding_longhand(&mut style.padding_top, &v.top, ctx);
-            padding_longhand(&mut style.padding_right, &v.right, ctx);
-            padding_longhand(&mut style.padding_bottom, &v.bottom, ctx);
-            padding_longhand(&mut style.padding_left, &v.left, ctx);
-        }
-        Property::PaddingTop(v) => padding_longhand(&mut style.padding_top, v, ctx),
-        Property::PaddingRight(v) => padding_longhand(&mut style.padding_right, v, ctx),
-        Property::PaddingBottom(v) => padding_longhand(&mut style.padding_bottom, v, ctx),
-        Property::PaddingLeft(v) => padding_longhand(&mut style.padding_left, v, ctx),
-        Property::PaddingBlock(v) => {
-            padding_longhand(&mut style.padding_top, &v.block_start, ctx);
-            padding_longhand(&mut style.padding_bottom, &v.block_end, ctx);
-        }
-        Property::PaddingInline(v) => {
-            padding_longhand(&mut style.padding_left, &v.inline_start, ctx);
-            padding_longhand(&mut style.padding_right, &v.inline_end, ctx);
-        }
-        Property::PaddingInlineStart(v) => padding_longhand(&mut style.padding_left, v, ctx),
-        Property::Margin(v) => {
-            style.margin_top = lpoa_to_cat(&v.top, ctx);
-            style.margin_right = lpoa_to_cat(&v.right, ctx);
-            style.margin_bottom = lpoa_to_cat(&v.bottom, ctx);
-            style.margin_left = lpoa_to_cat(&v.left, ctx);
-        }
-        Property::MarginTop(v) => style.margin_top = lpoa_to_cat(v, ctx),
-        Property::MarginRight(v) => style.margin_right = lpoa_to_cat(v, ctx),
-        Property::MarginBottom(v) => style.margin_bottom = lpoa_to_cat(v, ctx),
-        Property::MarginLeft(v) => style.margin_left = lpoa_to_cat(v, ctx),
-        Property::MarginInlineEnd(v) => style.margin_right = lpoa_to_cat(v, ctx),
         Property::Position(v) => {
             style.position = match v {
                 CssPosition::Absolute | CssPosition::Fixed => {
@@ -339,29 +262,12 @@ pub fn apply_property(
                 CssPosition::Sticky(_) => Some(crate::style::Position::Relative),
             };
         }
-        Property::Top(v) => style.inset_top = lpoa_to_cat(v, ctx),
-        Property::Right(v) => style.inset_right = lpoa_to_cat(v, ctx),
-        Property::Bottom(v) => style.inset_bottom = lpoa_to_cat(v, ctx),
-        Property::Left(v) => style.inset_left = lpoa_to_cat(v, ctx),
-        Property::Inset(v) => {
-            style.inset_top = lpoa_to_cat(&v.top, ctx);
-            style.inset_right = lpoa_to_cat(&v.right, ctx);
-            style.inset_bottom = lpoa_to_cat(&v.bottom, ctx);
-            style.inset_left = lpoa_to_cat(&v.left, ctx);
-        }
         Property::ZIndex(v) => {
             if let lightningcss::properties::position::ZIndex::Integer(i) = v {
                 style.z_index = Some(*i);
             }
         }
         Property::Order(v, _) => style.order = Some(*v),
-        Property::AspectRatio(v) => {
-            if let Some(r) = &v.ratio
-                && r.1 != 0.0
-            {
-                style.aspect_ratio = Some(r.0 / r.1);
-            }
-        }
         Property::Overflow(v) => {
             style.overflow_hidden = matches!(v.x, OverflowKeyword::Hidden | OverflowKeyword::Clip);
             style.overflow_y_visible =
@@ -378,49 +284,76 @@ pub fn apply_property(
             style.overflow_y_visible =
                 !matches!(k, OverflowKeyword::Hidden | OverflowKeyword::Clip);
         }
-        Property::BackgroundColor(c) => style.bg_color = color_token(c),
+        Property::BackgroundColor(c) => {
+            style.bg_color = color_token(c);
+            style.bg_color_current = matches!(c, CssColor::CurrentColor);
+        }
         Property::Background(layers) => {
-            for (index, bg) in layers.iter().enumerate() {
+            let mut position_list = Vec::new();
+            let mut repeat_list = Vec::new();
+            let mut size_list = Vec::new();
+            for bg in layers.iter() {
                 style.bg_color = color_token(&bg.color);
-                if index == 0 {
-                    style.bg_image_size = Some(bg_image_size(&bg.size));
-                    style.bg_position = Some(bg_position_parts(&bg.position));
-                    style.bg_repeat = Some(bg_repeat_axes(&bg.repeat));
-                }
+                style.bg_color_current = matches!(bg.color, CssColor::CurrentColor);
                 if let Some(mut fill) = image_to_fill(&bg.image) {
                     apply_shorthand_box(&mut fill, bg);
+                    position_list.push(bg_position_parts(&bg.position));
+                    repeat_list.push(bg_repeat_axes(&bg.repeat));
+                    size_list.push(bg_image_size(&bg.size));
                     style.background_layers.push(fill);
                 }
             }
+            if let Some(first) = position_list.first() {
+                style.bg_position = Some(*first);
+            }
+            if let Some(first) = repeat_list.first() {
+                style.bg_repeat = Some(*first);
+            }
+            if let Some(first) = size_list.first() {
+                style.bg_image_size = Some(*first);
+            }
+            style.bg_position_list = position_list;
+            style.bg_repeat_list = repeat_list;
+            style.bg_size_list = size_list;
         }
         Property::BackgroundImage(images) => {
             for image in images {
                 if let Some(mut fill) = image_to_fill(image) {
-                    if let Some(parts) = style.bg_position {
-                        gradient_set_position(&mut fill, &parts);
+                    let index = style.background_layers.len();
+                    if let Some(parts) = cycle_slice(&style.bg_position_list, index) {
+                        gradient_set_position(&mut fill, parts);
                     }
-                    if let Some(rep) = style.bg_repeat {
-                        gradient_set_repeat(&mut fill, rep);
+                    if let Some(rep) = cycle_slice(&style.bg_repeat_list, index) {
+                        gradient_set_repeat(&mut fill, *rep);
+                    }
+                    if let Some(size) = cycle_slice(&style.bg_size_list, index) {
+                        layer_set_size(&mut fill, size);
                     }
                     style.background_layers.push(fill);
                 }
             }
         }
         Property::BackgroundPosition(positions) => {
-            if let Some(position) = positions.first() {
-                let parts = bg_position_parts(position);
-                style.bg_position = Some(parts);
-                for layer in &mut style.background_layers {
-                    gradient_set_position(layer, &parts);
+            let list: Vec<[[f32; 2]; 2]> = positions.iter().map(bg_position_parts).collect();
+            if let Some(first) = list.first() {
+                style.bg_position = Some(*first);
+            }
+            style.bg_position_list = list;
+            for (index, layer) in style.background_layers.iter_mut().enumerate() {
+                if let Some(parts) = cycle_slice(&style.bg_position_list, index) {
+                    gradient_set_position(layer, parts);
                 }
             }
         }
         Property::BackgroundRepeat(repeats) => {
-            if let Some(repeat) = repeats.first() {
-                let axes = bg_repeat_axes(repeat);
-                style.bg_repeat = Some(axes);
-                for layer in &mut style.background_layers {
-                    gradient_set_repeat(layer, axes);
+            let list: Vec<[bool; 2]> = repeats.iter().map(bg_repeat_axes).collect();
+            if let Some(first) = list.first() {
+                style.bg_repeat = Some(*first);
+            }
+            style.bg_repeat_list = list;
+            for (index, layer) in style.background_layers.iter_mut().enumerate() {
+                if let Some(rep) = cycle_slice(&style.bg_repeat_list, index) {
+                    gradient_set_repeat(layer, *rep);
                 }
             }
         }
@@ -430,9 +363,12 @@ pub fn apply_property(
             }
         }
         Property::BackgroundSize(sizes) => {
-            if let Some(size) = sizes.first() {
-                style.bg_image_size = Some(bg_image_size(size));
+            let list: Vec<crate::style::BackgroundImageSize> =
+                sizes.iter().map(bg_image_size).collect();
+            if let Some(first) = list.first() {
+                style.bg_image_size = Some(*first);
             }
+            style.bg_size_list = list;
             if let Some(BackgroundSize::Explicit { width, height }) = sizes.first() {
                 let side = |v: &LengthPercentageOrAuto| match v {
                     LengthPercentageOrAuto::LengthPercentage(lp) => lp_to_len_percent(lp, ctx),
@@ -446,6 +382,11 @@ pub fn apply_property(
                         style.bg_size_pct = Some([w, h]);
                     }
                     _ => {}
+                }
+            }
+            for (index, layer) in style.background_layers.iter_mut().enumerate() {
+                if let Some(size) = cycle_slice(&style.bg_size_list, index) {
+                    layer_set_size(layer, size);
                 }
             }
         }
@@ -472,6 +413,86 @@ pub fn apply_property(
         Property::BorderLeftStyle(v) => style.border_style = line_style_to_cat(v),
         Property::Border(v) => apply_border(style, v, ctx),
         Property::BorderRadius(v, _) => apply_border_radius(style, v, ctx),
+        Property::BorderTopLeftRadius(val, _) => apply_border_radius_corner(
+            style,
+            &val.0,
+            &val.1,
+            ctx,
+            |r, x, y| {
+                r.top_left = x;
+                r.top_left_y = y;
+            },
+        ),
+        Property::BorderTopRightRadius(val, _) => apply_border_radius_corner(
+            style,
+            &val.0,
+            &val.1,
+            ctx,
+            |r, x, y| {
+                r.top_right = x;
+                r.top_right_y = y;
+            },
+        ),
+        Property::BorderBottomRightRadius(val, _) => apply_border_radius_corner(
+            style,
+            &val.0,
+            &val.1,
+            ctx,
+            |r, x, y| {
+                r.bottom_right = x;
+                r.bottom_right_y = y;
+            },
+        ),
+        Property::BorderBottomLeftRadius(val, _) => apply_border_radius_corner(
+            style,
+            &val.0,
+            &val.1,
+            ctx,
+            |r, x, y| {
+                r.bottom_left = x;
+                r.bottom_left_y = y;
+            },
+        ),
+        Property::BorderStartStartRadius(val) => apply_border_radius_corner(
+            style,
+            &val.0,
+            &val.1,
+            ctx,
+            |r, x, y| {
+                r.top_left = x;
+                r.top_left_y = y;
+            },
+        ),
+        Property::BorderStartEndRadius(val) => apply_border_radius_corner(
+            style,
+            &val.0,
+            &val.1,
+            ctx,
+            |r, x, y| {
+                r.top_right = x;
+                r.top_right_y = y;
+            },
+        ),
+        Property::BorderEndEndRadius(val) => apply_border_radius_corner(
+            style,
+            &val.0,
+            &val.1,
+            ctx,
+            |r, x, y| {
+                r.bottom_right = x;
+                r.bottom_right_y = y;
+            },
+        ),
+        Property::BorderEndStartRadius(val) => apply_border_radius_corner(
+            style,
+            &val.0,
+            &val.1,
+            ctx,
+            |r, x, y| {
+                r.bottom_left = x;
+                r.bottom_left_y = y;
+            },
+        ),
         Property::BoxShadow(shadows, _) => {
             style.box_shadow.clear();
             style.inset_shadow.clear();
@@ -577,6 +598,9 @@ pub fn apply_property(
                 Perspective::Length(len) => Some(len_to_px(len, ctx)),
             };
         }
+        Property::PerspectiveOrigin(pos, _) => {
+            style.perspective_origin = position_to_origin(pos, ctx);
+        }
         Property::TransformStyle(transform_style, _) => {
             use lightningcss::properties::transform::TransformStyle;
             style.transform_style_preserve_3d =
@@ -591,8 +615,24 @@ pub fn apply_property(
                 && serialize_tokens(&unparsed.value).as_deref() == Some("preserve-3d")
             {
                 style.transform_style_preserve_3d = Some(true);
-            } else {
-                warn_unsupported(unparsed.property_id.clone(), "第一阶段未接入");
+            } else if !is_taffy_only_property(&unparsed.property_id)
+                && !is_css_wide_keyword(&unparsed.value)
+                && !is_silent_skip_property(&unparsed.property_id)
+            {
+                let name = unparsed
+                    .property_id
+                    .to_css_string(PrinterOptions::default())
+                    .unwrap_or_default();
+                let text = serialize_tokens(&unparsed.value)
+                    .map(|text| text.trim().to_ascii_lowercase());
+                match (name.as_str(), text.as_deref()) {
+                    ("box-shadow", Some("none")) => {
+                        style.box_shadow.clear();
+                        style.inset_shadow.clear();
+                    }
+                    ("text-shadow", Some("none")) => style.text_shadows.clear(),
+                    _ => warn_unsupported(unparsed.property_id.clone(), "第一阶段未接入"),
+                }
             }
         }
 
@@ -633,6 +673,9 @@ pub fn apply_property(
                         .to_css_string(PrinterOptions::default())
                         .ok()
                         .map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string()),
+                    CssFontFamily::Generic(
+                        GenericFontFamily::SystemUI | GenericFontFamily::UISansSerif,
+                    ) => Some(".SF NS".to_string()),
                     CssFontFamily::Generic(_) => None,
                 })
                 .collect();
@@ -714,6 +757,12 @@ pub fn apply_property(
             style.no_wrap = matches!(v, WhiteSpace::NoWrap | WhiteSpace::Pre);
             style.wrap_text = matches!(v, WhiteSpace::Normal | WhiteSpace::PreWrap);
         }
+        Property::OverflowWrap(v) => {
+            style.overflow_wrap_break = Some(!matches!(v, OverflowWrap::Normal));
+        }
+        Property::WordWrap(v) => {
+            style.overflow_wrap_break = Some(!matches!(v, OverflowWrap::Normal));
+        }
         Property::TextOverflow(v, _) => {
             if matches!(v, TextOverflow::Ellipsis) {
                 style.truncate = true;
@@ -723,10 +772,8 @@ pub fn apply_property(
             style.text_transform = Some(match v.case {
                 TextTransformCase::Uppercase => TextTransform::Uppercase,
                 TextTransformCase::None => TextTransform::None,
-                TextTransformCase::Lowercase | TextTransformCase::Capitalize => {
-                    warn_unsupported(PropertyId::TextTransform, "lowercase/capitalize");
-                    return;
-                }
+                TextTransformCase::Lowercase => TextTransform::Lowercase,
+                TextTransformCase::Capitalize => TextTransform::Capitalize,
             });
         }
 
@@ -762,8 +809,260 @@ pub fn apply_property(
 
         Property::Custom(cp) => apply_custom_property(style, cp, &EmptyVars, ctx),
 
-        other => warn_unsupported(other.property_id(), "第一阶段未接入"),
+        Property::BoxSizing(_, _)
+        | Property::JustifyItems(_)
+        | Property::GridColumnStart(_)
+        | Property::GridColumnEnd(_)
+        | Property::GridRowStart(_)
+        | Property::GridRowEnd(_)
+        | Property::Transition(_, _)
+        | Property::TransitionProperty(_, _)
+        | Property::TransitionDuration(_, _)
+        | Property::TransitionDelay(_, _)
+        | Property::TransitionTimingFunction(_, _)
+        | Property::FillRule(_)
+        | Property::FillOpacity(_)
+        | Property::StrokeOpacity(_)
+        | Property::StrokeLinecap(_)
+        | Property::StrokeLinejoin(_)
+        | Property::StrokeMiterlimit(_) => {}
+
+        other => {
+            if !is_silent_skip_property(&other.property_id()) {
+                warn_unsupported(other.property_id(), "第一阶段未接入");
+            }
+        }
     }
+}
+
+fn mixed_calc_px(prop: &Property<'static>, ctx: &EvalContext) -> Option<f32> {
+    use lightningcss::properties::size::Size;
+    let calc = match prop {
+        Property::Width(Size::LengthPercentage(LengthPercentage::Calc(c)))
+        | Property::Height(Size::LengthPercentage(LengthPercentage::Calc(c))) => c,
+        _ => return None,
+    };
+    let (px, pct) = super::to_taffy::calc_px_pct(calc, ctx)?;
+    (px != 0.0 && pct != 0.0).then_some(px)
+}
+
+pub fn sync_layout_from_taffy(
+    style: &mut crate::style::NodeStyle,
+    taffy_style: &taffy::Style,
+    property: &Property<'static>,
+    ctx: &EvalContext,
+) {
+    use crate::style::{FlexDirection as CatFlexDirection, FlexWrap as CatFlexWrap};
+    use taffy::style::{ExpandedDimension, ExpandedLengthPercentageAuto};
+
+    match property {
+        Property::Width(_) => {
+            style.calc_width_px = mixed_calc_px(property, ctx);
+            match taffy_style.size.width.expand() {
+                ExpandedDimension::Length(px) => {
+                    style.width = Some(px);
+                    style.width_percent = None;
+                }
+                ExpandedDimension::Percent(p) => {
+                    style.width = None;
+                    style.width_percent = Some(p);
+                }
+                _ => {
+                    style.width = None;
+                    style.width_percent = None;
+                }
+            }
+        }
+        Property::Height(_) => {
+            style.calc_height_px = mixed_calc_px(property, ctx);
+            match taffy_style.size.height.expand() {
+                ExpandedDimension::Length(px) => {
+                    style.height = Some(px);
+                    style.height_percent = None;
+                }
+                ExpandedDimension::Percent(p) => {
+                    style.height = None;
+                    style.height_percent = Some(p);
+                }
+                _ => {
+                    style.height = None;
+                    style.height_percent = None;
+                }
+            }
+        }
+        Property::MinWidth(_) => style.min_width = sync_lpa(taffy_style.min_size.width),
+        Property::MinHeight(_) => style.min_height = sync_lpa(taffy_style.min_size.height),
+        Property::MaxWidth(_) => style.max_width = match taffy_style.max_size.width.expand() {
+            ExpandedLengthPercentageAuto::Length(px) => Some(px),
+            _ => None,
+        },
+        Property::Padding(_) => {
+            style.padding_top = sync_padding(taffy_style.padding.top);
+            style.padding_right = sync_padding(taffy_style.padding.right);
+            style.padding_bottom = sync_padding(taffy_style.padding.bottom);
+            style.padding_left = sync_padding(taffy_style.padding.left);
+        }
+        Property::PaddingTop(_) => style.padding_top = sync_padding(taffy_style.padding.top),
+        Property::PaddingRight(_) => style.padding_right = sync_padding(taffy_style.padding.right),
+        Property::PaddingBottom(_) => {
+            style.padding_bottom = sync_padding(taffy_style.padding.bottom);
+        }
+        Property::PaddingLeft(_) => style.padding_left = sync_padding(taffy_style.padding.left),
+        Property::PaddingBlock(_) => {
+            style.padding_top = sync_padding(taffy_style.padding.top);
+            style.padding_bottom = sync_padding(taffy_style.padding.bottom);
+        }
+        Property::PaddingInline(_) => {
+            style.padding_left = sync_padding(taffy_style.padding.left);
+            style.padding_right = sync_padding(taffy_style.padding.right);
+        }
+        Property::PaddingBlockStart(_) => style.padding_top = sync_padding(taffy_style.padding.top),
+        Property::PaddingBlockEnd(_) => {
+            style.padding_bottom = sync_padding(taffy_style.padding.bottom);
+        }
+        Property::PaddingInlineStart(_) => {
+            style.padding_left = sync_padding(taffy_style.padding.left);
+        }
+        Property::PaddingInlineEnd(_) => {
+            style.padding_right = sync_padding(taffy_style.padding.right);
+        }
+        Property::Margin(_) => {
+            style.margin_top = sync_lpa(taffy_style.margin.top);
+            style.margin_right = sync_lpa(taffy_style.margin.right);
+            style.margin_bottom = sync_lpa(taffy_style.margin.bottom);
+            style.margin_left = sync_lpa(taffy_style.margin.left);
+        }
+        Property::MarginTop(_) => style.margin_top = sync_lpa(taffy_style.margin.top),
+        Property::MarginRight(_) => style.margin_right = sync_lpa(taffy_style.margin.right),
+        Property::MarginBottom(_) => style.margin_bottom = sync_lpa(taffy_style.margin.bottom),
+        Property::MarginLeft(_) => style.margin_left = sync_lpa(taffy_style.margin.left),
+        Property::MarginInlineStart(_) => style.margin_left = sync_lpa(taffy_style.margin.left),
+        Property::MarginInlineEnd(_) => style.margin_right = sync_lpa(taffy_style.margin.right),
+        Property::Top(_) => style.inset_top = sync_lpa(taffy_style.inset.top),
+        Property::Right(_) => style.inset_right = sync_lpa(taffy_style.inset.right),
+        Property::Bottom(_) => style.inset_bottom = sync_lpa(taffy_style.inset.bottom),
+        Property::Left(_) => style.inset_left = sync_lpa(taffy_style.inset.left),
+        Property::Inset(_) => {
+            style.inset_top = sync_lpa(taffy_style.inset.top);
+            style.inset_right = sync_lpa(taffy_style.inset.right);
+            style.inset_bottom = sync_lpa(taffy_style.inset.bottom);
+            style.inset_left = sync_lpa(taffy_style.inset.left);
+        }
+        Property::FlexDirection(_, _) => {
+            style.flex_direction = Some(match taffy_style.flex_direction {
+                taffy::prelude::FlexDirection::Row => CatFlexDirection::Row,
+                taffy::prelude::FlexDirection::RowReverse => CatFlexDirection::RowReverse,
+                taffy::prelude::FlexDirection::Column => CatFlexDirection::Col,
+                taffy::prelude::FlexDirection::ColumnReverse => CatFlexDirection::ColReverse,
+            });
+        }
+        Property::FlexWrap(_, _) => {
+            style.flex_wrap = Some(match taffy_style.flex_wrap {
+                taffy::prelude::FlexWrap::NoWrap => CatFlexWrap::NoWrap,
+                taffy::prelude::FlexWrap::Wrap => CatFlexWrap::Wrap,
+                taffy::prelude::FlexWrap::WrapReverse => CatFlexWrap::WrapReverse,
+                taffy::prelude::FlexWrap::Balance | taffy::prelude::FlexWrap::BalanceReverse => {
+                    CatFlexWrap::Wrap
+                }
+            });
+        }
+        Property::JustifyContent(_, _) => {
+            style.justify_content = sync_content_keyword(taffy_style.justify_content.keyword);
+        }
+        Property::AlignContent(_, _) => {
+            style.align_content = sync_content_keyword(taffy_style.align_content.keyword);
+        }
+        Property::AlignItems(_, _) => {
+            style.align_items = sync_align_keyword(taffy_style.align_items.keyword);
+        }
+        Property::AlignSelf(_, _) => {
+            style.align_self = taffy_style
+                .align_self
+                .and_then(|value| sync_align_keyword(value.keyword));
+        }
+        Property::Gap(_) => {
+            let row = sync_gap(taffy_style.gap.height);
+            let column = sync_gap(taffy_style.gap.width);
+            style.gap = row;
+            style.gap_y = row;
+            style.gap_x = column;
+        }
+        Property::RowGap(_) => style.gap_y = sync_gap(taffy_style.gap.height),
+        Property::ColumnGap(_) => style.gap_x = sync_gap(taffy_style.gap.width),
+        Property::AspectRatio(_) => {
+            style.aspect_ratio = taffy_style.aspect_ratio.filter(|ratio| ratio.is_finite());
+        }
+        Property::FlexBasis(_, _) => style.flex_basis = Some(sync_dimension(taffy_style.flex_basis)),
+        Property::FlexGrow(_, _) => style.flex_grow = Some(taffy_style.flex_grow),
+        Property::FlexShrink(_, _) => style.flex_shrink = Some(taffy_style.flex_shrink),
+        Property::Flex(_, _) => {
+            style.flex_grow = Some(taffy_style.flex_grow);
+            style.flex_shrink = Some(taffy_style.flex_shrink);
+            style.flex_basis = Some(sync_dimension(taffy_style.flex_basis));
+        }
+        _ => {}
+    }
+}
+
+fn sync_dimension(value: taffy::prelude::Dimension) -> crate::style::LengthPercentageAuto {
+    use taffy::style::ExpandedDimension;
+    match value.expand() {
+        ExpandedDimension::Length(px) => crate::style::LengthPercentageAuto::Length(px),
+        ExpandedDimension::Percent(p) => crate::style::LengthPercentageAuto::Percent(p),
+        _ => crate::style::LengthPercentageAuto::Auto,
+    }
+}
+
+fn sync_lpa(value: taffy::style::LengthPercentageAuto) -> Option<crate::style::LengthPercentageAuto> {
+    use taffy::style::ExpandedLengthPercentageAuto;
+    Some(match value.expand() {
+        ExpandedLengthPercentageAuto::Length(px) => crate::style::LengthPercentageAuto::Length(px),
+        ExpandedLengthPercentageAuto::Percent(p) => crate::style::LengthPercentageAuto::Percent(p),
+        ExpandedLengthPercentageAuto::Auto => crate::style::LengthPercentageAuto::Auto,
+    })
+}
+
+fn sync_padding(value: taffy::style::LengthPercentage) -> Option<f32> {
+    match value.expand() {
+        taffy::style::ExpandedLengthPercentage::Length(px) => Some(px),
+        taffy::style::ExpandedLengthPercentage::Percent(_) => {
+            super::warn_dedup("css: 百分比 padding 暂无载体，已跳过".into());
+            None
+        }
+    }
+}
+
+fn sync_gap(value: taffy::style::LengthPercentage) -> Option<f32> {
+    match value.expand() {
+        taffy::style::ExpandedLengthPercentage::Length(px) if px != 0.0 => Some(px),
+        _ => None,
+    }
+}
+
+fn sync_align_keyword(keyword: taffy::style::AlignItemsKeyword) -> Option<crate::style::AlignItems> {
+    use taffy::style::AlignItemsKeyword as K;
+    Some(match keyword {
+        K::Start | K::FlexStart => crate::style::AlignItems::Start,
+        K::Center => crate::style::AlignItems::Center,
+        K::End | K::FlexEnd => crate::style::AlignItems::End,
+        K::Baseline => crate::style::AlignItems::Baseline,
+        K::Stretch => crate::style::AlignItems::Stretch,
+        K::Normal | K::SelfStart | K::SelfEnd => return None,
+    })
+}
+
+fn sync_content_keyword(keyword: taffy::style::AlignContentKeyword) -> Option<crate::style::JustifyContent> {
+    use taffy::style::AlignContentKeyword as K;
+    Some(match keyword {
+        K::Start | K::FlexStart => crate::style::JustifyContent::Start,
+        K::Center => crate::style::JustifyContent::Center,
+        K::End | K::FlexEnd => crate::style::JustifyContent::End,
+        K::Stretch => crate::style::JustifyContent::Stretch,
+        K::SpaceBetween => crate::style::JustifyContent::Between,
+        K::SpaceAround => crate::style::JustifyContent::Around,
+        K::SpaceEvenly => crate::style::JustifyContent::Evenly,
+        K::Normal => return None,
+    })
 }
 
 struct EmptyVars;
@@ -824,6 +1123,8 @@ pub fn apply_custom_property<V: VarSource + ?Sized>(
         "-webkit-text-stroke" | "text-stroke" => {
             apply_text_stroke(style, cp, vars, ctx);
         }
+        "-webkit-text-fill-color" => apply_text_fill_color(style, cp, vars),
+        "pointer-events" | "content" => {},
         "isolation" => {
             if let Some(text) = crate::css::eval::serialize_tokens(&cp.value) {
                 match text.trim() {
@@ -906,7 +1207,9 @@ pub fn apply_custom_property<V: VarSource + ?Sized>(
             }
         }
         other => {
-            log::warn!("css: {other} 暂不支持（lightningcss 属性表缺项），已跳过");
+            if !matches!(cp.name, CustomPropertyName::Custom(_)) {
+                log::debug!("css: {other} 暂不支持（lightningcss 属性表缺项），已跳过");
+            }
         }
     }
 }
@@ -978,6 +1281,32 @@ fn parse_font_feature_settings(value: &TokenList<'static>) -> Vec<crate::style::
     }
     flush(&mut cur_tag, &mut cur_value, &mut out);
     out
+}
+
+fn apply_text_fill_color<V: VarSource + ?Sized>(
+    style: &mut crate::style::NodeStyle,
+    cp: &CustomProperty<'static>,
+    vars: &V,
+) {
+    for item in cp.value.0.iter() {
+        let color = match item {
+            TokenOrValue::Color(c) => color_token(c),
+            TokenOrValue::Function(f) => color_from_function(f),
+            TokenOrValue::Var(v) => color_from_var(v, vars),
+            TokenOrValue::Token(Token::Hash(h)) => hex_color(h),
+            TokenOrValue::Token(Token::IDHash(h)) => hex_color(h),
+            TokenOrValue::Token(Token::Ident(name))
+                if name.eq_ignore_ascii_case("transparent") =>
+            {
+                Some(ColorToken::Custom(0, 0, 0, 0))
+            }
+            _ => None,
+        };
+        if color.is_some() {
+            style.text_color = color;
+            return;
+        }
+    }
 }
 
 fn apply_text_stroke<V: VarSource + ?Sized>(
@@ -1102,35 +1431,6 @@ fn apply_border(style: &mut crate::style::NodeStyle, v: &Border, ctx: &EvalConte
     style.border_left_color = color;
 }
 
-fn padding_longhand(slot: &mut Option<f32>, v: &LengthPercentageOrAuto, ctx: &EvalContext) {
-    if let LengthPercentageOrAuto::LengthPercentage(lp) = v {
-        match lp_to_len_percent(lp, ctx) {
-            Some(LenPercent::Px(px)) => *slot = Some(px),
-            Some(LenPercent::Pct(_)) => log::warn!("css: 百分比 padding 暂无载体，已跳过"),
-            None => {}
-        }
-    }
-}
-
-fn gap_to_px(v: &GapValue, ctx: &EvalContext) -> Option<f32> {
-    match v {
-        GapValue::LengthPercentage(lp) => lp_to_px(lp, ctx),
-        GapValue::Normal => None,
-    }
-}
-
-fn size_to_cat(v: &Size, ctx: &EvalContext) -> Option<LengthPercentageAuto> {
-    match v {
-        Size::LengthPercentage(lp) => match lp_to_len_percent(lp, ctx) {
-            Some(LenPercent::Px(px)) => Some(LengthPercentageAuto::Length(px)),
-            Some(LenPercent::Pct(p)) => Some(LengthPercentageAuto::Percent(p)),
-            None => None,
-        },
-        Size::Auto => Some(LengthPercentageAuto::Auto),
-        _ => None,
-    }
-}
-
 fn border_side(slot: &mut Option<f32>, v: &BorderSideWidth, ctx: &EvalContext) {
     if let BorderSideWidth::Length(l) = v {
         *slot = Some(super::border_used_px(len_to_px(l, ctx)));
@@ -1144,66 +1444,6 @@ fn line_style_to_cat(v: &LineStyle) -> Option<crate::style::BorderStyle> {
         LineStyle::Dotted => crate::style::BorderStyle::Dotted,
         _ => return None,
     })
-}
-
-fn content_distribution_to_cat(d: &ContentDistribution) -> Option<JustifyContent> {
-    Some(match d {
-        ContentDistribution::SpaceBetween => JustifyContent::Between,
-        ContentDistribution::SpaceAround => JustifyContent::Around,
-        ContentDistribution::SpaceEvenly => JustifyContent::Evenly,
-        ContentDistribution::Stretch => JustifyContent::Stretch,
-    })
-}
-
-fn content_position_to_cat(v: &ContentPosition) -> Option<JustifyContent> {
-    Some(match v {
-        ContentPosition::Start | ContentPosition::FlexStart => JustifyContent::Start,
-        ContentPosition::Center => JustifyContent::Center,
-        ContentPosition::End | ContentPosition::FlexEnd => JustifyContent::End,
-    })
-}
-
-fn justify_to_cat(v: &CssJustifyContent) -> Option<JustifyContent> {
-    match v {
-        CssJustifyContent::ContentDistribution(d) => content_distribution_to_cat(d),
-        CssJustifyContent::ContentPosition { value, .. } => content_position_to_cat(value),
-        _ => None,
-    }
-}
-
-fn align_content_to_cat(v: &AlignContent) -> Option<JustifyContent> {
-    match v {
-        AlignContent::ContentDistribution(d) => content_distribution_to_cat(d),
-        AlignContent::ContentPosition { value, .. } => content_position_to_cat(value),
-        _ => None,
-    }
-}
-
-fn self_position_to_cat(v: &SelfPosition) -> Option<crate::style::AlignItems> {
-    Some(match v {
-        SelfPosition::Center => crate::style::AlignItems::Center,
-        SelfPosition::Start | SelfPosition::FlexStart => crate::style::AlignItems::Start,
-        SelfPosition::End | SelfPosition::FlexEnd => crate::style::AlignItems::End,
-        _ => return None,
-    })
-}
-
-fn align_items_to_cat(v: &CssAlignItems) -> Option<crate::style::AlignItems> {
-    match v {
-        CssAlignItems::Stretch => Some(crate::style::AlignItems::Stretch),
-        CssAlignItems::BaselinePosition(_) => Some(crate::style::AlignItems::Baseline),
-        CssAlignItems::SelfPosition { value, .. } => self_position_to_cat(value),
-        _ => None,
-    }
-}
-
-fn align_self_to_cat(v: &CssAlignSelf) -> Option<crate::style::AlignItems> {
-    match v {
-        CssAlignSelf::Stretch => Some(crate::style::AlignItems::Stretch),
-        CssAlignSelf::BaselinePosition(_) => Some(crate::style::AlignItems::Baseline),
-        CssAlignSelf::SelfPosition { value, .. } => self_position_to_cat(value),
-        _ => None, // Auto/Normal 交给父容器
-    }
 }
 
 fn apply_border_radius(
@@ -1236,6 +1476,31 @@ fn apply_border_radius(
             bottom_left_y: corner_y(&v.bottom_left.1, bl),
         });
     }
+}
+
+fn apply_border_radius_corner(
+    style: &mut crate::style::NodeStyle,
+    x_lp: &LengthPercentage,
+    y_lp: &LengthPercentage,
+    ctx: &EvalContext,
+    set: impl FnOnce(&mut BorderRadius, f32, Option<f32>),
+) {
+    let x = match x_lp {
+        LengthPercentage::Percentage(_) => 1.0e4,
+        _ => match lp_to_px(x_lp, ctx) {
+            Some(px) => px,
+            None => return,
+        },
+    };
+    let y = match y_lp {
+        LengthPercentage::Percentage(_) => None,
+        _ => lp_to_px(y_lp, ctx).and_then(|y| (y != x).then_some(y)),
+    };
+    set(
+        style.border_radius.get_or_insert_with(BorderRadius::default),
+        x,
+        y,
+    );
 }
 
 fn apply_box_shadow(style: &mut crate::style::NodeStyle, s: &CssBoxShadow, ctx: &EvalContext) {
@@ -1342,11 +1607,39 @@ fn filter_list_to_css_filter(list: &FilterList<'static>, ctx: &EvalContext) -> C
 }
 
 fn apply_transform(style: &mut crate::style::NodeStyle, list: &TransformList, ctx: &EvalContext) {
-    fn lp_component(lp: &LengthPercentage, ctx: &EvalContext) -> Option<TransformComponent> {
-        Some(match lp_to_len_percent(lp, ctx)? {
-            LenPercent::Px(px) => TransformComponent::Px(px),
-            LenPercent::Pct(pct) => TransformComponent::Pct(pct * 100.0),
-        })
+    fn lp_component(lp: &LengthPercentage, ctx: &EvalContext) -> Vec<TransformComponent> {
+        fn one(lp: LenPercent) -> Vec<TransformComponent> {
+            vec![match lp {
+                LenPercent::Px(px) => TransformComponent::Px(px),
+                LenPercent::Pct(pct) => TransformComponent::Pct(pct * 100.0),
+            }]
+        }
+        fn walk(
+            calc: &lightningcss::values::calc::Calc<LengthPercentage>,
+            ctx: &EvalContext,
+        ) -> Vec<TransformComponent> {
+            if let lightningcss::values::calc::Calc::Sum(a, b) = calc {
+                let mut out = walk(a, ctx);
+                out.extend(walk(b, ctx));
+                return out;
+            }
+            if let lightningcss::values::calc::Calc::Function(f) = calc {
+                if let lightningcss::values::calc::MathFunction::Calc(inner) = &**f {
+                    return walk(inner, ctx);
+                }
+            }
+            match calc_len_percent(calc, ctx) {
+                Some(v) => one(v),
+                None => Vec::new(),
+            }
+        }
+        match lp {
+            LengthPercentage::Calc(calc) => walk(calc, ctx),
+            _ => match lp_to_len_percent(lp, ctx) {
+                Some(v) => one(v),
+                None => Vec::new(),
+            },
+        }
     }
     enum TransformComponent {
         Px(f32),
@@ -1355,38 +1648,34 @@ fn apply_transform(style: &mut crate::style::NodeStyle, list: &TransformList, ct
     for t in &list.0 {
         match t {
             CssTransform::Translate(x, y) => {
-                let (Some(tx), Some(ty)) = (lp_component(x, ctx), lp_component(y, ctx)) else {
-                    continue;
-                };
-                match (tx, ty) {
-                    (TransformComponent::Px(x), TransformComponent::Px(y)) => {
-                        style.transforms.push(CatTransform::Translate { x, y });
+                for c in lp_component(x, ctx) {
+                    match c {
+                        TransformComponent::Px(v) => {
+                            style.transforms.push(CatTransform::TranslateX { value: v });
+                        }
+                        TransformComponent::Pct(p) => {
+                            style
+                                .transforms
+                                .push(CatTransform::TranslateXPercent { value: p });
+                        }
                     }
-                    (TransformComponent::Px(x), TransformComponent::Pct(py)) => {
-                        style.transforms.push(CatTransform::TranslateX { value: x });
-                        style
-                            .transforms
-                            .push(CatTransform::TranslateYPercent { value: py });
-                    }
-                    (TransformComponent::Pct(px), TransformComponent::Px(y)) => {
-                        style
-                            .transforms
-                            .push(CatTransform::TranslateXPercent { value: px });
-                        style.transforms.push(CatTransform::TranslateY { value: y });
-                    }
-                    (TransformComponent::Pct(px), TransformComponent::Pct(py)) => {
-                        style
-                            .transforms
-                            .push(CatTransform::TranslateXPercent { value: px });
-                        style
-                            .transforms
-                            .push(CatTransform::TranslateYPercent { value: py });
+                }
+                for c in lp_component(y, ctx) {
+                    match c {
+                        TransformComponent::Px(v) => {
+                            style.transforms.push(CatTransform::TranslateY { value: v });
+                        }
+                        TransformComponent::Pct(p) => {
+                            style
+                                .transforms
+                                .push(CatTransform::TranslateYPercent { value: p });
+                        }
                     }
                 }
             }
             CssTransform::TranslateX(x) => {
-                if let Some(tx) = lp_component(x, ctx) {
-                    match tx {
+                for c in lp_component(x, ctx) {
+                    match c {
                         TransformComponent::Px(v) => {
                             style.transforms.push(CatTransform::TranslateX { value: v });
                         }
@@ -1399,8 +1688,8 @@ fn apply_transform(style: &mut crate::style::NodeStyle, list: &TransformList, ct
                 }
             }
             CssTransform::TranslateY(y) => {
-                if let Some(ty) = lp_component(y, ctx) {
-                    match ty {
+                for c in lp_component(y, ctx) {
+                    match c {
                         TransformComponent::Px(v) => {
                             style.transforms.push(CatTransform::TranslateY { value: v });
                         }
@@ -1438,6 +1727,36 @@ fn apply_transform(style: &mut crate::style::NodeStyle, list: &TransformList, ct
             }),
             CssTransform::RotateY(angle) => style.transforms.push(CatTransform::RotateYDeg {
                 value: angle.to_degrees(),
+            }),
+            CssTransform::RotateZ(angle) => style.transforms.push(CatTransform::RotateDeg {
+                value: angle.to_degrees(),
+            }),
+            CssTransform::Skew(x, y) => style.transforms.push(CatTransform::SkewDeg {
+                x: x.to_degrees(),
+                y: y.to_degrees(),
+            }),
+            CssTransform::SkewX(x) => style.transforms.push(CatTransform::SkewXDeg {
+                value: x.to_degrees(),
+            }),
+            CssTransform::SkewY(y) => style.transforms.push(CatTransform::SkewYDeg {
+                value: y.to_degrees(),
+            }),
+            CssTransform::Perspective(length) => style.transforms.push(CatTransform::Rotate3 {
+                rotation_x: 0.0,
+                rotation_y: 0.0,
+                perspective: len_to_px(length, ctx),
+            }),
+            CssTransform::Matrix(m) => style.transforms.push(CatTransform::Matrix3d {
+                values: [
+                    m.a, m.b, 0.0, 0.0, m.c, m.d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m.e, m.f, 0.0,
+                    1.0,
+                ],
+            }),
+            CssTransform::Matrix3d(m) => style.transforms.push(CatTransform::Matrix3d {
+                values: [
+                    m.m11, m.m12, m.m13, m.m14, m.m21, m.m22, m.m23, m.m24, m.m31, m.m32, m.m33,
+                    m.m34, m.m41, m.m42, m.m43, m.m44,
+                ],
             }),
             _ => {}
         }
@@ -1501,47 +1820,15 @@ fn generic_to_cat(generic: &GenericFontFamily) -> Option<GenericFamily> {
 }
 
 pub fn apply_background_size_to_layers(style: &mut crate::style::NodeStyle) {
-    for layer in &mut style.background_layers {
-        if let BackgroundFill::Image { image } = layer {
-            if let Some(size) = style.bg_image_size {
-                image.size = size;
-            }
-            if let Some(position) = style.bg_position {
-                image.position = position;
-            }
-            if let Some(repeat) = style.bg_repeat {
-                image.repeat = repeat;
-            }
+    for (index, layer) in style.background_layers.iter_mut().enumerate() {
+        if let Some(parts) = cycle_slice(&style.bg_position_list, index) {
+            gradient_set_position(layer, parts);
         }
-    }
-    let px = style.bg_size;
-    let pct = style.bg_size_pct;
-    if px.is_none() && pct.is_none() {
-        return;
-    }
-    for layer in &mut style.background_layers {
-        if let BackgroundFill::ArbitraryGradient { gradient } = layer {
-            match gradient {
-                ArbitraryGradient::LinearGradient { size, size_pct, .. } => {
-                    if size.is_none() {
-                        *size = px;
-                    }
-                    if size_pct.is_none() {
-                        *size_pct = pct;
-                    }
-                }
-                g => {
-                    let size = match g {
-                        ArbitraryGradient::RadialGradient { size, .. }
-                        | ArbitraryGradient::ConicGradient { size, .. }
-                        | ArbitraryGradient::Turbulence { size, .. } => size,
-                        ArbitraryGradient::LinearGradient { .. } => unreachable!(),
-                    };
-                    if size.is_none() {
-                        *size = px;
-                    }
-                }
-            }
+        if let Some(rep) = cycle_slice(&style.bg_repeat_list, index) {
+            gradient_set_repeat(layer, *rep);
+        }
+        if let Some(size) = cycle_slice(&style.bg_size_list, index) {
+            layer_set_size(layer, size);
         }
     }
 }
@@ -1787,6 +2074,10 @@ fn radial_to_fill(
             stops: gradient_items_to_stops(&rg.items)?,
             size: None,
             repeat,
+            size_pct: None,
+            position: None,
+            position_px: None,
+            bg_repeat: None,
             shape,
             radii,
             extent,
@@ -1975,27 +2266,88 @@ fn lp_split(lp: &LengthPercentage) -> (f32, f32) {
     }
 }
 
+fn cycle_slice<T>(list: &[T], index: usize) -> Option<&T> {
+    if list.is_empty() {
+        None
+    } else {
+        Some(&list[index % list.len()])
+    }
+}
+
 fn gradient_set_position(fill: &mut crate::style::BackgroundFill, parts: &[[f32; 2]; 2]) {
-    if let crate::style::BackgroundFill::ArbitraryGradient {
-        gradient:
-            ArbitraryGradient::LinearGradient {
-                position,
-                position_px,
-                ..
-            },
-    } = fill
-    {
-        *position = Some([parts[0][0], parts[1][0]]);
-        *position_px = Some([parts[0][1], parts[1][1]]);
+    match fill {
+        crate::style::BackgroundFill::Image { image } => image.position = *parts,
+        crate::style::BackgroundFill::ArbitraryGradient {
+            gradient:
+                ArbitraryGradient::LinearGradient {
+                    position,
+                    position_px,
+                    ..
+                }
+                | ArbitraryGradient::RadialGradient {
+                    position,
+                    position_px,
+                    ..
+                },
+        } => {
+            *position = Some([parts[0][0], parts[1][0]]);
+            *position_px = Some([parts[0][1], parts[1][1]]);
+        }
+        _ => {}
     }
 }
 
 fn gradient_set_repeat(fill: &mut crate::style::BackgroundFill, rep: [bool; 2]) {
-    if let crate::style::BackgroundFill::ArbitraryGradient {
-        gradient: ArbitraryGradient::LinearGradient { bg_repeat, .. },
-    } = fill
+    match fill {
+        crate::style::BackgroundFill::Image { image } => image.repeat = rep,
+        crate::style::BackgroundFill::ArbitraryGradient {
+            gradient:
+                ArbitraryGradient::LinearGradient { bg_repeat, .. }
+                | ArbitraryGradient::RadialGradient { bg_repeat, .. },
+        } => *bg_repeat = Some(rep),
+        _ => {}
+    }
+}
+
+fn gradient_box_set_size(
+    size: &mut Option<[f32; 2]>,
+    size_pct: &mut Option<[f32; 2]>,
+    spec: &crate::style::BackgroundImageSize,
+) {
+    if let crate::style::BackgroundImageSize::Explicit { width, height } = spec
+        && let (Some(w), Some(h)) = (width, height)
     {
-        *bg_repeat = Some(rep);
+        *size = Some([w[1], h[1]]);
+        *size_pct = [w[0], h[0]]
+            .iter()
+            .any(|f| *f != 0.0)
+            .then_some([w[0], h[0]]);
+    }
+}
+
+fn layer_set_size(
+    fill: &mut crate::style::BackgroundFill,
+    spec: &crate::style::BackgroundImageSize,
+) {
+    match fill {
+        crate::style::BackgroundFill::Image { image } => image.size = *spec,
+        crate::style::BackgroundFill::ArbitraryGradient { gradient } => match gradient {
+            ArbitraryGradient::LinearGradient { size, size_pct, .. }
+            | ArbitraryGradient::RadialGradient { size, size_pct, .. } => {
+                gradient_box_set_size(size, size_pct, spec);
+            }
+            ArbitraryGradient::ConicGradient { size, .. }
+            | ArbitraryGradient::Turbulence { size, .. } => {
+                if let crate::style::BackgroundImageSize::Explicit { width, height } = spec
+                    && let (Some(w), Some(h)) = (width, height)
+                    && w[0] == 0.0
+                    && h[0] == 0.0
+                {
+                    *size = Some([w[1], h[1]]);
+                }
+            }
+        },
+        _ => {}
     }
 }
 
@@ -2012,6 +2364,14 @@ fn apply_shorthand_box(fill: &mut crate::style::BackgroundFill, bg: &Background)
     let crate::style::BackgroundFill::ArbitraryGradient {
         gradient:
             ArbitraryGradient::LinearGradient {
+                size,
+                position,
+                position_px,
+                size_pct,
+                bg_repeat,
+                ..
+            }
+            | ArbitraryGradient::RadialGradient {
                 size,
                 position,
                 position_px,

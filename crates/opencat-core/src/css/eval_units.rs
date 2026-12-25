@@ -32,7 +32,18 @@ pub fn to_px(
     })
 }
 
+const UNIT_SUFFIXES: [&str; 27] = [
+    "lvmin", "svmin", "dvmin", "lvmax", "svmax", "dvmax", "lvh", "svh", "dvh", "lvw", "svw",
+    "dvw", "vmin", "vmax", "cqw", "cqh", "rem", "px", "em", "vw", "vh", "pt", "pc", "in", "cm",
+    "mm", "",
+];
+
 fn split_number_unit(text: &str) -> (&str, &str) {
+    for unit in UNIT_SUFFIXES {
+        if !unit.is_empty() && text.len() > unit.len() && text.ends_with(unit) {
+            return (&text[..text.len() - unit.len()], unit);
+        }
+    }
     let end = text
         .bytes()
         .position(|byte| !matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E'))

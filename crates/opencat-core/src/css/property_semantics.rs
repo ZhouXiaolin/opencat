@@ -31,6 +31,28 @@ fn translate_component(v: Option<ArgVal>) -> (Option<f32>, Option<f32>) {
     }
 }
 
+fn parse_matrix_values(raw: &str, is_3d: bool) -> Option<[f32; 16]> {
+    let parts: Vec<&str> = raw.split(',').map(|p| p.trim()).collect();
+    let want = if is_3d { 16 } else { 6 };
+    if parts.len() != want {
+        return None;
+    }
+    let mut v = [0.0f32; 16];
+    for (i, part) in parts.iter().enumerate().take(want) {
+        let value: f32 = part.parse().ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        v[i] = value;
+    }
+    if !is_3d {
+        v = [
+            v[0], v[1], 0.0, 0.0, v[2], v[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, v[4], v[5], 0.0, 1.0,
+        ];
+    }
+    Some(v)
+}
+
 pub fn parse_css_transform(text: &str) -> Vec<Transform> {
     let mut out = Vec::new();
     let mut rotate3: Option<usize> = None;
@@ -162,6 +184,13 @@ pub fn parse_css_transform(text: &str) -> Vec<Transform> {
             "translatez" => out.push(Transform::TranslateZ {
                 value: px_or(first),
             }),
+            "matrix" | "matrix3d" => {
+                if let Some(values) =
+                    parse_matrix_values(&rest[open + 1..open + close], name == "matrix3d")
+                {
+                    out.push(Transform::Matrix3d { values });
+                }
+            }
             _ => {}
         }
         rest = &rest[open + close + 1..];

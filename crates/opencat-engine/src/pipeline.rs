@@ -133,6 +133,7 @@ fn open_parsed_host_owned_with_fonts(
     let mut inputs = HostInputs::empty()
         .with_base_font_faces(font_bytes)
         .with_sans_serif_family("Noto Sans SC")
+        .with_monospace_family("Menlo")
         .with_font_fallback_dirs(crate::fonts::engine_font_fallback_dirs());
 
     let mut image_bytes: Vec<(opencat_core::ir::asset_id::AssetId, Vec<u8>)> =

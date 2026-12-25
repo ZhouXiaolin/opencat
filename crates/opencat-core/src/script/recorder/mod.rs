@@ -1,7 +1,7 @@
 
 mod store;
 
-pub use store::MutationStore;
+pub use store::{GpuStreamRecord, MutationStore};
 
 use crate::ir::draw_op::DrawOp;
 use crate::script::ScriptTextSource;

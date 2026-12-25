@@ -225,6 +225,7 @@ impl SeeApp {
             height: self.height,
             frame_index,
             render_scale: self.render_scale,
+            decode_scale: None,
         })
     }
 }

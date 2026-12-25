@@ -91,7 +91,7 @@ impl VideoDecoder {
     ) -> Result<Self> {
         ffmpeg::init()?;
 
-        let input = format::input(path)
+        let mut input = format::input(path)
             .with_context(|| format!("failed to open video: {}", path.display()))?;
 
         let stream = input
@@ -109,19 +109,21 @@ impl VideoDecoder {
                 count: decode_threads,
             });
         }
-        let alpha_decoder = (stream.metadata().get("alpha_mode") == Some("1"))
-            .then(|| match codec_ctx.id() {
-                codec::Id::VP9 => Some("libvpx-vp9"),
-                codec::Id::VP8 => Some("libvpx"),
-                _ => None,
-            })
-            .flatten()
-            .and_then(ffmpeg::decoder::find_by_name);
-        let has_alpha_plane = alpha_decoder.is_some();
-        let decoder = match alpha_decoder {
+        let codec_id = codec_ctx.id();
+        let libvpx = match codec_id {
+            codec::Id::VP9 => ffmpeg::decoder::find_by_name("libvpx-vp9"),
+            codec::Id::VP8 => ffmpeg::decoder::find_by_name("libvpx"),
+            _ => None,
+        };
+        let decoder = match libvpx {
             Some(codec) => codec_ctx.decoder().open_as(codec)?.video()?,
             None => codec_ctx.decoder().video()?,
         };
+        let has_alpha_plane = stream
+            .metadata()
+            .iter()
+            .any(|(key, value)| key.eq_ignore_ascii_case("alpha_mode") && value == "1")
+            || pixel_format_has_alpha(decoder.format());
 
         let width = decoder.width();
         let height = decoder.height();
@@ -129,7 +131,7 @@ impl VideoDecoder {
             .duration()
             .checked_mul(time_base.numerator() as i64)
             .map(|duration_ticks| duration_ticks as f64 / time_base.denominator() as f64);
-        let keyframe_pts_us = collect_video_keyframe_pts_us(path, stream_index, time_base)?;
+        let keyframe_pts_us = collect_video_keyframe_pts_us(&mut input, stream_index, time_base)?;
         let source_format = if has_alpha_plane {
             Pixel::YUVA420P
         } else {
@@ -783,12 +785,10 @@ impl Default for VideoDecodeCache {
 }
 
 fn collect_video_keyframe_pts_us(
-    path: &Path,
+    input: &mut format::context::Input,
     stream_index: usize,
     time_base: ffmpeg::util::rational::Rational,
 ) -> Result<Vec<u64>> {
-    let mut input = format::input(path)
-        .with_context(|| format!("failed to open video for keyframe scan: {}", path.display()))?;
     let mut keyframes = Vec::new();
 
     for (stream, packet) in input.packets() {

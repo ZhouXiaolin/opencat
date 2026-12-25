@@ -115,6 +115,84 @@ impl Measurer<'_, '_> {
             InlineItem::Skip => 0.0,
         }
     }
+
+    fn leading_ws(&mut self, item: usize, range: Range<usize>) -> (usize, f32) {
+        let items = self.items;
+        let InlineItem::Text { text, .. } = &items[item] else {
+            return (0, 0.0);
+        };
+        let mut end = range.start;
+        while end < range.end {
+            let ch = text[end..].chars().next().expect("char boundary");
+            if ch.is_whitespace() && ch != '\u{a0}' {
+                end += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if end == range.start {
+            return (0, 0.0);
+        }
+        let w = self.text(item, range.start..end).width;
+        (end - range.start, w)
+    }
+}
+
+pub(crate) fn max_line_width(items: &[InlineItem<'_>], font_db: &fontdb::Database) -> f32 {
+    let mut m = Measurer {
+        items,
+        font_db,
+        cache: HashMap::default(),
+    };
+    let segments = segments(items, &mut m);
+    let mut max = 0.0f32;
+    let mut cur = 0.0f32;
+    let mut first_seg = usize::MAX;
+    let mut tail_drop = 0.0f32;
+    for (index, seg) in segments.iter().enumerate() {
+        if first_seg == usize::MAX {
+            first_seg = index;
+        }
+        cur += seg.width;
+        tail_drop = seg.width - seg.trimmed;
+        if seg.forced {
+            let lead = leading_ws_run(&segments[first_seg].parts, &mut m).3;
+            max = max.max((cur - lead - tail_drop).max(0.0));
+            cur = 0.0;
+            first_seg = usize::MAX;
+            tail_drop = 0.0;
+        }
+    }
+    if first_seg != usize::MAX {
+        let lead = leading_ws_run(&segments[first_seg].parts, &mut m).3;
+        max = max.max((cur - lead - tail_drop).max(0.0));
+    }
+    max
+}
+
+fn leading_ws_run(parts: &[Part], m: &mut Measurer<'_, '_>) -> (usize, usize, f32, f32) {
+    let mut skip = 0usize;
+    let mut partial_bytes = 0usize;
+    let mut partial_w = 0.0f32;
+    let mut total_w = 0.0f32;
+    for (index, part) in parts.iter().enumerate() {
+        if !matches!(m.items[part.item], InlineItem::Text { .. }) {
+            break;
+        }
+        let (b, w) = m.leading_ws(part.item, part.range.clone());
+        if b == part.range.len() {
+            skip = index + 1;
+            total_w += w;
+        } else if b > 0 {
+            partial_bytes = b;
+            partial_w = w;
+            total_w += w;
+            break;
+        } else {
+            break;
+        }
+    }
+    (skip, partial_bytes, partial_w, total_w)
 }
 
 pub(crate) fn layout_inline(
@@ -132,7 +210,6 @@ pub(crate) fn layout_inline(
     };
     let segments = segments(items, &mut m);
     let lines = fill_lines(&segments, wrap_width);
-
     let strut_m = measure_line_at("x".as_ptr() as usize, 0, 1, "x", strut, font_db);
     let mut placements: Vec<Placement> = items
         .iter()
@@ -158,16 +235,22 @@ pub(crate) fn layout_inline(
                 }),
             }
         }
+        let (skip_parts, lead_bytes, lead_w, _) = leading_ws_run(&parts, &mut m);
         let mut xs = Vec::with_capacity(parts.len());
         let mut cursor = 0.0f32;
-        for part in &parts {
+        for (index, part) in parts.iter().enumerate() {
             xs.push(cursor);
-            cursor += m.part_width(part.item, part.range.clone());
+            if index < skip_parts {
+                continue;
+            }
+            let w = m.part_width(part.item, part.range.clone());
+            cursor += if index == skip_parts { w - lead_w } else { w };
         }
         let line_w = match parts.last() {
             Some(last) => {
-                cursor - m.part_width(last.item, last.range.clone())
-                    + m.trimmed_width(last.item, last.range.clone())
+                (cursor - m.part_width(last.item, last.range.clone())
+                    + m.trimmed_width(last.item, last.range.clone()))
+                    .max(0.0)
             }
             None => 0.0,
         };
@@ -178,7 +261,10 @@ pub(crate) fn layout_inline(
         let mut edge_aligned_max = 0.0f32;
         for part in &parts {
             match &items[part.item] {
-                InlineItem::Text { .. } => {
+                InlineItem::Text { text, .. } => {
+                    if &text[part.range.clone()] == "\n" {
+                        continue;
+                    }
                     let lm = m.text(part.item, part.range.clone());
                     above = above.max(lm.baseline);
                     below = below.max(lm.line_height - lm.baseline);
@@ -200,14 +286,24 @@ pub(crate) fn layout_inline(
         }
         let line_h = (above + below).max(edge_aligned_max);
         let baseline_y = y + above;
-
-        for (part, x) in parts.iter().zip(xs) {
+        for (index, (part, x)) in parts.iter().zip(xs).enumerate() {
+            if index < skip_parts {
+                continue;
+            }
             let x = x + shift;
             match (&items[part.item], &mut placements[part.item]) {
                 (InlineItem::Text { .. }, Placement::Text(frags)) => {
-                    let lm = m.text(part.item, part.range.clone());
+                    let range = if index == skip_parts && lead_bytes > 0 {
+                        (part.range.start + lead_bytes)..part.range.end
+                    } else {
+                        part.range.clone()
+                    };
+                    if range.is_empty() {
+                        continue;
+                    }
+                    let lm = m.text(part.item, range.clone());
                     frags.push(Fragment {
-                        range: part.range.clone(),
+                        range,
                         x,
                         y: baseline_y - lm.baseline,
                         width: lm.width,
@@ -297,10 +393,14 @@ fn segments(items: &[InlineItem<'_>], m: &mut Measurer<'_, '_>) -> Vec<Segment> 
         {
             continue;
         }
+        let mut seg_end = pos;
+        if forced && pos > 0 && joined.as_bytes().get(pos - 1) == Some(&b'\n') {
+            seg_end = pos - 1;
+        }
         let mut parts = Vec::new();
         for (index, span) in &spans {
             let start = span.start.max(prev);
-            let end = span.end.min(pos);
+            let end = span.end.min(seg_end);
             if start >= end {
                 continue;
             }
@@ -314,16 +414,18 @@ fn segments(items: &[InlineItem<'_>], m: &mut Measurer<'_, '_>) -> Vec<Segment> 
             });
         }
         prev = pos;
-        if parts.is_empty() {
+        if parts.is_empty() && !forced {
             continue;
         }
         let width: f32 = parts
             .iter()
             .map(|p| m.part_width(p.item, p.range.clone()))
             .sum();
-        let last = parts.last().expect("non-empty");
-        let trimmed = width - m.part_width(last.item, last.range.clone())
-            + m.trimmed_width(last.item, last.range.clone());
+        let trimmed = match parts.last() {
+            Some(last) => width - m.part_width(last.item, last.range.clone())
+                + m.trimmed_width(last.item, last.range.clone()),
+            None => 0.0,
+        };
         out.push(Segment {
             parts,
             width,

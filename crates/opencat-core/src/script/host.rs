@@ -81,6 +81,7 @@ pub trait ScriptHost {
         EMPTY.get_or_init(Default::default)
     }
     fn set_initial_style_from_node(&mut self, _id: &str, _style: &crate::style::NodeStyle) {}
+    fn push_computed_style(&mut self, _id: &str, _style: &crate::style::NodeStyle) {}
     fn text_leaf_ranges(&mut self, _id: &str) -> Vec<(Vec<String>, usize, usize)> {
         Vec::new()
     }

@@ -96,6 +96,13 @@ fn usvg_db_of(doc: &Arc<fontdb::Database>) -> Arc<usvg::fontdb::Database> {
 }
 
 fn parse_tree(text: &str, hrefs: &HashMap<String, Arc<[u8]>>) -> Option<usvg::Tree> {
+    let normalized;
+    let text = if text.contains("pathLength") || text.contains("pathlength") {
+        normalized = normalize_path_length_dashes(text);
+        normalized.as_str()
+    } else {
+        text
+    };
     let mut opt = usvg::Options {
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
@@ -150,6 +157,953 @@ fn parse_tree(text: &str, hrefs: &HashMap<String, Arc<[u8]>>) -> Option<usvg::Tr
         return Some(tree);
     }
     usvg::Tree::from_str(&patch_zero_size_root(text), &opt).ok()
+}
+
+struct DashCssRule {
+    tag: Option<String>,
+    classes: Vec<String>,
+    dasharray: Option<String>,
+    dashoffset: Option<String>,
+}
+
+fn normalize_path_length_dashes(markup: &str) -> String {
+    if !markup.contains("pathLength") && !markup.contains("pathlength") {
+        return markup.to_string();
+    }
+    let css_rules = collect_dash_css_rules(markup);
+    let mut out = String::with_capacity(markup.len());
+    let mut rest = markup;
+    loop {
+        let Some(rel) = find_next_path_tag(rest) else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..rel]);
+        let Some(end) = path_tag_span(&rest[rel..]) else {
+            out.push_str(&rest[rel..]);
+            break;
+        };
+        let tag = &rest[rel..rel + end];
+        match rewrite_path_tag(tag, &css_rules) {
+            Some(new_tag) => out.push_str(&new_tag),
+            None => out.push_str(tag),
+        }
+        rest = &rest[rel + end..];
+    }
+    out
+}
+
+fn find_next_path_tag(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i + 5 <= b.len() {
+        if b[i] == b'<'
+            && b[i + 1].eq_ignore_ascii_case(&b'p')
+            && b[i + 2].eq_ignore_ascii_case(&b'a')
+            && b[i + 3].eq_ignore_ascii_case(&b't')
+            && b[i + 4].eq_ignore_ascii_case(&b'h')
+        {
+            let after = i + 5;
+            if after >= b.len()
+                || b[after].is_ascii_whitespace()
+                || b[after] == b'>'
+                || b[after] == b'/'
+            {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn path_tag_span(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut quote = 0u8;
+    while i < b.len() {
+        let c = b[i];
+        if quote != 0 {
+            if c == quote {
+                quote = 0;
+            }
+        } else if c == b'"' || c == b'\'' {
+            quote = c;
+        } else if c == b'>' {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_tag_attrs(tag: &str) -> Vec<(String, String)> {
+    let mut attrs = Vec::new();
+    let chars: Vec<char> = tag.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    while i < n {
+        if !chars[i].is_ascii_whitespace() {
+            break;
+        }
+        i += 1;
+    }
+    while i < n {
+        while i < n && chars[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= n || chars[i] == '>' {
+            break;
+        }
+        if chars[i] == '/' {
+            i += 1;
+            continue;
+        }
+        let name_start = i;
+        while i < n && chars[i] != '=' && chars[i] != '>' && !chars[i].is_ascii_whitespace() && chars[i] != '/'
+        {
+            i += 1;
+        }
+        let name: String = chars[name_start..i].iter().collect();
+        let mut j = i;
+        while j < n && chars[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < n && chars[j] == '=' {
+            j += 1;
+            while j < n && chars[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < n && (chars[j] == '"' || chars[j] == '\'') {
+                let q = chars[j];
+                j += 1;
+                let vs = j;
+                while j < n && chars[j] != q {
+                    j += 1;
+                }
+                let val: String = chars[vs..j].iter().collect();
+                attrs.push((name, val));
+                if j < n {
+                    j += 1;
+                }
+                i = j;
+            } else {
+                let vs = j;
+                while j < n && !chars[j].is_ascii_whitespace() && chars[j] != '>' {
+                    j += 1;
+                }
+                let val: String = chars[vs..j].iter().collect();
+                attrs.push((name, val));
+                i = j;
+            }
+        } else {
+            attrs.push((name, String::new()));
+            i = name_start + 1;
+        }
+    }
+    attrs
+}
+
+fn attr_get<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn rewrite_path_tag(tag: &str, css_rules: &[DashCssRule]) -> Option<String> {
+    let attrs = parse_tag_attrs(tag);
+    let path_length = attr_get(&attrs, "pathLength")?.trim().parse::<f64>().ok()?;
+    if !(path_length > 0.0) {
+        return None;
+    }
+    let d_raw = attr_get(&attrs, "d")?;
+    let d = unescape_min(d_raw);
+    let geom = path_data_length(&d)?;
+    if !(geom > 0.0) {
+        return None;
+    }
+    let ratio = geom / path_length;
+
+    let style_raw = attr_get(&attrs, "style").unwrap_or("");
+    let mut style_has_dasharray = false;
+    let mut style_has_dashoffset = false;
+    let mut new_style_parts: Vec<String> = Vec::new();
+    if !style_raw.trim().is_empty() {
+        for decl in style_raw.split(';') {
+            let (name, value) = match decl.split_once(':') {
+                Some((n, v)) => (n.trim().to_ascii_lowercase(), v),
+                None => {
+                    new_style_parts.push(decl.to_string());
+                    continue;
+                }
+            };
+            if name == "stroke-dasharray" {
+                style_has_dasharray = true;
+                new_style_parts.push(format!(
+                    "stroke-dasharray: {}",
+                    scale_dash_value(value.trim(), ratio)
+                ));
+            } else if name == "stroke-dashoffset" {
+                style_has_dashoffset = true;
+                new_style_parts.push(format!(
+                    "stroke-dashoffset: {}",
+                    scale_dash_value(value.trim(), ratio)
+                ));
+            } else {
+                new_style_parts.push(decl.to_string());
+            }
+        }
+    }
+
+    let class_attr = attr_get(&attrs, "class").unwrap_or("");
+    let classes: Vec<String> = class_attr
+        .split_whitespace()
+        .map(|c| c.to_string())
+        .collect();
+    let (css_dasharray, css_dashoffset) = match_dash_css(css_rules, "path", &classes);
+
+    let mut add_dasharray = false;
+    let mut add_dashoffset = false;
+    let mut scaled_dasharray = String::new();
+    let mut scaled_dashoffset = String::new();
+
+    if !style_has_dasharray {
+        if let Some(v) = attr_get(&attrs, "stroke-dasharray") {
+            if !v.trim().is_empty() {
+                scaled_dasharray = scale_dash_value(v.trim(), ratio);
+                add_dasharray = true;
+            }
+        } else if let Some(v) = css_dasharray {
+            if !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("none") {
+                scaled_dasharray = scale_dash_value(v.trim(), ratio);
+                add_dasharray = true;
+            }
+        }
+    }
+    if !style_has_dashoffset {
+        if let Some(v) = attr_get(&attrs, "stroke-dashoffset") {
+            if !v.trim().is_empty() {
+                scaled_dashoffset = scale_dash_value(v.trim(), ratio);
+                add_dashoffset = true;
+            }
+        } else if let Some(v) = css_dashoffset {
+            if !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("none") {
+                scaled_dashoffset = scale_dash_value(v.trim(), ratio);
+                add_dashoffset = true;
+            }
+        }
+    }
+
+    if !add_dasharray && !add_dashoffset {
+        if style_has_dasharray || style_has_dashoffset {
+            let joined = new_style_parts.join(";");
+            return Some(set_tag_style(tag, &joined));
+        }
+        return None;
+    }
+
+    let mut final_parts = new_style_parts;
+    if final_parts.last().map(|s| s.trim().is_empty()).unwrap_or(false) && final_parts.len() > 1 {
+        final_parts.pop();
+    }
+    if add_dasharray {
+        final_parts.push(format!("stroke-dasharray: {scaled_dasharray}"));
+    }
+    if add_dashoffset {
+        final_parts.push(format!("stroke-dashoffset: {scaled_dashoffset}"));
+    }
+    let joined = final_parts.join(";");
+    let has_style_attr = attr_get(&attrs, "style").is_some();
+    let new_tag = if has_style_attr {
+        set_tag_style(tag, &joined)
+    } else {
+        insert_style_attr(tag, &joined)
+    };
+    Some(new_tag)
+}
+
+fn set_tag_style(tag: &str, new_style: &str) -> String {
+    let chars: Vec<char> = tag.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    while i < n {
+        while i < n && chars[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= n || chars[i] == '>' {
+            break;
+        }
+        if chars[i] == '/' {
+            i += 1;
+            continue;
+        }
+        let name_start = i;
+        while i < n && chars[i] != '=' && chars[i] != '>' && !chars[i].is_ascii_whitespace() && chars[i] != '/'
+        {
+            i += 1;
+        }
+        let name: String = chars[name_start..i].iter().collect();
+        if name.eq_ignore_ascii_case("style") {
+            let mut j = i;
+            while j < n && chars[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < n && chars[j] == '=' {
+                j += 1;
+                while j < n && chars[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < n && (chars[j] == '"' || chars[j] == '\'') {
+                    let q = chars[j];
+                    j += 1;
+                    let vs = j;
+                    while j < n && chars[j] != q {
+                        j += 1;
+                    }
+                    let mut out = String::with_capacity(tag.len() + new_style.len());
+                    out.extend(chars[..vs].iter());
+                    out.push_str(new_style);
+                    out.extend(chars[j..].iter());
+                    return out;
+                }
+            }
+        }
+        let mut j = i;
+        while j < n && chars[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < n && chars[j] == '=' {
+            j += 1;
+            while j < n && chars[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < n && (chars[j] == '"' || chars[j] == '\'') {
+                let q = chars[j];
+                j += 1;
+                while j < n && chars[j] != q {
+                    j += 1;
+                }
+                if j < n {
+                    j += 1;
+                }
+                i = j;
+            } else {
+                while j < n && !chars[j].is_ascii_whitespace() && chars[j] != '>' {
+                    j += 1;
+                }
+                i = j;
+            }
+        } else {
+            i = name_start + 1;
+        }
+    }
+    tag.to_string()
+}
+
+fn insert_style_attr(tag: &str, new_style: &str) -> String {
+    let insert_at = if tag.trim_end().ends_with("/>") {
+        tag.trim_end().len() - 2
+    } else {
+        match tag.trim_end().rfind('>') {
+            Some(p) => p,
+            None => tag.len(),
+        }
+    };
+    let mut out = String::with_capacity(tag.len() + new_style.len() + 16);
+    out.push_str(&tag[..insert_at]);
+    out.push_str(&format!(" style=\"{new_style}\""));
+    out.push_str(&tag[insert_at..]);
+    out
+}
+
+fn scale_dash_value(value: &str, ratio: f64) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return value.to_string();
+    }
+    let chars: Vec<char> = value.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(value.len());
+    let mut i = 0;
+    while i < n {
+        let c = chars[i];
+        let prev_ok = i == 0
+            || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '.' || chars[i - 1] == '%');
+        if (c == '-' || c == '+' || c == '.' || c.is_ascii_digit()) && prev_ok {
+            let start = i;
+            if c == '-' || c == '+' {
+                i += 1;
+            }
+            while i < n && (chars[i].is_ascii_digit() || chars[i] == '.') {
+                i += 1;
+            }
+            if i < n && (chars[i] == 'e' || chars[i] == 'E') {
+                let save = i;
+                i += 1;
+                if i < n && (chars[i] == '-' || chars[i] == '+') {
+                    i += 1;
+                }
+                if i < n && chars[i].is_ascii_digit() {
+                    while i < n && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                } else {
+                    i = save;
+                }
+            }
+            let num_str: String = chars[start..i].iter().collect();
+            let unit_start = i;
+            while i < n && (chars[i].is_alphabetic() || chars[i] == '%') {
+                i += 1;
+            }
+            let unit: String = chars[unit_start..i].iter().collect();
+            match num_str.parse::<f64>() {
+                Ok(v) if unit.is_empty() || unit.eq_ignore_ascii_case("px") => {
+                    out.push_str(&fmt_scaled(v * ratio));
+                    out.push_str(&unit);
+                }
+                _ => {
+                    out.push_str(&num_str);
+                    out.push_str(&unit);
+                }
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn fmt_scaled(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_string();
+    }
+    if v == v.trunc() && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        let mut s = format!("{:.6}", v);
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+        s
+    }
+}
+
+fn collect_dash_css_rules(markup: &str) -> Vec<DashCssRule> {
+    let mut rules = Vec::new();
+    let mut rest = markup;
+    while let Some(tag_at) = rest.find("<style") {
+        let Some(gt) = rest[tag_at..].find('>') else {
+            break;
+        };
+        let body_at = tag_at + gt + 1;
+        let body_tail = &rest[body_at..];
+        let Some(close) = body_tail.to_ascii_lowercase().find("</style>") else {
+            break;
+        };
+        let body = &body_tail[..close];
+        parse_dash_css_block(body, &mut rules);
+        rest = &body_tail[close + "</style>".len()..];
+    }
+    rules
+}
+
+fn parse_dash_css_block(body: &str, rules: &mut Vec<DashCssRule>) {
+    let body = strip_css_comments(body);
+    for rule in body.split('}') {
+        let Some(brace) = rule.find('{') else {
+            continue;
+        };
+        let selector = &rule[..brace];
+        let decls = &rule[brace + 1..];
+        let mut dasharray = None;
+        let mut dashoffset = None;
+        for decl in decls.split(';') {
+            let Some((name, value)) = decl.split_once(':') else {
+                continue;
+            };
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim().to_string();
+            if name == "stroke-dasharray" {
+                dasharray = Some(value);
+            } else if name == "stroke-dashoffset" {
+                dashoffset = Some(value);
+            }
+        }
+        if dasharray.is_none() && dashoffset.is_none() {
+            continue;
+        }
+        for sel in selector.split(',') {
+            let sel = sel.trim();
+            if sel.is_empty() {
+                continue;
+            }
+            if sel.contains('#')
+                || sel.contains('[')
+                || sel.contains(':')
+                || sel.contains('>')
+                || sel.contains('+')
+                || sel.contains('~')
+                || sel.contains(' ')
+            {
+                continue;
+            }
+            let mut tag = None;
+            let mut classes = Vec::new();
+            let mut valid = true;
+            let mut chars = sel.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '.' => {
+                        let mut name = String::new();
+                        for nc in chars.by_ref() {
+                            if nc == '.' || nc.is_alphanumeric() || nc == '-' || nc == '_' {
+                                name.push(nc);
+                            } else {
+                                break;
+                            }
+                        }
+                        if name.is_empty() {
+                            valid = false;
+                            break;
+                        }
+                        classes.push(name);
+                    }
+                    c if c.is_alphabetic() || c == '*' => {
+                        if c == '*' {
+                            valid = false;
+                            break;
+                        }
+                        let mut name = String::new();
+                        name.push(c);
+                        for nc in chars.by_ref() {
+                            if nc.is_alphanumeric() || nc == '-' || nc == '_' {
+                                name.push(nc);
+                            } else {
+                                break;
+                            }
+                        }
+                        tag = Some(name.to_lowercase());
+                    }
+                    _ => {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            if !valid {
+                continue;
+            }
+            rules.push(DashCssRule {
+                tag,
+                classes,
+                dasharray: dasharray.clone(),
+                dashoffset: dashoffset.clone(),
+            });
+        }
+    }
+}
+
+fn strip_css_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("*/") {
+            Some(end) => rest = &rest[start + end + 2..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn match_dash_css(
+    rules: &[DashCssRule],
+    tag: &str,
+    classes: &[String],
+) -> (Option<String>, Option<String>) {
+    let mut dasharray = None;
+    let mut dashoffset = None;
+    for rule in rules {
+        if let Some(rt) = &rule.tag {
+            if rt != tag {
+                continue;
+            }
+        }
+        if !rule.classes.iter().all(|c| classes.iter().any(|ec| ec == c)) {
+            continue;
+        }
+        if rule.dasharray.is_some() {
+            dasharray = rule.dasharray.clone();
+        }
+        if rule.dashoffset.is_some() {
+            dashoffset = rule.dashoffset.clone();
+        }
+    }
+    (dasharray, dashoffset)
+}
+
+fn unescape_min(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn path_data_length(d: &str) -> Option<f64> {
+    let chars: Vec<char> = d.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    let mut total = 0.0;
+    let mut cur = (0.0, 0.0);
+    let mut sub_start = (0.0, 0.0);
+    let mut prev_cubic: Option<(f64, f64)> = None;
+    let mut prev_quad: Option<(f64, f64)> = None;
+    let mut last_cmd = 0u8;
+    let mut last_rel = false;
+
+    while i < n {
+        skip_path_sep(&chars, &mut i);
+        if i >= n {
+            break;
+        }
+        if chars[i].is_ascii_alphabetic() {
+            let c = chars[i];
+            last_rel = c.is_ascii_lowercase();
+            last_cmd = match c.to_ascii_uppercase() {
+                'M' => b'M',
+                'L' => b'L',
+                'H' => b'H',
+                'V' => b'V',
+                'C' => b'C',
+                'S' => b'S',
+                'Q' => b'Q',
+                'T' => b'T',
+                'A' => b'A',
+                'Z' => b'Z',
+                _ => return None,
+            };
+            i += 1;
+        }
+        if last_cmd == 0 {
+            break;
+        }
+        if last_cmd == b'Z' {
+            total += path_dist(cur, sub_start);
+            cur = sub_start;
+            prev_cubic = None;
+            prev_quad = None;
+            continue;
+        }
+        let mut first_set = true;
+        loop {
+            skip_path_sep(&chars, &mut i);
+            if i >= n || chars[i].is_ascii_alphabetic() {
+                break;
+            }
+            let cmd = if last_cmd == b'M' && !first_set { b'L' } else { last_cmd };
+            let rel = last_rel;
+            match cmd {
+                b'M' | b'L' => {
+                    let x = read_path_num(&chars, &mut i)?;
+                    let y = read_path_num(&chars, &mut i)?;
+                    let (mut x, mut y) = (x, y);
+                    if rel {
+                        x += cur.0;
+                        y += cur.1;
+                    }
+                    if cmd == b'M' && first_set {
+                        cur = (x, y);
+                        sub_start = (x, y);
+                    } else {
+                        total += path_dist(cur, (x, y));
+                        cur = (x, y);
+                    }
+                }
+                b'H' => {
+                    let mut x = read_path_num(&chars, &mut i)?;
+                    if rel {
+                        x += cur.0;
+                    }
+                    total += path_dist(cur, (x, cur.1));
+                    cur = (x, cur.1);
+                }
+                b'V' => {
+                    let mut y = read_path_num(&chars, &mut i)?;
+                    if rel {
+                        y += cur.1;
+                    }
+                    total += path_dist(cur, (cur.0, y));
+                    cur = (cur.0, y);
+                }
+                b'C' => {
+                    let x1 = read_path_num(&chars, &mut i)?;
+                    let y1 = read_path_num(&chars, &mut i)?;
+                    let x2 = read_path_num(&chars, &mut i)?;
+                    let y2 = read_path_num(&chars, &mut i)?;
+                    let x = read_path_num(&chars, &mut i)?;
+                    let y = read_path_num(&chars, &mut i)?;
+                    let (x1, y1, x2, y2, x, y) = if rel {
+                        (x1 + cur.0, y1 + cur.1, x2 + cur.0, y2 + cur.1, x + cur.0, y + cur.1)
+                    } else {
+                        (x1, y1, x2, y2, x, y)
+                    };
+                    total += cubic_bezier_len(cur, (x1, y1), (x2, y2), (x, y));
+                    prev_cubic = Some((x2, y2));
+                    cur = (x, y);
+                }
+                b'S' => {
+                    let x2 = read_path_num(&chars, &mut i)?;
+                    let y2 = read_path_num(&chars, &mut i)?;
+                    let x = read_path_num(&chars, &mut i)?;
+                    let y = read_path_num(&chars, &mut i)?;
+                    let (mut x2, mut y2, mut x, mut y) = (x2, y2, x, y);
+                    if rel {
+                        x2 += cur.0;
+                        y2 += cur.1;
+                        x += cur.0;
+                        y += cur.1;
+                    }
+                    let ctrl1 = match prev_cubic {
+                        Some((cx, cy)) => (2.0 * cur.0 - cx, 2.0 * cur.1 - cy),
+                        None => cur,
+                    };
+                    total += cubic_bezier_len(cur, ctrl1, (x2, y2), (x, y));
+                    prev_cubic = Some((x2, y2));
+                    cur = (x, y);
+                }
+                b'Q' => {
+                    let x1 = read_path_num(&chars, &mut i)?;
+                    let y1 = read_path_num(&chars, &mut i)?;
+                    let x = read_path_num(&chars, &mut i)?;
+                    let y = read_path_num(&chars, &mut i)?;
+                    let (x1, y1, x, y) = if rel {
+                        (x1 + cur.0, y1 + cur.1, x + cur.0, y + cur.1)
+                    } else {
+                        (x1, y1, x, y)
+                    };
+                    total += quad_bezier_len(cur, (x1, y1), (x, y));
+                    prev_quad = Some((x1, y1));
+                    cur = (x, y);
+                }
+                b'T' => {
+                    let x = read_path_num(&chars, &mut i)?;
+                    let y = read_path_num(&chars, &mut i)?;
+                    let (mut x, mut y) = (x, y);
+                    if rel {
+                        x += cur.0;
+                        y += cur.1;
+                    }
+                    let ctrl = match prev_quad {
+                        Some((cx, cy)) => (2.0 * cur.0 - cx, 2.0 * cur.1 - cy),
+                        None => cur,
+                    };
+                    total += quad_bezier_len(cur, ctrl, (x, y));
+                    prev_quad = Some(ctrl);
+                    cur = (x, y);
+                }
+                b'A' => {
+                    let rx = read_path_num(&chars, &mut i)?;
+                    let ry = read_path_num(&chars, &mut i)?;
+                    let x_rot = read_path_num(&chars, &mut i)?;
+                    let f_a = read_path_num(&chars, &mut i)?;
+                    let f_s = read_path_num(&chars, &mut i)?;
+                    let x = read_path_num(&chars, &mut i)?;
+                    let y = read_path_num(&chars, &mut i)?;
+                    let (mut x, mut y) = (x, y);
+                    if rel {
+                        x += cur.0;
+                        y += cur.1;
+                    }
+                    total += arc_len(cur, (x, y), rx, ry, x_rot, f_a, f_s);
+                    prev_cubic = None;
+                    prev_quad = None;
+                    cur = (x, y);
+                }
+                _ => return None,
+            }
+            first_set = false;
+        }
+    }
+    Some(total)
+}
+
+fn skip_path_sep(chars: &[char], i: &mut usize) {
+    while *i < chars.len() && (chars[*i].is_ascii_whitespace() || chars[*i] == ',') {
+        *i += 1;
+    }
+}
+
+fn read_path_num(chars: &[char], i: &mut usize) -> Option<f64> {
+    let n = chars.len();
+    skip_path_sep(chars, i);
+    let start = *i;
+    if *i < n && (chars[*i] == '-' || chars[*i] == '+') {
+        *i += 1;
+    }
+    let mut digits = false;
+    while *i < n && chars[*i].is_ascii_digit() {
+        *i += 1;
+        digits = true;
+    }
+    if *i < n && chars[*i] == '.' {
+        *i += 1;
+        while *i < n && chars[*i].is_ascii_digit() {
+            *i += 1;
+            digits = true;
+        }
+    }
+    if !digits {
+        *i = start;
+        return None;
+    }
+    if *i < n && (chars[*i] == 'e' || chars[*i] == 'E') {
+        let save = *i;
+        *i += 1;
+        if *i < n && (chars[*i] == '-' || chars[*i] == '+') {
+            *i += 1;
+        }
+        let mut ed = false;
+        while *i < n && chars[*i].is_ascii_digit() {
+            *i += 1;
+            ed = true;
+        }
+        if !ed {
+            *i = save;
+        }
+    }
+    let s: String = chars[start..*i].iter().collect();
+    s.parse().ok()
+}
+
+fn path_dist(a: (f64, f64), b: (f64, f64)) -> f64 {
+    ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
+}
+
+fn cubic_bezier_len(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64)) -> f64 {
+    let segments = 24;
+    let mut len = 0.0;
+    let mut prev = p0;
+    for s in 1..=segments {
+        let t = s as f64 / segments as f64;
+        let mt = 1.0 - t;
+        let x = mt * mt * mt * p0.0
+            + 3.0 * mt * mt * t * p1.0
+            + 3.0 * mt * t * t * p2.0
+            + t * t * t * p3.0;
+        let y = mt * mt * mt * p0.1
+            + 3.0 * mt * mt * t * p1.1
+            + 3.0 * mt * t * t * p2.1
+            + t * t * t * p3.1;
+        len += path_dist(prev, (x, y));
+        prev = (x, y);
+    }
+    len
+}
+
+fn quad_bezier_len(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64)) -> f64 {
+    let segments = 24;
+    let mut len = 0.0;
+    let mut prev = p0;
+    for s in 1..=segments {
+        let t = s as f64 / segments as f64;
+        let mt = 1.0 - t;
+        let x = mt * mt * p0.0 + 2.0 * mt * t * p1.0 + t * t * p2.0;
+        let y = mt * mt * p0.1 + 2.0 * mt * t * p1.1 + t * t * p2.1;
+        len += path_dist(prev, (x, y));
+        prev = (x, y);
+    }
+    len
+}
+
+fn arc_len(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    rx: f64,
+    ry: f64,
+    x_rot_deg: f64,
+    f_a: f64,
+    f_s: f64,
+) -> f64 {
+    let chord = path_dist(p0, p1);
+    if !(rx > 0.0) || !(ry > 0.0) || chord <= 0.0 {
+        return chord;
+    }
+    let phi = x_rot_deg.to_radians();
+    let cos_phi = phi.cos();
+    let sin_phi = phi.sin();
+    let x1p = cos_phi * (p0.0 - p1.0) / 2.0 + sin_phi * (p0.1 - p1.1) / 2.0;
+    let y1p = -sin_phi * (p0.0 - p1.0) / 2.0 + cos_phi * (p0.1 - p1.1) / 2.0;
+    let mut rx2 = rx;
+    let mut ry2 = ry;
+    let lambda = (x1p * x1p) / (rx2 * rx2) + (y1p * y1p) / (ry2 * ry2);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx2 *= s;
+        ry2 *= s;
+    }
+    let num = (rx2 * rx2) * (ry2 * ry2) - (rx2 * rx2) * (y1p * y1p) - (ry2 * ry2) * (x1p * x1p);
+    let den = (rx2 * rx2) * (y1p * y1p) + (ry2 * ry2) * (x1p * x1p);
+    let co = if den == 0.0 {
+        0.0
+    } else {
+        (num / den).max(0.0).sqrt()
+    };
+    let sign = if f_a != f_s { 1.0 } else { -1.0 };
+    let cxp = sign * co * ((rx2 * y1p) / ry2);
+    let cyp = sign * co * -((ry2 * x1p) / rx2);
+    let cx = cos_phi * cxp - sin_phi * cyp + (p0.0 + p1.0) / 2.0;
+    let cy = sin_phi * cxp + cos_phi * cyp + (p0.1 + p1.1) / 2.0;
+    let angle = |ux: f64, uy: f64, vx: f64, vy: f64| -> f64 {
+        let dot = ux * vx + uy * vy;
+        let len = path_dist((0.0, 0.0), (ux, uy)) * path_dist((0.0, 0.0), (vx, vy));
+        let cos = if len == 0.0 {
+            1.0
+        } else {
+            (dot / len).clamp(-1.0, 1.0)
+        };
+        let mut a = cos.acos();
+        if ux * vy - uy * vx < 0.0 {
+            a = -a;
+        }
+        a
+    };
+    let theta1 = angle(1.0, 0.0, (x1p - cxp) / rx2, (y1p - cyp) / ry2);
+    let mut d_theta = angle(
+        (x1p - cxp) / rx2,
+        (y1p - cyp) / ry2,
+        (-x1p - cxp) / rx2,
+        (-y1p - cyp) / ry2,
+    );
+    if f_s < 0.0 && d_theta > 0.0 {
+        d_theta -= 2.0 * std::f64::consts::PI;
+    } else if f_s >= 0.0 && d_theta < 0.0 {
+        d_theta += 2.0 * std::f64::consts::PI;
+    }
+    let segments = 32;
+    let mut len = 0.0;
+    let mut prev = p0;
+    for s in 1..=segments {
+        let theta = theta1 + d_theta * (s as f64 / segments as f64);
+        let x = cx + cos_phi * rx2 * theta.cos() - sin_phi * ry2 * theta.sin();
+        let y = cy + sin_phi * rx2 * theta.cos() + cos_phi * ry2 * theta.sin();
+        len += path_dist(prev, (x, y));
+        prev = (x, y);
+    }
+    len
 }
 
 fn image_kind_of(href: &str, bytes: &[u8], opt: &usvg::Options) -> Option<ImageKind> {
@@ -226,10 +1180,252 @@ pub fn load_tree_markup(markup: &str) -> Option<Arc<usvg::Tree>> {
     if let Some(tree) = cache.lock().ok()?.get(&key) {
         return Some(tree.clone());
     }
-    let normalized = normalize_style_transforms(markup);
+    let normalized = normalize_css_vars_and_units(markup);
+    let normalized = normalize_style_transforms(&normalized);
     let tree = Arc::new(parse_tree(&normalized, &HashMap::new())?);
     cache.lock().ok()?.insert(key, tree.clone());
     Some(tree)
+}
+
+const CONTAINER_UNITS: [&str; 6] = ["cqmin", "cqmax", "cqw", "cqh", "vw", "vh"];
+
+fn normalize_css_vars_and_units(markup: &str) -> String {
+    if !markup.contains("var(")
+        && !CONTAINER_UNITS.iter().any(|unit| markup.contains(unit))
+    {
+        return markup.to_string();
+    }
+    let viewport = root_viewport_size(markup);
+    let vars = resolve_css_vars(collect_css_vars(markup));
+    let mut out = String::with_capacity(markup.len());
+    let mut rest = markup;
+    loop {
+        let style_tag = rest.find("<style");
+        let style_attr = rest.find("style=\"");
+        let take_attr = match (style_tag, style_attr) {
+            (Some(tag_at), Some(attr_at)) => attr_at < tag_at,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if take_attr {
+            let Some(attr_at) = style_attr else {
+                out.push_str(rest);
+                break;
+            };
+            let (head, tail) = rest.split_at(attr_at + "style=\"".len());
+            out.push_str(head);
+            let Some(end) = tail.find('"') else {
+                out.push_str(tail);
+                break;
+            };
+            let (value, after) = tail.split_at(end);
+            out.push_str(&rewrite_css_text(value, &vars, viewport));
+            out.push('"');
+            rest = &after[1..];
+            continue;
+        }
+        let Some(tag_at) = style_tag else {
+            out.push_str(rest);
+            break;
+        };
+        let (head, tail) = rest.split_at(tag_at);
+        out.push_str(head);
+        let Some(gt) = tail.find('>') else {
+            out.push_str(tail);
+            break;
+        };
+        let body_at = tag_at + gt + 1;
+        let (body_head, body_tail) = rest.split_at(body_at);
+        out.push_str(body_head);
+        let Some(close) = body_tail.to_ascii_lowercase().find("</style>") else {
+            out.push_str(body_tail);
+            break;
+        };
+        let (body, after) = body_tail.split_at(close);
+        out.push_str(&rewrite_css_text(body, &vars, viewport));
+        rest = &after["</style>".len()..];
+    }
+    out
+}
+
+fn rewrite_css_text(text: &str, vars: &HashMap<String, String>, viewport: (f32, f32)) -> String {
+    let text = substitute_var_refs(text, vars, 0);
+    if CONTAINER_UNITS.iter().any(|unit| text.contains(unit)) {
+        rewrite_container_units(&text, viewport)
+    } else {
+        text
+    }
+}
+
+fn collect_css_vars(markup: &str) -> HashMap<String, String> {
+    let mut vars = HashMap::new();
+    let mut rest = markup;
+    while let Some(i) = rest.find("style=\"") {
+        let (_, tail) = rest.split_at(i + "style=\"".len());
+        let Some(end) = tail.find('"') else { break };
+        let (value, after) = tail.split_at(end);
+        harvest_css_vars(value, &mut vars);
+        rest = &after[1..];
+    }
+    let mut rest = markup;
+    while let Some(i) = rest.find("<style") {
+        let (_, tail) = rest.split_at(i);
+        let Some(gt) = tail.find('>') else { break };
+        let (_, body_tail) = rest.split_at(i + gt + 1);
+        let Some(close) = body_tail.to_ascii_lowercase().find("</style>") else {
+            break;
+        };
+        let (body, after) = body_tail.split_at(close);
+        harvest_css_vars(body, &mut vars);
+        rest = &after["</style>".len()..];
+    }
+    vars
+}
+
+fn harvest_css_vars(text: &str, vars: &mut HashMap<String, String>) {
+    for decl in text.split(';') {
+        let Some((name, value)) = decl.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if let Some(key) = name.strip_prefix("--") {
+            vars.insert(key.to_string(), value.trim().to_string());
+        }
+    }
+}
+
+fn resolve_css_vars(vars: HashMap<String, String>) -> HashMap<String, String> {
+    let mut resolved = vars.clone();
+    for _ in 0..4 {
+        let mut next = resolved.clone();
+        for (key, value) in &vars {
+            next.insert(key.clone(), substitute_var_refs(value, &vars, 0));
+        }
+        if next == resolved {
+            break;
+        }
+        resolved = next;
+    }
+    resolved
+}
+
+pub(crate) fn substitute_var_refs(text: &str, vars: &HashMap<String, String>, depth: u8) -> String {
+    if depth > 4 {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("var(") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + "var(".len()..];
+        let Some(close) = matching_paren(after) else {
+            out.push_str(after);
+            return out;
+        };
+        let (inner, tail) = after.split_at(close);
+        let (name, fallback) = match inner.split_once(',') {
+            Some((name, fallback)) => (name.trim(), Some(fallback.trim())),
+            None => (inner.trim(), None),
+        };
+        match vars.get(name.trim_start_matches("--")) {
+            Some(value) => out.push_str(value),
+            None => match fallback {
+                Some(fallback) => out.push_str(&substitute_var_refs(fallback, vars, depth + 1)),
+                None => {
+                    out.push_str(&rest[i..]);
+                    return out;
+                }
+            },
+        }
+        rest = &tail[1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn matching_paren(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(i),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn root_viewport_size(markup: &str) -> (f32, f32) {
+    let side = |tag: &str, name: &str| -> Option<f32> {
+        let key = format!("{name}=\"");
+        let at = tag.find(&key)? + key.len();
+        let rest = &tag[at..];
+        let close = rest.find('"')?;
+        rest[..close]
+            .trim()
+            .trim_end_matches("px")
+            .trim()
+            .parse::<f32>()
+            .ok()
+    };
+    let Some(start) = markup.find("<svg") else {
+        return (1920.0, 1080.0);
+    };
+    let Some(end) = markup[start..].find('>') else {
+        return (1920.0, 1080.0);
+    };
+    let tag = &markup[start..start + end];
+    (
+        side(tag, "width").filter(|v| *v > 0.0).unwrap_or(1920.0),
+        side(tag, "height").filter(|v| *v > 0.0).unwrap_or(1080.0),
+    )
+}
+
+fn rewrite_container_units(text: &str, viewport: (f32, f32)) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let starts_number = c.is_ascii_digit()
+            || c == '.'
+            || ((c == '+' || c == '-') && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()));
+        let detached = i == 0
+            || !chars[i - 1].is_alphanumeric()
+                && !matches!(chars[i - 1], '_' | '-' | '.' | '%' | '+');
+        if starts_number && detached {
+            let mut j = i + usize::from(matches!(c, '+' | '-'));
+            while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
+                j += 1;
+            }
+            let mut k = j;
+            while k < chars.len() && (chars[k].is_alphanumeric() || chars[k] == '%') {
+                k += 1;
+            }
+            let unit: String = chars[j..k].iter().collect();
+            let parsed: Option<f32> = chars[i..j].iter().collect::<String>().parse().ok();
+            if let Some(px) = parsed.and_then(|value| container_unit_px(&unit, value, viewport)) {
+                out.push_str(&format!("{px}px"));
+                i = k;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn container_unit_px(unit: &str, value: f32, viewport: (f32, f32)) -> Option<f32> {
+    let scale = match unit.to_ascii_lowercase().as_str() {
+        "cqw" | "vw" => viewport.0,
+        "cqh" | "vh" => viewport.1,
+        "cqmin" => viewport.0.min(viewport.1),
+        "cqmax" => viewport.0.max(viewport.1),
+        _ => return None,
+    };
+    Some(value * scale / 100.0)
 }
 
 fn normalize_style_transforms(markup: &str) -> String {
@@ -298,6 +1494,14 @@ fn transforms_to_svg(transforms: &[crate::style::Transform]) -> Option<String> {
             T::SkewXDeg { value } => parts.push(format!("skewX({value})")),
             T::SkewYDeg { value } => parts.push(format!("skewY({value})")),
             T::SkewDeg { x, y } => parts.push(format!("skewX({x}) skewY({y})")),
+            T::Matrix3d { values } => {
+                if !crate::geom::Mat4(*values).is_3d() {
+                    parts.push(format!(
+                        "matrix({} {} {} {} {} {})",
+                        values[0], values[1], values[4], values[5], values[12], values[13]
+                    ));
+                }
+            }
             T::Rotate3 { .. }
             | T::TranslateZ { .. }
             | T::RotateXDeg { .. }
@@ -314,8 +1518,147 @@ pub fn tree_size(tree: &usvg::Tree) -> (f32, f32) {
     (s.width(), s.height())
 }
 
+fn svg_root_tag(markup: &str) -> &str {
+    let Some(start) = markup.find("<svg") else {
+        return "";
+    };
+    let rest = &markup[start..];
+    let mut quote = 0u8;
+    for (i, &b) in rest.as_bytes().iter().enumerate() {
+        if i < 4 {
+            continue;
+        }
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = b,
+            b'>' => return &rest[..i + 1],
+            _ => {}
+        }
+    }
+    rest
+}
 
-pub fn emit_svg(builder: &mut DrawOpBuilder, tree: &usvg::Tree, dst: Rect4, clip_overflow: bool) {
+fn svg_attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let name = name.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find(&name) {
+        let at = from + rel;
+        let prev_ok = at == 0 || !tag.as_bytes()[at - 1].is_ascii_alphanumeric();
+        let after = &tag[at + name.len()..];
+        let after = after.trim_start();
+        if prev_ok && after.starts_with('=') {
+            let val = after[1..].trim_start();
+            let quote = val.as_bytes().first().copied().filter(|q| *q == b'"' || *q == b'\'');
+            let owned;
+            let raw = match quote {
+                Some(q) => {
+                    let inner = &val[1..];
+                    let end = inner.find(q as char)?;
+                    owned = inner[..end].to_string();
+                    &owned
+                }
+                None => {
+                    let end = val
+                        .find(|c: char| c.is_whitespace())
+                        .unwrap_or(val.len());
+                    &val[..end]
+                }
+            };
+            return Some(raw.to_string());
+        }
+        from = at + 1;
+    }
+    None
+}
+
+fn svg_aspect(value: Option<&str>) -> (u8, bool) {
+    let mut x = 1usize;
+    let mut y = 1usize;
+    let mut slice = false;
+    match value {
+        None => {}
+        Some(text) => {
+            for tok in text.split_whitespace() {
+                match tok.to_ascii_lowercase().as_str() {
+                    "none" => return (0, false),
+                    "meet" => slice = false,
+                    "slice" => slice = true,
+                    "xmin" => x = 0,
+                    "xmid" => x = 1,
+                    "xmax" => x = 2,
+                    "ymin" => y = 0,
+                    "ymid" => y = 1,
+                    "ymax" => y = 2,
+                    _ => {}
+                }
+            }
+        }
+    }
+    ((x * 3 + y + 1) as u8, slice)
+}
+
+fn svg_view_box(markup: &str) -> Option<[f64; 4]> {
+    let tag = svg_root_tag(markup);
+    if tag.is_empty() {
+        return None;
+    }
+    let raw = svg_attr(tag, "viewBox")?;
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut out = [0.0f64; 4];
+    for (slot, part) in out.iter_mut().zip(parts) {
+        *slot = part.parse().ok()?;
+    }
+    (out[2] > 0.0 && out[3] > 0.0).then_some(out)
+}
+
+fn vb_transform(vb: [f64; 4], w: f64, h: f64, aspect: (u8, bool)) -> (f64, f64, f64, f64) {
+    let (sx0, sy0) = (w / vb[2], h / vb[3]);
+    let (sx, sy) = if aspect.0 == 0 {
+        (sx0, sy0)
+    } else {
+        let s = if aspect.1 { sx0.max(sy0) } else { sx0.min(sy0) };
+        (s, s)
+    };
+    let x = -vb[0] * sx;
+    let y = -vb[1] * sy;
+    let ww = w - vb[2] * sx;
+    let hh = h - vb[3] * sy;
+    if aspect.0 == 0 {
+        return (sx, sy, x, y);
+    }
+    let code = aspect.0 as usize;
+    let x_part = (code - 1) / 3;
+    let y_part = (code - 1) % 3;
+    let tx = x + match x_part {
+        0 => 0.0,
+        1 => ww / 2.0,
+        _ => ww,
+    };
+    let ty = y + match y_part {
+        0 => 0.0,
+        1 => hh / 2.0,
+        _ => hh,
+    };
+    (sx, sy, tx, ty)
+}
+
+
+pub fn emit_svg(
+    builder: &mut DrawOpBuilder,
+    tree: &usvg::Tree,
+    dst: Rect4,
+    clip_overflow: bool,
+    root_markup: &str,
+) {
     if crate::env::flag("OC_SVG_TEXT_DEBUG") {
         fn walk(g: &usvg::Group, out: &mut Vec<String>) {
             for n in g.children() {
@@ -356,7 +1699,30 @@ pub fn emit_svg(builder: &mut DrawOpBuilder, tree: &usvg::Tree, dst: Rect4, clip
         });
     }
     concat(builder, &mut state, {
-        Transform::from_scale(dst.width / tw, dst.height / th).pre_translate(dst.x, dst.y)
+        let base = Transform::from_scale(dst.width / tw, dst.height / th).pre_translate(dst.x, dst.y);
+        match svg_view_box(root_markup) {
+            Some(vb) => {
+                let aspect = svg_aspect(svg_attr(svg_root_tag(root_markup), "preserveAspectRatio").as_deref());
+                let (isx, isy, itx, ity) = vb_transform(vb, tw as f64, th as f64, aspect);
+                let (osx, osy, otx, oty) =
+                    vb_transform(vb, dst.width as f64, dst.height as f64, aspect);
+                if isx > 0.0 && isy > 0.0 {
+                    let mx = osx / isx;
+                    let my = osy / isy;
+                    Transform::from_row(
+                        mx as f32,
+                        0.0,
+                        0.0,
+                        my as f32,
+                        (otx - mx * itx + dst.x as f64) as f32,
+                        (oty - my * ity + dst.y as f64) as f32,
+                    )
+                } else {
+                    base
+                }
+            }
+            None => base,
+        }
     });
     render_group(builder, &mut state, tree.root());
     builder.push(DrawOp::Restore);

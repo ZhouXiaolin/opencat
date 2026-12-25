@@ -117,6 +117,9 @@ pub(crate) fn apply_property(style: &mut Style, p: &Property, ctx: &EvalContext)
             style.padding.right = lpa_to_lp(&v.inline_end, ctx);
         }
         Property::PaddingInlineStart(v) => style.padding.left = lpa_to_lp(v, ctx),
+        Property::PaddingBlockStart(v) => style.padding.top = lpa_to_lp(v, ctx),
+        Property::PaddingBlockEnd(v) => style.padding.bottom = lpa_to_lp(v, ctx),
+        Property::PaddingInlineEnd(v) => style.padding.right = lpa_to_lp(v, ctx),
         Property::Margin(v) => {
             style.margin = rect_lpa(&v.top, &v.right, &v.bottom, &v.left, ctx);
         }
@@ -125,6 +128,7 @@ pub(crate) fn apply_property(style: &mut Style, p: &Property, ctx: &EvalContext)
         Property::MarginBottom(v) => style.margin.bottom = lpa(v, ctx).unwrap_or(TaffyLPA::ZERO),
         Property::MarginLeft(v) => style.margin.left = lpa(v, ctx).unwrap_or(TaffyLPA::ZERO),
         Property::MarginInlineEnd(v) => style.margin.right = lpa(v, ctx).unwrap_or(TaffyLPA::ZERO),
+        Property::MarginInlineStart(v) => style.margin.left = lpa(v, ctx).unwrap_or(TaffyLPA::ZERO),
         Property::FlexDirection(v, _) => {
             use lightningcss::properties::flex::FlexDirection as Css;
             style.flex_direction = match v {
@@ -490,7 +494,7 @@ fn lp(v: &LengthPercentage, ctx: &EvalContext) -> Option<TaffyLP> {
     }
 }
 
-fn calc_px_pct(
+pub(crate) fn calc_px_pct(
     calc: &lightningcss::values::calc::Calc<LengthPercentage>,
     ctx: &EvalContext,
 ) -> Option<(f32, f32)> {
@@ -601,8 +605,8 @@ fn dim_lp(v: &LengthPercentage, ctx: &EvalContext) -> Dimension {
         LengthPercentage::Percentage(p) => Dimension::percent(p.0),
         LengthPercentage::Calc(calc) => match calc_px_pct(calc, ctx) {
             Some((px, 0.0)) => Dimension::length(px),
-            Some((0.0, pct)) => Dimension::percent(pct),
-            _ => Dimension::auto(),
+            Some((_, pct)) => Dimension::percent(pct),
+            None => Dimension::auto(),
         },
     }
 }

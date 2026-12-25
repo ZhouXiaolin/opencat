@@ -10,7 +10,7 @@ use opencat_core::ir::draw_types::{
     DrawOpRange, ImageRef, RuntimeEffectChildRef, SubtreeId,
 };
 use skia_safe::{
-    AlphaType, Canvas, ColorType, CubicResampler, Data, FilterMode, Image, ImageInfo, Matrix,
+    AlphaType, Canvas, ColorType, CubicResampler, Data, FilterMode, Image, ImageInfo, M44, Matrix,
     MipmapMode, Paint, PathBuilder, Picture, PictureRecorder, Point, RRect, Rect, SamplingOptions,
     Shader, TileMode, Vector, scalar, surfaces,
 };
@@ -502,7 +502,8 @@ fn state_bucket(op: &DrawOp) -> usize {
         | DrawOp::Scale { .. }
         | DrawOp::Rotate { .. }
         | DrawOp::Skew { .. }
-        | DrawOp::Concat { .. } => S_MATRIX,
+        | DrawOp::Concat { .. }
+        | DrawOp::SetMatrix44 { .. } => S_MATRIX,
         DrawOp::SetGlobalAlpha { .. } | DrawOp::SetAntiAlias { .. } | DrawOp::SetBlendMode { .. } => {
             S_MISC
         }
@@ -1582,6 +1583,10 @@ fn replay_op(
                 matrix[0], matrix[3], matrix[6], matrix[1], matrix[4], matrix[7], matrix[2],
                 matrix[5], matrix[8],
             ));
+            Ok(())
+        }
+        DrawOp::SetMatrix44 { m } => {
+            canvas.set_matrix(&M44::col_major(m));
             Ok(())
         }
 

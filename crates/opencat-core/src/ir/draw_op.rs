@@ -198,6 +198,10 @@ pub enum DrawOp {
         matrix: Matrix3,
     },
 
+    SetMatrix44 {
+        m: [f32; 16],
+    },
+
     SetFillStyle {
         color: ColorU8,
     },
@@ -462,6 +466,10 @@ impl std::hash::Hash for DrawOp {
             DrawOp::Concat { matrix } => {
                 8_u8.hash(state);
                 matrix.map(f32::to_bits).hash(state);
+            }
+            DrawOp::SetMatrix44 { m } => {
+                100_u8.hash(state);
+                m.map(f32::to_bits).hash(state);
             }
             DrawOp::SetFillStyle { color } => {
                 9_u8.hash(state);

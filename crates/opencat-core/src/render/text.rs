@@ -7,6 +7,7 @@ use crate::display::list::{DisplayRect, TextDisplayItem};
 use crate::ir::GeneratedImageId;
 use crate::ir::draw_op::{DrawOp, Rect4};
 use crate::ir::draw_types::{EncodedPath, FillType, ImageRef, PathOp};
+use crate::render::builder::DrawOpBuilder;
 use crate::script::TextUnitOverride;
 use crate::style::{BackgroundFill, TextStroke};
 use crate::text::{
@@ -26,33 +27,131 @@ fn display_rect_to_kurbo(r: DisplayRect) -> crate::canvas::Rect {
     )
 }
 
+fn background_tile_instances(
+    tile: crate::canvas::Rect,
+    bounds: DisplayRect,
+    rep: [bool; 2],
+    tw: f32,
+    th: f32,
+) -> Vec<crate::canvas::Rect> {
+    let span = |anchor: f32, step: f32, start: f32, extent: f32, repeat: bool| {
+        if !repeat {
+            return (anchor, 1usize);
+        }
+        let first = anchor - ((anchor - start) / step).ceil() * step;
+        let count = ((start + extent - first) / step).ceil().max(1.0) as usize;
+        (first, count)
+    };
+    let (x0, nx) = span(tile.x0 as f32, tw, bounds.x, bounds.width, rep[0]);
+    let (y0, ny) = span(tile.y0 as f32, th, bounds.y, bounds.height, rep[1]);
+    if nx.saturating_mul(ny) > 4096 {
+        return vec![tile];
+    }
+    let mut out: Vec<crate::canvas::Rect> = Vec::new();
+    for row in 0..ny {
+        for col in 0..nx {
+            let ix = x0 + col as f32 * tw;
+            let iy = y0 + row as f32 * th;
+            out.push(crate::canvas::Rect::new(
+                ix as f64,
+                iy as f64,
+                (ix + tw) as f64,
+                (iy + th) as f64,
+            ));
+        }
+    }
+    if out.is_empty() {
+        out.push(tile);
+    }
+    out
+}
+
+fn text_fill_tile_clip(
+    layer: &BackgroundFill,
+    tile: Option<crate::canvas::Rect>,
+    bounds: DisplayRect,
+) -> Option<(Vec<crate::canvas::Rect>, Vec<crate::canvas::Rect>)> {
+    let rep = match layer {
+        BackgroundFill::ArbitraryGradient {
+            gradient: crate::style::ArbitraryGradient::LinearGradient { bg_repeat, .. },
+        } => *bg_repeat,
+        BackgroundFill::ArbitraryGradient {
+            gradient: crate::style::ArbitraryGradient::RadialGradient { bg_repeat, .. },
+        } => *bg_repeat,
+        _ => None,
+    }
+    .unwrap_or([true, true]);
+    let tile = tile?;
+    if !(rep[0] || rep[1]) {
+        return None;
+    }
+    let (tw, th) = (tile.width() as f32, tile.height() as f32);
+    if tw <= 0.0 || th <= 0.0 {
+        return None;
+    }
+    let instances = background_tile_instances(tile, bounds, rep, tw, th);
+    if instances.len() == 1
+        && instances[0].x0 == tile.x0
+        && instances[0].y0 == tile.y0
+    {
+        return None;
+    }
+    let clips: Vec<crate::canvas::Rect> = instances
+        .iter()
+        .map(|inst| {
+            let cx0 = inst.x0.max(bounds.x as f64);
+            let cy0 = inst.y0.max(bounds.y as f64);
+            let cx1 = inst.x1.min(bounds.x as f64 + bounds.width as f64);
+            let cy1 = inst.y1.min(bounds.y as f64 + bounds.height as f64);
+            crate::canvas::Rect::new(cx0, cy0, cx1.max(cx0), cy1.max(cy0))
+        })
+        .collect();
+    Some((instances, clips))
+}
+
 pub(crate) fn text_fill_specs(
     item: &TextDisplayItem,
     lines: &[crate::text::TextLine],
-) -> Vec<FillSpec> {
+) -> Vec<(Option<crate::canvas::Rect>, Vec<FillSpec>)> {
     let Some(layers) = item.text_fill.as_ref() else {
-        return vec![FillSpec::Solid(super::color_token_to_rgba(
-            &item.style.color,
-        ))];
+        return vec![(
+            None,
+            vec![FillSpec::Solid(super::color_token_to_rgba(&item.style.color))],
+        )];
     };
     let bg_box = text_background_box(item, lines);
     let rect = display_rect_to_kurbo(bg_box);
-    let mut fills: Vec<FillSpec> = layers
-        .iter()
-        .rev()
-        .map(|layer| {
-            let tile = super::gradient::layer_tile_rect(layer, rect).unwrap_or(rect);
-            super::background_fill_to_fill_spec(layer, tile)
-        })
-        .collect();
+    let mut passes: Vec<(Option<crate::canvas::Rect>, Vec<FillSpec>)> = Vec::new();
+    for layer in layers.iter().rev() {
+        let tile = super::gradient::layer_tile_rect(layer, rect);
+        let mut tiled = false;
+        if let Some((instances, clips)) = text_fill_tile_clip(layer, tile, bg_box) {
+            tiled = true;
+            for (inst, clip) in instances.into_iter().zip(clips.into_iter()) {
+                passes.push((
+                    Some(clip),
+                    vec![super::background_fill_to_fill_spec(layer, inst)],
+                ));
+            }
+        }
+        if !tiled {
+            passes.push((
+                None,
+                vec![super::background_fill_to_fill_spec(
+                    layer,
+                    tile.unwrap_or(rect),
+                )],
+            ));
+        }
+    }
     let color = super::color_token_to_rgba(&item.style.color);
     if color[3] > 0.0 {
-        fills.push(FillSpec::Solid(color));
+        passes.push((None, vec![FillSpec::Solid(color)]));
     }
-    if fills.is_empty() {
-        fills.push(FillSpec::Solid([0.0; 4]));
+    if passes.is_empty() {
+        passes.push((None, vec![FillSpec::Solid([0.0; 4])]));
     }
-    fills
+    passes
 }
 
 fn text_background_box(item: &TextDisplayItem, lines: &[crate::text::TextLine]) -> DisplayRect {
@@ -127,6 +226,38 @@ fn build_glyph_path_placed(
     }
 }
 
+fn with_rect_clip(
+    builder: &mut DrawOpBuilder,
+    clip: Option<&crate::canvas::Rect>,
+    draw: impl FnOnce(&mut DrawOpBuilder),
+) {
+    match clip {
+        Some(r) => {
+            let r4 = Rect4 {
+                x: r.x0 as f32,
+                y: r.y0 as f32,
+                width: r.width() as f32,
+                height: r.height() as f32,
+            };
+            builder.push(DrawOp::Save);
+            builder.push(DrawOp::BeginPath);
+            builder.push(DrawOp::Path(PathOp::AddRect {
+                x: r4.x,
+                y: r4.y,
+                width: r4.width,
+                height: r4.height,
+            }));
+            builder.push(DrawOp::ClipPath {
+                anti_alias: true,
+                fill_type: Default::default(),
+            });
+            draw(builder);
+            builder.push(DrawOp::Restore);
+        }
+        None => draw(builder),
+    }
+}
+
 fn glyph_stroke_paint(stroke: &TextStroke) -> PaintSpec {
     PaintSpec {
         fill: FillSpec::Solid(super::color_token_to_rgba(&stroke.color)),
@@ -164,13 +295,23 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
     );
 
     let stroke_paint = item.style.text_stroke;
-    let paint_ids = {
+    let faux_extra = crate::text::faux_bold_stroke_extra(ctx.font_db, &item.style);
+    let paint_passes = {
         let builder = &mut ctx.builder;
         text_fill_specs(item, &raster.lines)
             .into_iter()
-            .map(|fill| builder.intern_paint(PaintSpec::fill_aa(fill)))
+            .map(|(clip, fills)| {
+                (
+                    clip,
+                    fills
+                        .iter()
+                        .map(|fill| builder.intern_paint(PaintSpec::fill_aa(fill.clone())))
+                        .collect::<Vec<_>>(),
+                )
+            })
             .collect::<Vec<_>>()
     };
+    let first_paint = || paint_passes.first().and_then(|(_, p)| p.first()).copied();
 
     let builder = &mut ctx.builder;
 
@@ -180,7 +321,7 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
     if item.style.underline
         && let Some(m) = raster.metrics
         && m.stroke_size > 0.0
-        && let Some(&paint_id) = paint_ids.first()
+        && let Some(paint_id) = first_paint()
     {
         for line in &raster.lines {
             let line_x_shift =
@@ -216,6 +357,7 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
                         if let Some(ref mut st) = spec.stroke
                             && !text_fill_is_shader(item)
                         {
+                            st.width += faux_extra;
                             st.width *= unscale;
                         }
                         builder.intern_paint(spec)
@@ -224,10 +366,20 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
                         let encoded =
                             build_glyph_path_placed(commands, unscale, draw_scale, abs_x, abs_y);
                         let path_id = builder.intern_path(encoded);
-                        for paint in stroke_paint_id.into_iter().chain(paint_ids.iter().copied()) {
+                        for (clip, paints) in paint_passes.iter() {
+                            with_rect_clip(builder, clip.as_ref(), |b| {
+                                for &paint in paints {
+                                    b.push(DrawOp::DrawPath {
+                                        path: path_id,
+                                        paint,
+                                    });
+                                }
+                            });
+                        }
+                        if let Some(sp) = stroke_paint_id {
                             builder.push(DrawOp::DrawPath {
                                 path: path_id,
-                                paint,
+                                paint: sp,
                             });
                         }
                         continue;
@@ -242,10 +394,20 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
                             y: draw_scale,
                         });
                     }
-                    for paint in stroke_paint_id.into_iter().chain(paint_ids.iter().copied()) {
+                    for (clip, paints) in paint_passes.iter() {
+                        with_rect_clip(builder, clip.as_ref(), |b| {
+                            for &paint in paints {
+                                b.push(DrawOp::DrawPath {
+                                    path: path_id,
+                                    paint,
+                                });
+                            }
+                        });
+                    }
+                    if let Some(sp) = stroke_paint_id {
                         builder.push(DrawOp::DrawPath {
                             path: path_id,
-                            paint,
+                            paint: sp,
                         });
                     }
                     builder.push(DrawOp::Restore);
@@ -267,7 +429,7 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
                         image: ImageRef::Generated { id },
                         x: ix,
                         y: iy,
-                        paint: paint_ids.first().copied(),
+                        paint: first_paint(),
                     });
                 }
             }
@@ -643,7 +805,7 @@ fn inline_background_box(item: &TextDisplayItem, raster: &crate::text::TextRaste
     DisplayRect {
         x: item.bounds.x,
         y: top,
-        width: item.bounds.width,
+        width: item.bounds.width + item.pad_left + item.pad_right,
         height: bottom - top,
     }
 }
@@ -653,7 +815,8 @@ pub fn render_text_with_shadows(
     item: &TextDisplayItem,
 ) -> Result<(), RenderError> {
     if item.text_fill.is_none() {
-        let bg_box = if item.inline_bg && !item.background.is_empty() {
+        let bg_box = if item.inline_bg && (!item.background.is_empty() || item.border_ring.is_some())
+        {
             let raster = rasterize_glyphs(
                 &item.text,
                 &item.style,
@@ -674,6 +837,27 @@ pub fn render_text_with_shadows(
             &item.background_border_radius,
             item.background_blend_mode,
         );
+        if let Some(ring) = &item.border_ring {
+            let outer = if item.inline_bg {
+                bg_box.outset(ring.widths[3], ring.widths[0], ring.widths[1], ring.widths[2])
+            } else {
+                bg_box
+            };
+            super::items::draw_node_border(
+                ctx.builder,
+                &super::items::kurbo_rect(outer),
+                &ring.radius,
+                None,
+                Some(ring.widths[0]),
+                Some(ring.widths[1]),
+                Some(ring.widths[2]),
+                Some(ring.widths[3]),
+                None,
+                ring.colors,
+                ring.style,
+                None,
+            );
+        }
     }
     for shadow in &item.drop_shadow {
         let (left, top, right, bottom) = shadow.outsets();

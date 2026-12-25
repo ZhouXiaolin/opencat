@@ -201,6 +201,11 @@ fn advance_state(
         }
         DrawOp::Skew { sx, sy } => cur.ctm = cur.ctm.concat(&M33::skew(*sx, *sy)),
         DrawOp::Concat { matrix } => cur.ctm = cur.ctm.concat(&M33::from_wire(matrix)),
+        DrawOp::SetMatrix44 { m } => {
+            cur.ctm = M33::from_wire(&[
+                m[0], m[1], m[3], m[4], m[5], m[7], m[12], m[13], m[15],
+            ]);
+        }
         _ => {}
     }
 }

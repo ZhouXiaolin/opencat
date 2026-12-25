@@ -42,20 +42,27 @@ impl GradientBox {
 }
 
 pub(crate) fn layer_tile_rect(fill: &crate::style::BackgroundFill, rect: Rect) -> Option<Rect> {
-    let crate::style::BackgroundFill::ArbitraryGradient {
-        gradient:
-            ArbitraryGradient::LinearGradient {
-                size,
-                size_pct,
-                position,
-                position_px,
-                ..
-            },
-    } = fill
-    else {
+    let crate::style::BackgroundFill::ArbitraryGradient { gradient } = fill else {
         return None;
     };
-    if position.is_none() && position_px.is_none() {
+    let (size, size_pct, position, position_px) = match gradient {
+        ArbitraryGradient::LinearGradient {
+            size,
+            size_pct,
+            position,
+            position_px,
+            ..
+        } => (size, size_pct, position, position_px),
+        ArbitraryGradient::RadialGradient {
+            size,
+            size_pct,
+            position,
+            position_px,
+            ..
+        } => (size, size_pct, position, position_px),
+        _ => return None,
+    };
+    if position.is_none() && position_px.is_none() && size.is_none() && size_pct.is_none() {
         return None;
     }
     let pos = position.unwrap_or([0.0, 0.0]);
@@ -345,13 +352,20 @@ pub(crate) fn arbitrary_gradient_to_shader_spec(
             center,
             stops,
             size,
+            size_pct,
             repeat,
             shape,
             radii,
             extent,
+            ..
         } => {
+            let size = match (size_pct, size) {
+                (Some([sx, sy]), _) => Some([rect.width() as f32 * sx, rect.height() as f32 * sy]),
+                (None, Some(s)) => Some(*s),
+                _ => None,
+            };
             let box_ = match size {
-                Some(s) => GradientBox::with_size(&rect, *s),
+                Some(s) => GradientBox::with_size(&rect, s),
                 None => GradientBox::from_rect(&rect),
             };
             let params = RadialParams {

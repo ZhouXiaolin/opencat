@@ -32,6 +32,7 @@ pub struct PreviewFrame<'a> {
     pub height: i32,
     pub frame_index: u32,
     pub render_scale: f32,
+    pub decode_scale: Option<f32>,
 }
 
 pub struct PreviewPresenter {
@@ -67,13 +68,26 @@ impl PreviewPresenter {
             height,
             frame_index,
             render_scale,
+            decode_scale,
         } = frame;
 
         self.inner.begin_frame(width, height)?;
 
         let render = pipeline.render_frame(frame_index)?;
         let mut draw = render.draw;
-        let media_plan = render.media;
+        let mut media_plan = render.media;
+        let gpu_section = render.gpu;
+
+        if let Some(ref gpu) = gpu_section {
+            crate::render::cpu_execute_gpu_streams(&mut media_plan, gpu, false)?;
+        }
+
+        if let Some(s) = decode_scale.filter(|s| *s > 0.0 && *s < 1.0) {
+            for (w, h) in media_plan.image_draw_sizes.values_mut() {
+                *w = ((*w as f32 * s).round() as u32).max(1);
+                *h = ((*h as f32 * s).round() as u32).max(1);
+            }
+        }
 
         let gpu_tokens: Vec<TextureId> = media_plan
             .generated_images

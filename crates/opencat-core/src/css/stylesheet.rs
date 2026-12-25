@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use super::cascade::{SelectorSplit, split_selector};
 use lightningcss::properties::Property;
-use lightningcss::properties::custom::{Token, TokenList, TokenOrValue};
+use lightningcss::properties::custom::{CustomPropertyName, Token, TokenList, TokenOrValue};
 use lightningcss::rules::{CssRule, supports::SupportsCondition};
 use lightningcss::selector::{Component, Selector, SelectorList};
 use lightningcss::stylesheet::{ParserOptions, PrinterOptions, StyleSheet};
@@ -15,6 +15,7 @@ pub const UNLAYERED: usize = usize::MAX;
 pub struct CssStylesheet {
     pub rules: Vec<FlatRule>,
     pub marker_any: bool,
+    pub has_custom_props: bool,
     pub root_vars: HashMap<String, TokenList<'static>>,
     pub font_faces: Vec<CssFontFace>,
     top_layers: HashMap<String, usize>,
@@ -48,6 +49,7 @@ impl CssStylesheet {
         let mut out = Self {
             rules: Vec::new(),
             marker_any: false,
+            has_custom_props: false,
             root_vars: HashMap::new(),
             font_faces: Vec::new(),
             top_layers: HashMap::new(),
@@ -57,6 +59,12 @@ impl CssStylesheet {
             .rules
             .iter()
             .any(|r| r.selectors.iter().any(crate::css::cascade::selector_has_marker));
+        out.has_custom_props = out.rules.iter().any(|r| {
+            r.declarations
+                .iter()
+                .chain(r.important.iter())
+                .any(|p| matches!(p, Property::Custom(c) if matches!(c.name, CustomPropertyName::Custom(_))))
+        });
         Ok(out)
     }
 

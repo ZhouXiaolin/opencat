@@ -112,13 +112,14 @@ pub mod opcode {
     pub const SET_BLEND_MODE: u16 = 56;
     pub const BACKDROP_ROOT_START: u16 = 57;
     pub const BACKDROP_ROOT_END: u16 = 58;
+    pub const SET_MATRIX_44: u16 = 59;
 
     pub struct OpField {
         pub name: &'static str,
         pub bytes: u16,
     }
 
-    pub const OP_FIELDS: [&[OpField]; 59] = [
+    pub const OP_FIELDS: [&[OpField]; 60] = [
         &[],                                                             // 0  SAVE
         &[f("flags", 1), f("bounds", 16), f("paint", 4), f("alpha", 4)], // 1  SAVE_LAYER
         &[],                                                             // 2  RESTORE
@@ -269,6 +270,7 @@ pub mod opcode {
         &[f("mode", 1)],                                  // 56 SET_BLEND_MODE
         &[],                                              // 57 BACKDROP_ROOT_START
         &[],                                              // 58 BACKDROP_ROOT_END
+        &[f("m", 64)],
     ];
 
     const fn f(name: &'static str, bytes: u16) -> OpField {
@@ -297,7 +299,7 @@ pub mod opcode {
 
     pub const OPCODE_PAYLOAD_LEN: [u16; OP_FIELDS.len()] = build_opcode_payload_len();
 
-    pub const MAX_OPCODE: u16 = BACKDROP_ROOT_END;
+    pub const MAX_OPCODE: u16 = SET_MATRIX_44;
 
     pub const PATH_OP_F32_WIDTHS: [u8; 9] = [2, 2, 4, 6, 0, 4, 5, 4, 6];
 }
@@ -1758,6 +1760,7 @@ macro_rules! ocir_field_bytes {
     (f32s2) => { 8u16 };
     (f32s6) => { 24u16 };
     (f32s9) => { 36u16 };
+    (f32s16) => { 64u16 };
     (u32) => { 4u16 };
     (u8) => { 1u16 };
     (bool) => { 1u16 };
@@ -1773,6 +1776,7 @@ macro_rules! ocir_write_field {
     ($w:expr, f32s2, $e:expr) => { write_f32_array::<2>($w, $e) };
     ($w:expr, f32s6, $e:expr) => { write_f32_array::<6>($w, $e) };
     ($w:expr, f32s9, $e:expr) => { write_f32_array::<9>($w, $e) };
+    ($w:expr, f32s16, $e:expr) => { write_f32_array::<16>($w, $e) };
     ($w:expr, u32, $e:expr) => { write_u32($w, $e) };
     ($w:expr, u8, $e:expr) => { write_u8($w, $e) };
     ($w:expr, bool, $e:expr) => { write_u8($w, u8::from($e)) };
@@ -1901,6 +1905,10 @@ fn encode_op(
 
         DrawOp::Concat { matrix } => ocir_regular_op!(buf, opcode::CONCAT, {
             ("matrix", f32s9, matrix),
+        }),
+
+        DrawOp::SetMatrix44 { m } => ocir_regular_op!(buf, opcode::SET_MATRIX_44, {
+            ("m", f32s16, m),
         }),
 
         DrawOp::SetFillStyle { color } => ocir_regular_op!(buf, opcode::SET_FILL_STYLE, {

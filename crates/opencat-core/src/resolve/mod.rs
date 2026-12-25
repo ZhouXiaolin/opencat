@@ -581,7 +581,7 @@ fn resolve_timeline(timeline: &TimelineNode, cx: &mut ResolveContext<'_>) -> Res
     let pushed = push_script_scope_for_visible_subtree(timeline, timeline.style_ref(), cx)?;
     with_script_scope(pushed, cx, |cx| {
         let mut style = cln(timeline.style_ref());
-        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
+        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
         let computed = computed_style(&style, cx);
         let inherited_style = InheritedStyle::for_child(&computed).with_vars(vars);
         let origin = TimelineOrigin::of_scene(cx.script_frame_ctx);
@@ -760,7 +760,7 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
             !style.id.is_empty(),
             "node id is required for div nodes before rendering"
         );
-        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
+        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
         let mut computed = computed_style(&style, cx);
         let inherited_style = timed(&IHS_US, || {
             InheritedStyle::for_child(&computed).with_vars(vars)
@@ -1030,13 +1030,14 @@ fn build_override_nodes(
     vars: &Option<crate::css::CssVars>,
     query_container: Option<(f32, f32)>,
 ) -> Result<(Vec<Option<Node>>, bool)> {
-    let dom_elements: Vec<crate::parse::dom::DomElement> = ov
+    let mut dom_elements: Vec<crate::parse::dom::DomElement> = ov
         .children
         .iter()
         .cloned()
         .map(serde_json::from_value)
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|e| anyhow::anyhow!("html child override: decode: {e}"))?;
+    crate::parse::dom::normalize_runtime_breaks(&mut dom_elements);
     let font_index = build.manifest.build_family_index();
     let empty_scripts: HashMap<String, Vec<crate::parse::document::DeclaredScript>> =
         HashMap::new();
@@ -1100,7 +1101,7 @@ fn resolve_text(text: &Text, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
             !style.id.is_empty(),
             "node id is required for text nodes before rendering"
         );
-        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
+        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
         let computed = computed_style(&style, cx);
 
         let content = match text_content_from_stack(cx.mutation_stack, &style.id) {
@@ -1110,7 +1111,8 @@ fn resolve_text(text: &Text, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
 
         let text_unit_overrides = script_split_overrides(cx, &style.id, &content);
 
-        let anonymous = computed.layout.is_flex || computed.layout.is_grid;
+        let anonymous =
+            computed.layout.is_flex || computed.layout.is_grid || text_needs_box_container(&computed);
         let draw_slot = draw_slot_for(&style.id, cx.mutation_stack);
         if anonymous {
             let inner = ElementNode {
@@ -1150,6 +1152,32 @@ fn resolve_text(text: &Text, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
     })
 }
 
+fn text_needs_box_container(computed: &ComputedStyle) -> bool {
+    if computed.layout.inline_level {
+        return false;
+    }
+    let layout = &computed.layout;
+    let visual = &computed.visual;
+    let padding = layout.padding_top > 0.0
+        || layout.padding_right > 0.0
+        || layout.padding_bottom > 0.0
+        || layout.padding_left > 0.0;
+    let border = visual.border_width.unwrap_or(0.0) > 0.0
+        || visual.border_top_width.unwrap_or(0.0) > 0.0
+        || visual.border_right_width.unwrap_or(0.0) > 0.0
+        || visual.border_bottom_width.unwrap_or(0.0) > 0.0
+        || visual.border_left_width.unwrap_or(0.0) > 0.0;
+    let radius = visual.border_radius.top_left > 0.0
+        || visual.border_radius.top_right > 0.0
+        || visual.border_radius.bottom_right > 0.0
+        || visual.border_radius.bottom_left > 0.0
+        || visual.border_radius.top_left_y.is_some()
+        || visual.border_radius.top_right_y.is_some()
+        || visual.border_radius.bottom_right_y.is_some()
+        || visual.border_radius.bottom_left_y.is_some();
+    padding || border || radius || !visual.background.is_empty() || !visual.box_shadow.is_empty()
+}
+
 fn anonymous_text_item(computed: &ComputedStyle) -> ComputedStyle {
     let mut inner = cln(computed);
     inner.id = format!("{}:anon", computed.id);
@@ -1174,6 +1202,10 @@ fn anonymous_text_item(computed: &ComputedStyle) -> ComputedStyle {
     layout.margin_right = LengthPercentageAuto::Length(0.0);
     layout.margin_bottom = LengthPercentageAuto::Length(0.0);
     layout.margin_left = LengthPercentageAuto::Length(0.0);
+    layout.padding_top = 0.0;
+    layout.padding_right = 0.0;
+    layout.padding_bottom = 0.0;
+    layout.padding_left = 0.0;
     layout.inline_flow = false;
     layout.inline_level = false;
     layout.inline_atomic = false;
@@ -1228,7 +1260,7 @@ fn resolve_canvas(canvas: &Canvas, cx: &mut ResolveContext<'_>) -> Result<Elemen
             !style.id.is_empty(),
             "node id is required for canvas nodes before rendering"
         );
-        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
+        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
         let computed = computed_style(&style, cx);
 
         for asset in canvas.assets_ref() {
@@ -1310,7 +1342,7 @@ fn resolve_video(video: &Video, cx: &mut ResolveContext<'_>) -> Result<ElementNo
             !style.id.is_empty(),
             "node id is required for video nodes before rendering"
         );
-        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
+        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
         let computed = computed_style(&style, cx);
         let inherited_style = InheritedStyle::for_child(&computed).with_vars(vars);
 
@@ -1378,7 +1410,7 @@ fn resolve_image(image: &Image, cx: &mut ResolveContext<'_>) -> Result<ElementNo
             !style.id.is_empty(),
             "node id is required for image nodes before rendering"
         );
-        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
+        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
         let computed = computed_style(&style, cx);
 
         let asset_id = timed(&AST_US, || cx.assets.resolve_image(image.source()))?;
@@ -1409,7 +1441,7 @@ fn resolve_lottie(lottie: &Lottie, cx: &mut ResolveContext<'_>) -> Result<Elemen
             !style.id.is_empty(),
             "node id is required for lottie nodes before rendering"
         );
-        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
+        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
         let computed = computed_style(&style, cx);
 
         let bundle_id = timed(&AST_US, || cx.assets.resolve_lottie(lottie.source()))?;
@@ -1454,7 +1486,7 @@ fn resolve_path(path: &Path, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
             "node id is required for path nodes before rendering"
         );
         ensure!(!path.data().is_empty(), "path data must not be empty");
-        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
+        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
         let computed = computed_style(&style, cx);
 
         let (path_data, view_box) = timed(&AST_US, || {
@@ -1600,7 +1632,7 @@ fn resolve_svg(svg: &Svg, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
             !style.id.is_empty(),
             "node id is required for svg nodes before rendering"
         );
-        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack);
+        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
         let computed = computed_style(&style, cx);
         let markup_override = timed(&MUT_US, || {
             cx.mutation_stack
@@ -1938,10 +1970,15 @@ fn apply_style_layers(
     style: &mut NodeStyle,
     inherited: &InheritedStyle,
     stack: &[StyleMutations],
+    runtime: &mut dyn ScriptHost,
 ) -> Option<Arc<VarLink>> {
     DEPTH_SUM.with(|c| c.set(c.get() + stack.len() as u64));
     DEPTH_N.with(|c| c.set(c.get() + 1));
-    timed(&MUT_US, || apply_style_layers_inner(style, inherited, stack))
+    let link = timed(&MUT_US, || apply_style_layers_inner(style, inherited, stack));
+    if !style.id.is_empty() {
+        runtime.push_computed_style(&style.id, style);
+    }
+    link
 }
 
 fn apply_style_layers_inner(
@@ -2191,6 +2228,8 @@ fn compute_style_inner(
             height_percent: style.height_percent,
             height: style.height,
             max_width: style.max_width,
+            calc_width_px: style.calc_width_px,
+            calc_height_px: style.calc_height_px,
             min_height: style.min_height,
             min_width: style.min_width,
             padding_top: style.padding_top.unwrap_or(0.0),
@@ -2253,7 +2292,7 @@ fn compute_style_inner(
             blend_mode: style.blend_mode.unwrap_or_default(),
             background_blend_mode: style.background_blend_mode.unwrap_or_default(),
             isolate: style.isolate,
-            background: resolve_background(style),
+            background: resolve_background(style, Some(text.color)),
             background_clip: style.background_clip,
             fill: style
                 .fill_color
@@ -2306,6 +2345,7 @@ fn compute_style_inner(
             },
             transform_origin: style.transform_origin.unwrap_or_default(),
             perspective: style.perspective,
+            perspective_origin: style.perspective_origin.unwrap_or_default(),
             transform_style_preserve_3d: style.transform_style_preserve_3d.unwrap_or(false),
             backface_visibility_hidden: style.backface_visibility_hidden.unwrap_or(false),
             box_shadow: style
@@ -2341,12 +2381,22 @@ fn compute_style_inner(
     }
 }
 
-fn resolve_background(style: &NodeStyle) -> Vec<crate::style::BackgroundFill> {
+fn resolve_background(
+    style: &NodeStyle,
+    current: Option<crate::style::ColorToken>,
+) -> Vec<crate::style::BackgroundFill> {
     use crate::style::BackgroundFill;
 
+    let bg_color = if style.bg_color.is_some() {
+        style.bg_color
+    } else if style.bg_color_current {
+        current
+    } else {
+        None
+    };
     let mut layers = if !style.background_layers.is_empty() {
         let mut layers = style.background_layers.clone();
-        if let Some(color) = style.bg_color {
+        if let Some(color) = bg_color {
             layers.push(BackgroundFill::Solid { color });
         }
         layers
@@ -2372,7 +2422,7 @@ fn resolve_background(style: &NodeStyle) -> Vec<crate::style::BackgroundFill> {
             style.bg_gradient_via,
             to,
         )]
-    } else if let Some(color) = style.bg_color {
+    } else if let Some(color) = bg_color {
         vec![BackgroundFill::Solid { color }]
     } else {
         Vec::new()

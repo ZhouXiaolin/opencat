@@ -637,7 +637,13 @@ pub fn render_from_source_with_base(
                 }
             };
             let mut pump = FramePump::default();
-            for &i in frames.iter().filter(|&&i| i < frame_count) {
+            let mut order: Vec<u32> = frames.iter().copied().filter(|&i| i < frame_count).collect();
+            order.sort_unstable();
+            let skipped = frames.len() - order.len();
+            if skipped > 0 {
+                eprintln!("opencat: skipped {skipped} requested frame(s) beyond frame count {frame_count}");
+            }
+            for &i in order.iter() {
                 let timing = opencat_core::env::flag("OC_FRAME_TIMING");
                 let ts = timing.then(std::time::Instant::now);
                 let mut render = pipeline.render_frame(i)?;

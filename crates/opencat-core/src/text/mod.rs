@@ -8,7 +8,7 @@ use std::{
 
 use cosmic_text::{
     Attrs, Buffer, Command, Fallback, FontSystem, Metrics, PlatformFallback, Shaping, SwashCache,
-    SwashContent,
+    SwashContent, Wrap,
 };
 use hashbrown::HashMap;
 
@@ -648,6 +648,8 @@ struct ShapingFallback {
 const EMOJI_FALLBACK: &str = "Noto Color Emoji";
 const SYMBOL_FALLBACK: &str = "Segoe UI Symbol";
 const SANS_FIRST: &[&str] = &[
+    "Arial",
+    "Helvetica",
     "Noto Sans",
     "Liberation Sans",
     "DejaVu Sans",
@@ -673,6 +675,7 @@ const SANS_FIRST_SYMBOL: &[&str] = &[
     SYMBOL_FALLBACK,
 ];
 const SANS_FIRST_EMOJI: &[&str] = &[
+    "Apple Color Emoji",
     EMOJI_FALLBACK,
     "Noto Sans",
     "Liberation Sans",
@@ -698,6 +701,7 @@ const MONO_FIRST: &[&str] = &[
     "Noto Sans Symbols2",
 ];
 const MONO_FIRST_EMOJI: &[&str] = &[
+    "Apple Color Emoji",
     EMOJI_FALLBACK,
     "Liberation Mono",
     "DejaVu Sans",
@@ -728,6 +732,7 @@ const SERIF_FIRST: &[&str] = &[
     "Noto Sans Symbols2",
 ];
 const SERIF_FIRST_EMOJI: &[&str] = &[
+    "Apple Color Emoji",
     EMOJI_FALLBACK,
     "Noto Serif",
     "DejaVu Serif",
@@ -989,6 +994,44 @@ pub fn measure_text(
     out
 }
 
+pub fn font_unit_advances(style: &ComputedTextStyle, font_db: &fontdb::Database) -> Option<(f32, f32)> {
+    let mut style = style.clone();
+    style.letter_spacing = 0.0;
+    let attrs = text_attrs(&style, font_db);
+    with_shape_font_system(
+        font_db,
+        style.font_generic,
+        false,
+        false,
+        |font_system| {
+            let mut buffer = Buffer::new(
+                font_system,
+                Metrics::new(style.text_px, (style.text_px * 1.2).max(1.0)),
+            );
+            buffer.set_size(None, None);
+            buffer.set_text("0", &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(font_system, false);
+            let mut ch_advance = 0.0f32;
+            let mut x_height = 0.0f32;
+            for run in buffer.layout_runs() {
+                ch_advance = ch_advance.max(run.line_w);
+                if x_height <= 0.0
+                    && let Some(glyph) = run.glyphs.first()
+                {
+                    let physical = glyph.physical((0.0, 0.0), 1.0);
+                    if let Some(font) = font_system.get_font(
+                        physical.cache_key.font_id,
+                        physical.cache_key.font_weight,
+                    ) {
+                        x_height = font.as_swash().metrics(&[]).scale(style.text_px).x_height;
+                    }
+                }
+            }
+            (ch_advance > 0.0).then_some((ch_advance, x_height))
+        },
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineMeasure {
     pub width: f32,
@@ -1141,16 +1184,6 @@ fn vertical_metrics(font: swash::FontRef) -> Option<(f32, f32, f32)> {
             if asc + desc > 0.0 {
                 return Some((asc, desc, gap));
             }
-        } else {
-            let asc = u16::from_be_bytes([t[74], t[75]]) as f32;
-            let desc = u16::from_be_bytes([t[76], t[77]]) as f32;
-            if asc + desc > 0.0 {
-                let gap = font
-                    .table(swash::tag_from_bytes(b"hhea"))
-                    .filter(|h| h.len() >= 10)
-                    .map_or(0.0, |h| i16::from_be_bytes([h[8], h[9]]) as f32);
-                return Some((asc, desc, gap));
-            }
         }
     }
     if let Some(h) = font.table(swash::tag_from_bytes(b"hhea"))
@@ -1159,7 +1192,22 @@ fn vertical_metrics(font: swash::FontRef) -> Option<(f32, f32, f32)> {
         let asc = i16::from_be_bytes([h[4], h[5]]) as f32;
         let desc = -i16::from_be_bytes([h[6], h[7]]) as f32;
         let gap = i16::from_be_bytes([h[8], h[9]]) as f32;
-        return Some((asc, desc, gap));
+        if asc + desc > 0.0 {
+            return Some((asc, desc, gap));
+        }
+    }
+    if let Some(t) = font.table(swash::tag_from_bytes(b"OS/2"))
+        && t.len() >= 78
+    {
+        let asc = u16::from_be_bytes([t[74], t[75]]) as f32;
+        let desc = u16::from_be_bytes([t[76], t[77]]) as f32;
+        if asc + desc > 0.0 {
+            let gap = font
+                .table(swash::tag_from_bytes(b"hhea"))
+                .filter(|h| h.len() >= 10)
+                .map_or(0.0, |h| i16::from_be_bytes([h[8], h[9]]) as f32);
+            return Some((asc, desc, gap));
+        }
     }
     None
 }
@@ -1261,6 +1309,11 @@ pub fn rasterize_glyphs(
                 font_system,
                 Metrics::new(style.text_px, explicit.unwrap_or((style.text_px * 1.2).max(1.0))),
             );
+            buffer.set_wrap(if style.overflow_wrap_break {
+                Wrap::WordOrGlyph
+            } else {
+                Wrap::Word
+            });
             buffer.set_size(layout_width, None);
             buffer.set_text(&rendered, &attrs, Shaping::Advanced, None);
             buffer.shape_until_scroll(font_system, false);
@@ -1583,14 +1636,34 @@ pub fn measure_script_text_width(text: &str, font_size: f32, scale_x: f32) -> f3
 
 
 fn text_attrs<'a>(style: &'a ComputedTextStyle, db: &fontdb::Database) -> Attrs<'a> {
+    let has_disk_face = |name: &str| {
+        db.faces().any(|f| {
+            matches!(f.source, fontdb::Source::File(_))
+                && f.families
+                    .iter()
+                    .any(|(family, _)| family.eq_ignore_ascii_case(name))
+        })
+    };
+    let system_ui_families: [&str; 5] = [
+        ".SF NS",
+        "SF Pro Text",
+        "SF Pro",
+        "System Font",
+        ".AppleSystemUIFont",
+    ];
     let installed = |name: &str| {
+        if name.eq_ignore_ascii_case("-apple-system")
+            || name.eq_ignore_ascii_case("blinkmacsystemfont")
+        {
+            return system_ui_families.iter().copied().any(|f| has_disk_face(f));
+        }
         db.faces().any(|f| {
             f.families
                 .iter()
                 .any(|(family, _)| family.eq_ignore_ascii_case(name))
         })
     };
-    let family = style
+    let resolved = style
         .font_family
         .as_deref()
         .filter(|name| installed(name))
@@ -1600,13 +1673,26 @@ fn text_attrs<'a>(style: &'a ComputedTextStyle, db: &fontdb::Database) -> Attrs<
                 .iter()
                 .map(String::as_str)
                 .find(|name| installed(name))
-        })
-        .map(cosmic_text::Family::Name)
-        .unwrap_or(match style.font_generic {
+        });
+    let family = match resolved {
+        Some(name)
+            if name.eq_ignore_ascii_case("-apple-system")
+                || name.eq_ignore_ascii_case("blinkmacsystemfont") =>
+        {
+            system_ui_families
+                .iter()
+                .copied()
+                .find(|f| has_disk_face(f))
+                .map(cosmic_text::Family::Name)
+                .unwrap_or(cosmic_text::Family::SansSerif)
+        }
+        Some(name) => cosmic_text::Family::Name(name),
+        None => match style.font_generic {
             Some(crate::style::GenericFamily::Serif) => cosmic_text::Family::Serif,
             Some(crate::style::GenericFamily::Monospace) => cosmic_text::Family::Monospace,
             _ => cosmic_text::Family::SansSerif,
-        });
+        },
+    };
     let letter_spacing_em = if style.text_px > 0.0 {
         style.letter_spacing / style.text_px
     } else {
@@ -1662,6 +1748,56 @@ pub(crate) fn chrome_query_weight(db: &fontdb::Database, family_name: &str, weig
     weight
 }
 
+fn css_face_weight_match(weights: &[u16], requested: u16) -> u16 {
+    if let Some(w) = weights.iter().copied().filter(|w| *w >= requested).min() {
+        return w;
+    }
+    weights
+        .iter()
+        .copied()
+        .filter(|w| *w < requested)
+        .max()
+        .unwrap_or(requested)
+}
+
+pub fn faux_bold_stroke_extra(db: &fontdb::Database, style: &crate::style::ComputedTextStyle) -> f32 {
+    let requested = style.font_weight.0;
+    if requested < 700 {
+        return 0.0;
+    }
+    let mut candidates: Vec<&str> = Vec::new();
+    if let Some(f) = style.font_family.as_deref() {
+        candidates.push(f);
+    }
+    for f in &style.font_stack {
+        candidates.push(f.as_str());
+    }
+    let mut matched: Option<u16> = None;
+    for name in candidates {
+        let weights: Vec<u16> = db
+            .faces()
+            .filter(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+            .map(|f| f.weight.0)
+            .collect();
+        if weights.is_empty() {
+            continue;
+        }
+        matched = Some(css_face_weight_match(&weights, requested));
+        break;
+    }
+    let matched = match matched {
+        Some(m) => m,
+        None => return 0.0,
+    };
+    let gap = requested.saturating_sub(matched);
+    let faux = gap >= 300 || (requested >= 900 && gap >= 150);
+    if faux {
+        style.text_px * 0.03
+    } else {
+        0.0
+    }
+}
+
 pub fn glyph_cache_key(cache_key: &cosmic_text::CacheKey) -> u64 {
     let mut hasher = ahash::AHasher::default();
     cache_key.hash(&mut hasher);
@@ -1679,6 +1815,23 @@ pub fn apply_text_transform(text: &str, transform: TextTransform) -> String {
     match transform {
         TextTransform::None => text.to_string(),
         TextTransform::Uppercase => text.to_uppercase(),
+        TextTransform::Lowercase => text.to_lowercase(),
+        TextTransform::Capitalize => {
+            let mut out = String::with_capacity(text.len());
+            let mut word_start = true;
+            for ch in text.chars() {
+                if ch.is_whitespace() {
+                    word_start = true;
+                    out.push(ch);
+                } else if word_start {
+                    word_start = false;
+                    out.extend(ch.to_uppercase());
+                } else {
+                    out.push(ch);
+                }
+            }
+            out
+        }
     }
 }
 

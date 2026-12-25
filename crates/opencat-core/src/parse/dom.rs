@@ -385,6 +385,9 @@ impl DomElement {
 }
 
 fn css_tag_static(tag: &str) -> &'static str {
+    if tag.is_empty() {
+        return "";
+    }
     const TAGS: &[&str] = &[
         "div",
         "section",
@@ -846,12 +849,6 @@ fn flow_level(el: &DomElement, ctx: &DomContext<'_>) -> FlowLevel {    if anonym
         ctx.self_slot,
         ctx,
     );
-    if style.css_layout.as_ref().is_some_and(|css| {
-        css.0.display == taffy::prelude::Display::None
-            || css.0.position == taffy::prelude::Position::Absolute
-    }) {
-        return FlowLevel::OutOfFlow;
-    }
     let default_inline = INLINE_TAGS.contains(&tag)
         || matches!(
             el,
@@ -860,6 +857,20 @@ fn flow_level(el: &DomElement, ctx: &DomContext<'_>) -> FlowLevel {    if anonym
                 | DomElement::Canvas { .. }
                 | DomElement::Video { .. }
         );
+    if style.css_layout.as_ref().is_some_and(|css| {
+        css.0.display == taffy::prelude::Display::None
+    }) {
+        return if default_inline {
+            FlowLevel::Inline
+        } else {
+            FlowLevel::OutOfFlow
+        };
+    }
+    if style.css_layout.as_ref().is_some_and(|css| {
+        css.0.position == taffy::prelude::Position::Absolute
+    }) {
+        return FlowLevel::OutOfFlow;
+    }
     if style.inline_level || (!style.display_block_level && default_inline) {
         FlowLevel::Inline
     } else {
@@ -909,6 +920,48 @@ fn anonymous_text_run(el: &DomElement) -> bool {
 
 fn line_break(el: &DomElement) -> bool {
     matches!(el, DomElement::P { ua_tag: Some(tag), .. } if tag == "br")
+}
+
+pub(crate) fn normalize_runtime_breaks(elements: &mut [DomElement]) {
+    for el in elements.iter_mut() {
+        if line_break(el)
+            && let DomElement::P { text, .. } = el
+            && text.is_empty()
+        {
+            *text = "\n".to_string();
+        }
+        let is_break = matches!(el, DomElement::Div { ua_tag: Some(tag), .. } if tag == "br");
+        if is_break {
+            let mut replacement = None;
+            if let DomElement::Div {
+                id,
+                class,
+                style,
+                ua_tag,
+                attrs,
+                children,
+                ..
+            } = el
+                && children.is_empty()
+            {
+                replacement = Some(DomElement::P {
+                    id: id.clone(),
+                    class: class.clone(),
+                    style: style.clone(),
+                    text: "\n".to_string(),
+                    ua_tag: ua_tag.clone(),
+                    duration: None,
+                    attrs: attrs.clone(),
+                });
+            }
+            if let Some(replacement) = replacement {
+                *el = replacement;
+            }
+        }
+        if let Some(children) = el.children_mut() {
+            normalize_runtime_breaks(children);
+        }
+    }
 }
 
 
@@ -1061,47 +1114,6 @@ fn collapse_flow_spaces(children: Vec<(bool, Node)>) -> Vec<(bool, Node)> {
         .zip(keep)
         .filter_map(|(child, keep)| keep.then_some(child))
         .collect()
-}
-
-fn wrap_lines(id: &str, children: &[DomElement]) -> Option<Vec<DomElement>> {
-    let blank = blank_text_run;
-    let lines: Vec<&[DomElement]> = children
-        .split(line_break)
-        .map(|mut seg| {
-            while let [first, rest @ ..] = seg
-                && blank(first)
-            {
-                seg = rest;
-            }
-            while let [rest @ .., last] = seg
-                && blank(last)
-            {
-                seg = rest;
-            }
-            seg
-        })
-        .filter(|seg| !seg.is_empty())
-        .collect();
-    if lines.len() < 2 {
-        return None;
-    }
-    Some(
-        lines
-            .into_iter()
-            .enumerate()
-            .map(|(n, seg)| DomElement::Div {
-                id: format!("{id}:line{n}"),
-                class: None,
-                style: Some("display:inline-block".to_string()),
-                duration: None,
-                data_start: None,
-                data_duration: None,
-                ua_tag: None,
-                attrs: Vec::new(),
-                children: seg.to_vec(),
-            })
-            .collect(),
-    )
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1671,17 +1683,6 @@ pub(crate) fn build_node(el: DomElement, ctx: &mut DomContext<'_>) -> anyhow::Re
             });
             style.inline_flow =
                 ctx.html_frontend && !flex_or_grid && establishes_inline_flow(&children, ctx);
-            let children = match style
-                .inline_flow
-                .then(|| wrap_lines(&id, &children))
-                .flatten()
-            {
-                Some(lines) => {
-                    style.inline_flow = false;
-                    lines
-                }
-                None => children,
-            };
             let children = if style.inline_flow {
                 trim_flow_edges(children)
             } else {

@@ -81,10 +81,9 @@ fn mark_route(name: &'static str, why: &str) {
         }
         *slot = Some(name);
         drop(slot);
-        if crate::env::is("OC_OMP_ROUTE", "0") {
-            return;
+        if crate::env::flag("OC_DEBUG_OMP") || crate::env::is("OC_OMP_ROUTE", "1") {
+            eprintln!("[omp] route: {name} ({why})");
         }
-        eprintln!("[omp] route: {name} ({why})");
     });
 }
 

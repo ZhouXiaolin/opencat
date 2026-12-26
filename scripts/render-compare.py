@@ -65,9 +65,24 @@ def detect_angle_dir() -> str | None:
     for c in candidates:
         egl = next((c / n for n in ANGLE_EGL if (c / n).is_file()), None)
         gles = next((c / n for n in ANGLE_GLES if (c / n).is_file()), None)
-        if egl and gles and egl.stat().st_size > 100_000:
+        if egl and gles and egl.stat().st_size > 100_000 and angle_exports_egl(egl):
             return str(c)
     return None
+
+
+def angle_exports_egl(egl: Path) -> bool:
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetProcAddress.restype = ctypes.c_void_p
+    kernel32.GetProcAddress.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    try:
+        module = ctypes.WinDLL(str(egl))
+    except OSError:
+        return False
+    return bool(kernel32.GetProcAddress(module._handle, b"eglGetProcAddress"))
 
 
 def find_swgl(proj: Path) -> Path | None:
@@ -160,6 +175,18 @@ def probe_video(path: Path) -> dict:
         "fps_rational": data["r_frame_rate"],
         "frames": int(frames),
     }
+
+
+def video_seconds(path: Path) -> float:
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0", str(path)]
+    text = subprocess.check_output(cmd, text=True).strip().splitlines()[0]
+    return float(text) if text and text != "N/A" else 0.0
+
+
+def stale_reference(ref_path: Path, test_path: Path) -> bool:
+    ref = video_seconds(ref_path)
+    test = video_seconds(test_path)
+    return ref > 0 and abs(test - ref) > max(0.5, ref * 0.02)
 
 
 def norm_filter(index: int, w: int, h: int, fps: str, frames: int) -> str:
@@ -326,6 +353,9 @@ def main() -> int:
         entry["oc"]["ok"] = bool(entry["oc"].get("ok") and oc_file.is_file() and oc_file.stat().st_size > 0)
         if entry["ref"]["ok"] and entry["oc"]["ok"]:
             try:
+                if swgl and stale_reference(ref_file, oc_file):
+                    entry["stale_ref"] = True
+                    raise RuntimeError("composition duration differs from swgl reference")
                 metrics = compute_metrics(ref_file, oc_file, out / "metrics")
                 entry["metrics"] = metrics
                 print(
@@ -365,7 +395,12 @@ def main() -> int:
                 f"{m['frames']:7d} {sec:8.1f} {fps:7.2f}"
             )
         else:
-            why = "ref-fail" if not r["ref"]["ok"] else "oc-fail" if not r["oc"]["ok"] else "metrics-fail"
+            why = (
+                "stale-ref" if r.get("stale_ref")
+                else "ref-fail" if not r["ref"]["ok"]
+                else "oc-fail" if not r["oc"]["ok"]
+                else "metrics-fail"
+            )
             print(f"{r['name']:42} {why}")
     if ok:
         frames = sum(r["metrics"]["frames"] for r in ok)

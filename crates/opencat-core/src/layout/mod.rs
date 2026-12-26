@@ -1822,6 +1822,25 @@ fn inline_formatting_pass(
         );
     }
 
+    for (child_index, child_el) in ordered.iter().enumerate() {
+        if !matches!(child_el.kind, ElementKind::Div(_)) || child_el.children.len() != 1 {
+            continue;
+        }
+        if !matches!(&child_el.children[0].kind, ElementKind::Text(_)) {
+            continue;
+        }
+        let Some(frags) = children[child_index].inline_fragments.clone() else {
+            continue;
+        };
+        children[child_index].children[0].inline_fragments = Some(frags.clone());
+        children[child_index].children[0].output_fingerprint = layout_output_fingerprint(
+            children[child_index].children[0].rect,
+            &children[child_index].children[0].children,
+            Some(frags.as_ref()),
+            children[child_index].children[0].wrap_width,
+        );
+    }
+
     let layout_style = &element.style.layout;
     let (_, css_height) = css_definite_size(element);
     let inset_stretched = effective_position(element) == Position::Absolute

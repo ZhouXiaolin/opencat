@@ -2404,7 +2404,7 @@ fn compile_program_entry(
             let sh = gl
                 .create_shader(ty)
                 .map_err(|e| anyhow!("create_shader: {e}"))?;
-            let src = swiftshader_math(&ensure_glsl_version(src));
+            let src = if crate::gpu::angle::swiftshader_requested() { swiftshader_math(&ensure_glsl_version(src)) } else { ensure_glsl_version(src) };
             gl.shader_source(sh, &src);
             gl.compile_shader(sh);
             if !gl.get_shader_compile_status(sh) {

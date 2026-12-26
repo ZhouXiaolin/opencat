@@ -1377,7 +1377,7 @@ closest: function (sel) { return document.querySelector(sel); } });\n",
     driver.push_str("    })();\n");
     driver.push_str("    if (!globalThis.__ocVtimePlayed) globalThis.__ocVtimePlayed = {};\n");
     driver.push_str("    if (globalThis.gsap) { if (!globalThis.__ocVtimeLag) { globalThis.__ocVtimeLag = true; try { globalThis.gsap.ticker.lagSmoothing(0); } catch (error) {} } try { globalThis.gsap.ticker.wake(); } catch (error) {} }\n");
-    driver.push_str("    if (!globalThis.__ocSweepRegistries) globalThis.__ocSweepRegistries = function () {\n");
+    driver.push_str("    if (!globalThis.__ocSweepRegistries) globalThis.__ocSweepRegistries = function (__ocTick) {\n");
     driver.push_str(
         "        var reg = (typeof window === 'object' && window && window.__timelines) || {};\n",
     );
@@ -1399,9 +1399,9 @@ closest: function (sel) { return document.querySelector(sel); } });\n",
     driver.push_str("            if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') __ocStderr('[act] ' + id + ' at=' + at + ' now=' + __ocNow().toFixed(3));\n");
     driver.push_str("            __ocPlayAct(tl, at, id);\n");
     driver.push_str("        }\n");
-    driver.push_str("        if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') { var __regKeys = []; for (var rk in reg) __regKeys.push(rk); var __rootTl = reg['root']; __ocStderr('[tick] f=' + (globalThis.__ocNFrame || 0) + ' now=' + __ocNow().toFixed(3) + ' reg=[' + __regKeys.join(',') + '] rootTime=' + (__rootTl && typeof __rootTl.time === 'function' ? __rootTl.time().toFixed(3) : '?')); }\n");
+    driver.push_str("        if (globalThis.__ocTraceJs && __ocTick && typeof __ocStderr === 'function') { var __regKeys = []; for (var rk in reg) __regKeys.push(rk); var __rootTl = reg['root']; __ocStderr('[tick] f=' + (globalThis.__ocNFrame || 0) + ' now=' + __ocNow().toFixed(3) + ' reg=[' + __regKeys.join(',') + '] rootTime=' + (__rootTl && typeof __rootTl.time === 'function' ? __rootTl.time().toFixed(3) : '?')); }\n");
     driver.push_str("    };\n");
-    driver.push_str("    globalThis.__ocSweepRegistries();\n");
+    driver.push_str("    globalThis.__ocSweepRegistries(1);\n");
     driver.push_str("    if (globalThis.__ocTraceJs) { globalThis.__ocNFrame = (globalThis.__ocNFrame || 0) + 1; if (globalThis.__ocNFrame % 5 === 0) { (globalThis.__ocLogs = globalThis.__ocLogs || []).push('[jstrace] write5f=' + globalThis.__ocNWrite + ' t=' + Math.round(__ocTime * 1000)); globalThis.__ocNWrite = 0; } }\n");
     driver.push_str("    if (globalThis.__ocTraceJs && globalThis.__ocDfT0) { var __dfdt = __ocWallMs() - globalThis.__ocDfT0; globalThis.__ocDfN = (globalThis.__ocDfN || 0) + 1; globalThis.__ocDfSum = (globalThis.__ocDfSum || 0) + __dfdt; if (globalThis.__ocDfN % 30 === 0) { if (typeof __ocStderr === 'function') __ocStderr('[driver] 30f avg=' + (globalThis.__ocDfSum / globalThis.__ocDfN).toFixed(1) + 'ms'); globalThis.__ocDfN = 0; globalThis.__ocDfSum = 0; } }\n");
     driver.push_str("})();");

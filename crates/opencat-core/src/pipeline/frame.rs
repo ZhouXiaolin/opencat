@@ -471,8 +471,39 @@ pub(crate) fn gpu_stream_has_draw_call(ops: &[u8]) -> bool {
     let mut o = 0usize;
     while o < ops.len() {
         let op = ops[o];
-        let Some(len) = PAYLOAD_LEN.get(op as usize).copied().flatten() else {
-            return false;
+        let len = match PAYLOAD_LEN.get(op as usize).copied().flatten() {
+            Some(len) => len as usize,
+            None => match op {
+                gl_opcode::UNIFORM_NF | gl_opcode::UNIFORM_NI => {
+                    let Some(count) = ops
+                        .get(o + 5..o + 9)
+                        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    else {
+                        return false;
+                    };
+                    8 + count as usize * 4
+                }
+                gl_opcode::UNIFORM_MATRIX_4F => {
+                    let Some(count) = ops
+                        .get(o + 5..o + 9)
+                        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    else {
+                        return false;
+                    };
+                    let Some(&order) = ops.get(o + 9) else {
+                        return false;
+                    };
+                    let n = count as usize * order as usize * order as usize;
+                    9 + n * 4
+                }
+                gl_opcode::DRAW_BUFFERS => {
+                    let Some(&n) = ops.get(o + 1) else {
+                        return false;
+                    };
+                    1 + n as usize * 4
+                }
+                _ => return false,
+            },
         };
         if matches!(
             op,
@@ -483,7 +514,7 @@ pub(crate) fn gpu_stream_has_draw_call(ops: &[u8]) -> bool {
         ) {
             return true;
         }
-        o += 1 + len as usize;
+        o += 1 + len;
     }
     false
 }

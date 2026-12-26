@@ -249,6 +249,9 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
             self.apply_frame_ctx(frame_ctx, current_node_id)?;
         }
 
+        let frame_step = 1.0 / (frame_ctx.fps.max(1) as f64);
+        self.ctx
+            .eval(&format!("globalThis.__ocFrameStep = {frame_step};"))?;
         let fn_name = Self::driver_fn_name(driver);
         {
             #[cfg(feature = "profile")]

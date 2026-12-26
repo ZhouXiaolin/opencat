@@ -1394,7 +1394,7 @@ closest: function (sel) { return document.querySelector(sel); } });\n",
     driver.push_str("            if (at > 0 && __ocNow() < at - 1e-6) continue;\n");
     driver.push_str("            var local = Math.max(__ocNow() - at, 0);\n");
     driver.push_str("            var dur = (typeof tl.duration === 'function') ? tl.duration() : 0;\n");
-    driver.push_str("            if (dur > 0 && local >= dur && tl.time() >= dur - 1e-6) { globalThis.__ocReapplyScan(tl, id); continue; }\n");
+    driver.push_str("            if (dur > 0 && local >= dur && tl.time() >= dur - 1e-6) continue;\n");
     driver.push_str("            played[id] = true;\n");
     driver.push_str("            __ocPlayAct(tl, at, id);\n");
     driver.push_str("            globalThis.__ocReapplyScan(tl, id);\n");

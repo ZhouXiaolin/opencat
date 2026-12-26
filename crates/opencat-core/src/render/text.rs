@@ -458,7 +458,7 @@ fn render_clipped_background_text(
         bg_box,
         layers,
         &item.background_border_radius,
-        item.background_blend_mode,
+        &item.background_blend_mode,
     );
     ctx.builder.push(DrawOp::Restore);
     Ok(())
@@ -833,7 +833,7 @@ pub fn render_text_with_shadows(
             bg_box,
             &item.background,
             &item.background_border_radius,
-            item.background_blend_mode,
+            &item.background_blend_mode,
         );
         if let Some(ring) = &item.border_ring {
             let outer = if item.inline_bg {

@@ -162,7 +162,7 @@ crate::fp_struct! {
         pub opacity: f32 => [Apply] bits,
         pub hidden: bool => [Paint],
         pub blend_mode: BlendMode => [Paint],
-        pub background_blend_mode: BlendMode => [Paint],
+        pub background_blend_mode: Vec<BlendMode> => [Paint],
         pub isolate: bool => [Paint],
         pub background: Vec<BackgroundFill> => [Paint],
         pub background_clip: crate::style::BackgroundClip => [],

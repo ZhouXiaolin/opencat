@@ -243,7 +243,7 @@ fn render_hidden_child_node(ctx: &mut RenderCtx, node: &DisplayNode) -> Result<(
         node,
         super::dispatch::LayerBoundsPolicy::HiddenSubtree,
     );
-    let composite = super::dispatch::begin_node_composite(ctx.builder, &params);
+    let composite = super::dispatch::begin_node_composite(ctx.builder, ctx.catalog, &params);
 
     match &node.item {
         DisplayItem::Rect(rect) => super::render_rect_with_shadows(ctx, rect)?,

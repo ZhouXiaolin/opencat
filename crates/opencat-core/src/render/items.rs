@@ -705,7 +705,7 @@ pub(crate) fn paint_background_box(
     bounds: DisplayRect,
     background: &[BackgroundFill],
     border_radius: &BorderRadius,
-    blend_mode: BlendMode,
+    blend_modes: &[BlendMode],
 ) {
     if background.is_empty() {
         return;
@@ -713,7 +713,12 @@ pub(crate) fn paint_background_box(
     let rect = kurbo_rect(bounds);
     let radii = effective_corner_radius(&rect, border_radius);
     let has_radius = radii.iter().any(|&(x, y)| x > 0.0 || y > 0.0);
-    for background in background.iter().rev() {
+    for (idx, background) in background.iter().enumerate().rev() {
+        let blend_mode = if blend_modes.is_empty() {
+            BlendMode::SrcOver
+        } else {
+            blend_modes[idx % blend_modes.len()]
+        };
         if let BackgroundFill::Image { image } = background {
             draw_background_image(builder, catalog, image, bounds, border_radius, blend_mode);
             continue;
@@ -781,21 +786,16 @@ pub(crate) fn paint_background_box(
 
 const MAX_BACKGROUND_TILES: usize = 4096;
 
-fn draw_background_image(
-    builder: &mut DrawOpBuilder,
-    catalog: &PreparedResourceCatalog,
+pub(crate) fn background_image_tiles(
     image: &BackgroundImage,
     bounds: DisplayRect,
-    border_radius: &BorderRadius,
-    blend_mode: BlendMode,
-) {
-    let Some(asset_id) = asset_id_for_image(&image.source()) else {
-        return;
-    };
+    catalog: &PreparedResourceCatalog,
+) -> Option<(String, Vec<Rect4>)> {
+    let asset_id = asset_id_for_image(&image.source())?;
     let (iw, ih) = catalog.dimensions(&asset_id);
     let (bw, bh) = (bounds.width, bounds.height);
     if iw == 0 || ih == 0 || bw <= 0.0 || bh <= 0.0 {
-        return;
+        return None;
     }
     let (iw, ih) = (iw as f32, ih as f32);
     let (w, h) = match image.size {
@@ -825,7 +825,7 @@ fn draw_background_image(
         }
     };
     if w <= 0.0 || h <= 0.0 {
-        return;
+        return None;
     }
     let [pos_x, pos_y] = image.position;
     let anchor_x = bounds.x + (bw - w) * pos_x[0] + pos_x[1];
@@ -841,8 +841,32 @@ fn draw_background_image(
     let (x0, nx) = span(anchor_x, w, bounds.x, bw, image.repeat[0]);
     let (y0, ny) = span(anchor_y, h, bounds.y, bh, image.repeat[1]);
     if nx.saturating_mul(ny) > MAX_BACKGROUND_TILES {
-        return;
+        return None;
     }
+    let tiles = (0..ny)
+        .flat_map(|row| {
+            (0..nx).map(move |col| Rect4 {
+                x: x0 + col as f32 * w,
+                y: y0 + row as f32 * h,
+                width: w,
+                height: h,
+            })
+        })
+        .collect();
+    Some((asset_id.key.clone(), tiles))
+}
+
+fn draw_background_image(
+    builder: &mut DrawOpBuilder,
+    catalog: &PreparedResourceCatalog,
+    image: &BackgroundImage,
+    bounds: DisplayRect,
+    border_radius: &BorderRadius,
+    blend_mode: BlendMode,
+) {
+    let Some((asset_key, tiles)) = background_image_tiles(image, bounds, catalog) else {
+        return;
+    };
 
     let paint = (blend_mode != BlendMode::SrcOver).then(|| {
         builder.intern_paint(PaintSpec {
@@ -854,22 +878,15 @@ fn draw_background_image(
     });
     builder.push(DrawOp::Save);
     clip_bounds(builder, bounds, border_radius);
-    for row in 0..ny {
-        for col in 0..nx {
-            builder.push(DrawOp::ImageRect {
-                image: ImageRef::Static {
-                    asset_id: asset_id.key.clone(),
-                },
-                src: None,
-                dst: Rect4 {
-                    x: x0 + col as f32 * w,
-                    y: y0 + row as f32 * h,
-                    width: w,
-                    height: h,
-                },
-                paint,
-            });
-        }
+    for dst in tiles {
+        builder.push(DrawOp::ImageRect {
+            image: ImageRef::Static {
+                asset_id: asset_key.clone(),
+            },
+            src: None,
+            dst,
+            paint,
+        });
     }
     builder.push(DrawOp::Restore);
 }
@@ -900,7 +917,7 @@ pub fn render_rect(ctx: &mut RenderCtx, item: &RectDisplayItem) -> Result<(), Re
         bounds,
         &style.background,
         &style.border_radius,
-        style.background_blend_mode,
+        &style.background_blend_mode,
     );
 
     for shadow in &style.inset_shadow {

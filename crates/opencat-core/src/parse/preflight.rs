@@ -201,6 +201,11 @@ fn collect_image_layers(style: &crate::style::NodeStyle, req: &mut ResourceReque
             req.images.insert(image.source());
         }
     }
+    if let Some(mask) = &style.mask_image {
+        if let crate::style::BackgroundFill::Image { image } = &mask.fill {
+            req.images.insert(image.source());
+        }
+    }
 }
 
 fn own_var_link(node: &Node, parent: Option<&Arc<VarLink>>) -> Option<Arc<VarLink>> {

@@ -113,6 +113,10 @@ fn apply_value<V: VarSource + ?Sized>(
         Property::MaskImage(images, _) => {
             style.mask_image = to_node_style::mask_image_from_css(images.first());
         }
+        Property::Mask(masks, _) => {
+            style.mask_image =
+                masks.first().and_then(to_node_style::mask_shorthand_from_css);
+        }
         Property::Custom(cp) => to_node_style::apply_custom_property(style, cp, vars, ctx),
         other => {
             for typed in eval::resolve_to_typed(other, vars, ctx) {

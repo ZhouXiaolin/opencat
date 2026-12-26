@@ -8,9 +8,10 @@ use crate::display::list::{DisplayItem, DisplayRect, DisplayTransform, RectDispl
 use crate::display::tree::DisplayNode;
 use crate::geom::Mat4;
 use crate::ir::draw_op::{DrawOp, Rect4};
-use crate::ir::draw_types::{DrawOpRange, PaintId, PathOp};
+use crate::ir::draw_types::{DrawOpRange, ImageRef, PaintId, PathOp};
 use crate::media::VideoFrameRequest;
 use crate::parse::transition::{SlideDirection, TransitionKind, WipeDirection};
+use crate::probe::catalog::PreparedResourceCatalog;
 use crate::render::builder::DrawOpBuilder;
 use crate::style::{BorderRadius, Transform};
 
@@ -76,17 +77,22 @@ fn render_display_item_direct(ctx: &mut RenderCtx, item: &DisplayItem) -> Result
 }
 
 
+pub(crate) enum MaskDraw {
+    Solid { paint: PaintId, rect: Rect4 },
+    Tiles { paint: PaintId, asset_id: String, tiles: Vec<Rect4> },
+}
+
 pub(crate) struct BackdropLayerState {
     pub(crate) uses_layer: bool,
     pub(crate) has_backdrop_clip: bool,
     pub(crate) has_content_layer: bool,
-    pub(crate) mask_paint: Option<PaintId>,
-    pub(crate) mask_rect: Option<Rect4>,
+    pub(crate) mask: Option<MaskDraw>,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn save_composite_layer(
     builder: &mut DrawOpBuilder,
+    catalog: &PreparedResourceCatalog,
     opacity: f32,
     blend_mode: BlendMode,
     css_filter_image: Option<&ImageFilterSpec>,
@@ -102,7 +108,51 @@ pub(crate) fn save_composite_layer(
     let backdrop_sigma = backdrop_blur.filter(|sigma| *sigma > 0.0);
     let uses_backdrop_filter = backdrop_filter_image.is_some();
     let uses_css_filter = css_filter_image.is_some();
-    let uses_mask = mask_image.is_some();
+    let mask = mask_image.and_then(|fill| {
+        let mask_bounds = DisplayRect {
+            x: 0.0,
+            y: 0.0,
+            ..backdrop_bounds
+        };
+        match fill {
+            crate::style::BackgroundFill::Image { image } => {
+                let (asset_id, tiles) =
+                    super::items::background_image_tiles(image, mask_bounds, catalog)?;
+                let paint = PaintSpec {
+                    fill: FillSpec::Solid([0.0, 0.0, 0.0, 1.0]),
+                    style: PaintStyle::Fill,
+                    stroke: None,
+                    anti_alias: true,
+                    blend_mode: BlendMode::DstIn,
+                    image_filter: None,
+                    color_filter: None,
+                    mask_filter: None,
+                    path_effect: None,
+                };
+                Some(MaskDraw::Tiles {
+                    paint: builder.intern_paint(paint),
+                    asset_id,
+                    tiles,
+                })
+            }
+            _ => {
+                let mut paint = super::items::background_fill_to_paint_spec(
+                    fill,
+                    super::items::kurbo_rect(mask_bounds),
+                    BlendMode::DstIn,
+                );
+                match &mut paint.fill {
+                    FillSpec::Solid(color) => *color = [0.0, 0.0, 0.0, color[3]],
+                    FillSpec::Shader(shader) => clear_shader_colors(shader),
+                }
+                Some(MaskDraw::Solid {
+                    paint: builder.intern_paint(paint),
+                    rect: display_rect_to_rect4(mask_bounds),
+                })
+            }
+        }
+    });
+    let uses_mask = mask.is_some();
     let uses_blend = blend_mode != BlendMode::SrcOver;
     let uses_layer = opacity < 1.0
         || uses_blend
@@ -219,36 +269,11 @@ pub(crate) fn save_composite_layer(
             });
         }
     }
-    let mask_paint = mask_image.map(|fill| {
-        let bounds = DisplayRect {
-            x: 0.0,
-            y: 0.0,
-            ..backdrop_bounds
-        };
-        let mut paint = super::items::background_fill_to_paint_spec(
-            fill,
-            super::items::kurbo_rect(bounds),
-            crate::canvas::paint::BlendMode::DstIn,
-        );
-        match &mut paint.fill {
-            FillSpec::Solid(color) => *color = [0.0, 0.0, 0.0, color[3]],
-            FillSpec::Shader(shader) => clear_shader_colors(shader),
-        }
-        builder.intern_paint(paint)
-    });
-    let mask_rect = mask_image.map(|_| {
-        display_rect_to_rect4(DisplayRect {
-            x: 0.0,
-            y: 0.0,
-            ..backdrop_bounds
-        })
-    });
     BackdropLayerState {
         uses_layer,
         has_backdrop_clip,
         has_content_layer,
-        mask_paint,
-        mask_rect,
+        mask,
     }
 }
 
@@ -336,19 +361,20 @@ impl<'a> NodeCompositeParams<'a> {
 
 pub(crate) struct NodeCompositeFrame {
     layer_state: BackdropLayerState,
-    mask_paint: Option<PaintId>,
-    mask_rect: Option<Rect4>,
+    mask: Option<MaskDraw>,
     backdrop_root: bool,
 }
 
 pub(crate) fn begin_node_composite(
     builder: &mut DrawOpBuilder,
+    catalog: &PreparedResourceCatalog,
     params: &NodeCompositeParams<'_>,
 ) -> NodeCompositeFrame {
     builder.push(DrawOp::Save);
     apply_transform(builder, params.transform);
     let mut layer_state = save_composite_layer(
         builder,
+        catalog,
         params.opacity,
         params.blend_mode,
         params.css_filter_image,
@@ -361,11 +387,15 @@ pub(crate) fn begin_node_composite(
         params.isolate_subtree && params.subtree_blend,
         params.subtree_blend,
     );
-    let mask_paint = layer_state.mask_paint.take();
-    let mask_rect = layer_state.mask_rect.take();
-    if mask_paint.is_some() {
+    let mask = layer_state.mask.take();
+    if mask.is_some() {
+        let mask_layer_rect = display_rect_to_rect4(DisplayRect {
+            x: 0.0,
+            y: 0.0,
+            ..params.backdrop_bounds
+        });
         builder.push(DrawOp::SaveLayer {
-            bounds: mask_rect,
+            bounds: Some(mask_layer_rect),
             paint: None,
             alpha: 1.0,
             backdrop: false,
@@ -376,8 +406,7 @@ pub(crate) fn begin_node_composite(
     }
     NodeCompositeFrame {
         layer_state,
-        mask_paint,
-        mask_rect,
+        mask,
         backdrop_root: params.backdrop_root,
     }
 }
@@ -386,9 +415,34 @@ pub(crate) fn finish_node_composite(builder: &mut DrawOpBuilder, frame: &NodeCom
     if frame.backdrop_root {
         builder.push(DrawOp::BackdropRootEnd);
     }
-    if let (Some(paint), Some(rect)) = (frame.mask_paint, frame.mask_rect) {
+    if frame.mask.is_some() {
         builder.push(DrawOp::Restore);
-        builder.push(DrawOp::Rect { rect, paint });
+    }
+    if let Some(mask) = &frame.mask {
+        match mask {
+            MaskDraw::Solid { paint, rect } => {
+                builder.push(DrawOp::Rect {
+                    rect: *rect,
+                    paint: *paint,
+                });
+            }
+            MaskDraw::Tiles {
+                paint,
+                asset_id,
+                tiles,
+            } => {
+                for dst in tiles {
+                    builder.push(DrawOp::ImageRect {
+                        image: ImageRef::Static {
+                            asset_id: asset_id.clone(),
+                        },
+                        src: None,
+                        dst: *dst,
+                        paint: Some(*paint),
+                    });
+                }
+            }
+        }
     }
     restore_backdrop_blur_layer(builder, &frame.layer_state);
     builder.push(DrawOp::Restore);
@@ -564,7 +618,7 @@ fn render_reused_subtree(ctx: &mut RenderCtx, node: &DisplayNode) -> Result<(), 
 
     let apply_plan = NodeCompositeParams::from_node(node, LayerBoundsPolicy::MainTree);
     let parent_space = ctx.space3;
-    let apply_frame = begin_node_composite(ctx.builder, &apply_plan);
+    let apply_frame = begin_node_composite(ctx.builder, ctx.catalog, &apply_plan);
     let node_space = enter_node_space(ctx, apply_plan.transform);
     ctx.space3 = child_space(node_space, apply_plan.transform);
 
@@ -615,7 +669,7 @@ fn render_live_subtree(
 
     let apply_plan = NodeCompositeParams::from_node(node, LayerBoundsPolicy::MainTree);
     let parent_space = ctx.space3;
-    let apply_frame = begin_node_composite(ctx.builder, &apply_plan);
+    let apply_frame = begin_node_composite(ctx.builder, ctx.catalog, &apply_plan);
     let node_space = enter_node_space(ctx, apply_plan.transform);
     ctx.space3 = child_space(node_space, apply_plan.transform);
 

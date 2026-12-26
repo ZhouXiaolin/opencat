@@ -16,7 +16,7 @@ use lightningcss::properties::position::Position as CssPosition;
 use lightningcss::properties::svg::SVGPaint;
 use lightningcss::properties::text::{
     OverflowWrap, Spacing, TextAlign as CssTextAlign, TextDecorationLine, TextTransformCase,
-    WhiteSpace,
+    WhiteSpace, WordBreak as CssWordBreak,
 };
 use lightningcss::properties::transform::{
     BackfaceVisibility, Transform as CssTransform, TransformList,
@@ -39,7 +39,7 @@ use crate::style::{
     ArbitraryGradient, BackgroundFill, BorderRadius, BoxShadow as CatBoxShadow, ColorToken,
     CssFilter, CssFilterKind, CssFilterOp, GenericFamily, GradientDirection, GradientStop,
     InsetShadow, ObjectPosition, StopUnit, TextAlign, TextShadow as CatTextShadow, TextTransform,
-    Transform as CatTransform, TransformOrigin,
+    Transform as CatTransform, TransformOrigin, WordBreakMode,
 };
 
 use super::EvalContext;
@@ -769,6 +769,14 @@ pub fn apply_property(
         Property::WordWrap(v) => {
             style.overflow_wrap_break = Some(!matches!(v, OverflowWrap::Normal));
         }
+        Property::WordBreak(v) => {
+            style.word_break = Some(match v {
+                CssWordBreak::Normal => WordBreakMode::Normal,
+                CssWordBreak::KeepAll => WordBreakMode::KeepAll,
+                CssWordBreak::BreakAll => WordBreakMode::BreakAll,
+                CssWordBreak::BreakWord => WordBreakMode::BreakWord,
+            });
+        }
         Property::TextOverflow(v, _) => {
             if matches!(v, TextOverflow::Ellipsis) {
                 style.truncate = true;
@@ -1142,29 +1150,31 @@ pub fn apply_custom_property<V: VarSource + ?Sized>(
         }
         "background-blend-mode" => {
             if let Some(text) = crate::css::eval::serialize_tokens(&cp.value) {
-                let mode = match text.trim() {
-                    "normal" => Some(BlendMode::SrcOver),
-                    "multiply" => Some(BlendMode::Multiply),
-                    "screen" => Some(BlendMode::Screen),
-                    "overlay" => Some(BlendMode::Overlay),
-                    "darken" => Some(BlendMode::Darken),
-                    "lighten" => Some(BlendMode::Lighten),
-                    "color-dodge" => Some(BlendMode::ColorDodge),
-                    "color-burn" => Some(BlendMode::ColorBurn),
-                    "hard-light" => Some(BlendMode::HardLight),
-                    "soft-light" => Some(BlendMode::SoftLight),
-                    "difference" => Some(BlendMode::Difference),
-                    "exclusion" => Some(BlendMode::Exclusion),
-                    "hue" => Some(BlendMode::Hue),
-                    "saturation" => Some(BlendMode::Saturation),
-                    "color" => Some(BlendMode::Color),
-                    "luminosity" => Some(BlendMode::Luminosity),
-                    _ => None,
-                };
-                if let Some(mode) = mode {
-                    style.background_blend_mode = Some(mode);
-                } else {
-                    log::warn!("css: background-blend-mode 值 {text} 无法识别，已跳过");
+                let modes: Option<Vec<BlendMode>> = text
+                    .split(',')
+                    .map(|part| match part.trim() {
+                        "normal" => Some(BlendMode::SrcOver),
+                        "multiply" => Some(BlendMode::Multiply),
+                        "screen" => Some(BlendMode::Screen),
+                        "overlay" => Some(BlendMode::Overlay),
+                        "darken" => Some(BlendMode::Darken),
+                        "lighten" => Some(BlendMode::Lighten),
+                        "color-dodge" => Some(BlendMode::ColorDodge),
+                        "color-burn" => Some(BlendMode::ColorBurn),
+                        "hard-light" => Some(BlendMode::HardLight),
+                        "soft-light" => Some(BlendMode::SoftLight),
+                        "difference" => Some(BlendMode::Difference),
+                        "exclusion" => Some(BlendMode::Exclusion),
+                        "hue" => Some(BlendMode::Hue),
+                        "saturation" => Some(BlendMode::Saturation),
+                        "color" => Some(BlendMode::Color),
+                        "luminosity" => Some(BlendMode::Luminosity),
+                        _ => None,
+                    })
+                    .collect();
+                match modes {
+                    Some(modes) => style.background_blend_mode = Some(modes),
+                    None => log::warn!("css: background-blend-mode 值 {text} 无法识别，已跳过"),
                 }
             }
         }
@@ -1888,6 +1898,18 @@ pub fn mask_image_from_css(image: Option<&Image>) -> Option<crate::style::MaskIm
         .map(|fill| crate::style::MaskImage { fill })
 }
 
+pub fn mask_shorthand_from_css(
+    mask: &lightningcss::properties::masking::Mask<'_>,
+) -> Option<crate::style::MaskImage> {
+    let mut fill = image_to_fill(&mask.image)?;
+    if let crate::style::BackgroundFill::Image { image } = &mut fill {
+        image.size = bg_image_size(&mask.size);
+        image.position = position_parts(&mask.position);
+        image.repeat = bg_repeat_axes(&mask.repeat);
+    }
+    Some(crate::style::MaskImage { fill })
+}
+
 fn bg_image_size(size: &BackgroundSize) -> crate::style::BackgroundImageSize {
     use crate::style::BackgroundImageSize as S;
     let side = |v: &LengthPercentageOrAuto| match v {
@@ -1910,7 +1932,10 @@ fn bg_image_size(size: &BackgroundSize) -> crate::style::BackgroundImageSize {
 fn bg_position_parts(
     position: &lightningcss::properties::background::BackgroundPosition,
 ) -> [[f32; 2]; 2] {
-    let pos: CssPositionValue = position.into();
+    position_parts(&position.into())
+}
+
+fn position_parts(pos: &CssPositionValue) -> [[f32; 2]; 2] {
     let x = match &pos.x {
         PositionComponent::Center => [0.5, 0.0],
         PositionComponent::Length(lp) => lp_split(lp).into(),

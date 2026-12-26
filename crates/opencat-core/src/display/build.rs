@@ -97,7 +97,7 @@ fn cached_matches(cached: &CachedDisplayNode, element: &ElementNode, layout: &La
 struct ClipTextFill<'a> {
     layers: &'a [crate::style::BackgroundFill],
     rect: DisplayRect,
-    blend_mode: crate::canvas::paint::BlendMode,
+    blend_mode: &'a [crate::canvas::paint::BlendMode],
 }
 
 impl<'a> ClipTextFill<'a> {
@@ -119,7 +119,7 @@ impl<'a> ClipTextFill<'a> {
                     width: layout.rect.width,
                     height: layout.rect.height,
                 },
-                blend_mode: visual.background_blend_mode,
+                blend_mode: visual.background_blend_mode.as_slice(),
             });
         }
         inherited
@@ -854,7 +854,7 @@ fn append_list_marker(element: &ElementNode, node: &mut DisplayNode, ordinal: u3
                     text_fill_box: None,
                     background: Vec::new(),
                     background_border_radius: Default::default(),
-                    background_blend_mode: crate::canvas::paint::BlendMode::SrcOver,
+                    background_blend_mode: Vec::new(),
                     allow_wrap: false,
                     truncate: false,
                     wrap_width: bw,
@@ -933,7 +933,7 @@ fn rect_paint_style(
     RectPaintStyle {
         background,
         blend_mode: crate::canvas::paint::BlendMode::SrcOver,
-        background_blend_mode: element.style.visual.background_blend_mode,
+        background_blend_mode: element.style.visual.background_blend_mode.clone(),
         border_radius: element.style.visual.border_radius,
         border_width: element.style.visual.border_width,
         border_top_width: element.style.visual.border_top_width,
@@ -1012,7 +1012,7 @@ fn display_item_for_node(
                 text.text_unit_overrides.as_ref(),
                 text.text_style.text_px,
             );
-            let mut background_blend_mode = element.style.visual.background_blend_mode;
+            let mut background_blend_mode = element.style.visual.background_blend_mode.clone();
             let (text_fill, text_fill_box) = match element.style.visual.background_clip {
                 crate::style::BackgroundClip::Text
                     if !element.style.visual.background.is_empty() =>
@@ -1021,7 +1021,7 @@ fn display_item_for_node(
                 }
                 _ => match clip_text {
                     Some(fill) => {
-                        background_blend_mode = fill.blend_mode;
+                        background_blend_mode = fill.blend_mode.to_vec();
                         (Some(fill.layers.to_vec()), Some(fill.rect))
                     }
                     None => (None, None),

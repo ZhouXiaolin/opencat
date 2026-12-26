@@ -67,7 +67,7 @@ pub struct TextDisplayItem {
     pub text_fill_box: Option<DisplayRect>,
     pub background: Vec<crate::style::BackgroundFill>,
     pub background_border_radius: crate::style::BorderRadius,
-    pub background_blend_mode: BlendMode,
+    pub background_blend_mode: Vec<BlendMode>,
     pub allow_wrap: bool,
     pub truncate: bool,
     pub wrap_width: f32,
@@ -149,7 +149,7 @@ crate::fp_struct! {
     pub struct RectPaintStyle {
         pub background: Vec<BackgroundFill> => [Paint],
         pub blend_mode: BlendMode => [Paint],
-        pub background_blend_mode: BlendMode => [Paint],
+        pub background_blend_mode: Vec<BlendMode> => [Paint],
         pub border_radius: BorderRadius => [Paint],
         pub border_width: Option<f32> => [Paint] opt_bits,
         pub border_top_width: Option<f32> => [Paint] opt_bits,

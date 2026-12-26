@@ -2296,7 +2296,7 @@ fn compute_style_inner(
                 Some(crate::style::Visibility::Inherit) | None => inherited_style.hidden,
             },
             blend_mode: style.blend_mode.unwrap_or_default(),
-            background_blend_mode: style.background_blend_mode.unwrap_or_default(),
+            background_blend_mode: style.background_blend_mode.clone().unwrap_or_default(),
             isolate: style.isolate,
             background: resolve_background(style, Some(text.color)),
             background_clip: style.background_clip,

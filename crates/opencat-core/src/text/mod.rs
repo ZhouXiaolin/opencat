@@ -12,7 +12,7 @@ use cosmic_text::{
 };
 use hashbrown::HashMap;
 
-use crate::style::{ComputedTextStyle, GenericFamily, TextAlign, TextTransform};
+use crate::style::{ComputedTextStyle, GenericFamily, TextAlign, TextTransform, WordBreakMode};
 use unicode_segmentation::UnicodeSegmentation;
 
 
@@ -437,6 +437,20 @@ fn shape_line_key(transformed: &str, style: &ComputedTextStyle) -> u64 {
     h.finish()
 }
 
+fn resolve_text_wrap(style: &ComputedTextStyle) -> Wrap {
+    match style.word_break {
+        WordBreakMode::BreakAll => Wrap::Glyph,
+        WordBreakMode::BreakWord => Wrap::WordOrGlyph,
+        WordBreakMode::Normal | WordBreakMode::KeepAll => {
+            if style.overflow_wrap_break {
+                Wrap::WordOrGlyph
+            } else {
+                Wrap::Word
+            }
+        }
+    }
+}
+
 fn shape_text_key(transformed: &str, style: &ComputedTextStyle, layout_width: Option<f32>) -> u64 {
     use std::hash::Hasher;
     let mut h = ahash::AHasher::default();
@@ -457,6 +471,13 @@ fn shape_text_key(transformed: &str, style: &ComputedTextStyle, layout_width: Op
         Some(w) => {
             w.to_bits().hash(&mut h);
             1u8.hash(&mut h);
+            match resolve_text_wrap(style) {
+                Wrap::None => 0u8,
+                Wrap::Glyph => 1u8,
+                Wrap::Word => 2u8,
+                Wrap::WordOrGlyph => 3u8,
+            }
+            .hash(&mut h);
         }
         None => 0u8.hash(&mut h),
     }
@@ -965,11 +986,7 @@ pub fn measure_text(
                 font_system,
                 Metrics::new(style.text_px, explicit.unwrap_or((style.text_px * 1.2).max(1.0))),
             );
-            buffer.set_wrap(if style.overflow_wrap_break {
-                Wrap::WordOrGlyph
-            } else {
-                Wrap::Word
-            });
+            buffer.set_wrap(resolve_text_wrap(style));
             buffer.set_size(layout_width, None);
             buffer.set_text(&transformed, &attrs, Shaping::Advanced, None);
             buffer.shape_until_scroll(font_system, false);
@@ -1314,11 +1331,7 @@ pub fn rasterize_glyphs(
                 font_system,
                 Metrics::new(style.text_px, explicit.unwrap_or((style.text_px * 1.2).max(1.0))),
             );
-            buffer.set_wrap(if style.overflow_wrap_break {
-                Wrap::WordOrGlyph
-            } else {
-                Wrap::Word
-            });
+            buffer.set_wrap(resolve_text_wrap(style));
             buffer.set_size(layout_width, None);
             buffer.set_text(&rendered, &attrs, Shaping::Advanced, None);
             buffer.shape_until_scroll(font_system, false);

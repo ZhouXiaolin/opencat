@@ -397,6 +397,18 @@ pub enum TextAlign {
     Right,
 }
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum WordBreakMode {
+    #[default]
+    Normal,
+    KeepAll,
+    BreakAll,
+    BreakWord,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum VerticalAlign {
     #[default]
@@ -2052,7 +2064,7 @@ pub struct NodeStyle {
     pub opacity: Option<f32>,
     pub visibility: Option<Visibility>,
     pub blend_mode: Option<BlendMode>,
-    pub background_blend_mode: Option<BlendMode>,
+    pub background_blend_mode: Option<Vec<BlendMode>>,
     pub isolate: bool,
     pub bg_color: Option<ColorToken>,
     pub bg_color_current: bool,
@@ -2127,6 +2139,7 @@ pub struct NodeStyle {
     pub letter_spacing: Option<f32>,
     pub letter_spacing_em: Option<f32>,
     pub overflow_wrap_break: Option<bool>,
+    pub word_break: Option<WordBreakMode>,
     pub font_kerning: Option<bool>,
     pub font_variant_ligatures_none: Option<bool>,
     pub font_features: Option<Vec<OpenTypeFeature>>,
@@ -2188,6 +2201,7 @@ crate::fp_struct! {
         pub wrap_text: bool => [TextLayout, TextPaint, TextPaintDisplay],
         pub no_wrap: bool => [TextLayout],
         pub overflow_wrap_break: bool => [TextLayout],
+        pub word_break: WordBreakMode => [TextLayout],
         pub line_through: bool => [TextPaint, TextPaintDisplay],
         pub underline: bool => [TextPaint, TextPaintDisplay],
         pub text_stroke: Option<TextStroke> => [TextPaint, TextPaintDisplay],
@@ -2213,6 +2227,7 @@ impl std::hash::Hash for ComputedTextStyle {
         self.text_transform.hash(state);
         self.wrap_text.hash(state);
         self.overflow_wrap_break.hash(state);
+        self.word_break.hash(state);
         self.no_wrap.hash(state);
         self.line_through.hash(state);
         self.underline.hash(state);
@@ -2241,6 +2256,7 @@ impl Default for ComputedTextStyle {
             wrap_text: false,
             no_wrap: false,
             overflow_wrap_break: false,
+            word_break: WordBreakMode::Normal,
             line_through: false,
             underline: false,
             text_stroke: None,
@@ -2295,6 +2311,7 @@ pub fn resolve_text_style(parent: &ComputedTextStyle, style: &NodeStyle) -> Comp
         overflow_wrap_break: style
             .overflow_wrap_break
             .unwrap_or(parent.overflow_wrap_break),
+        word_break: style.word_break.unwrap_or(parent.word_break),
         line_through: style.line_through,
         underline: style.underline || parent.underline,
         text_stroke: style.text_stroke.or(parent.text_stroke),

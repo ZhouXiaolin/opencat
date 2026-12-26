@@ -62,6 +62,7 @@ struct ResolveContext<'a> {
     script_runtime: &'a mut dyn ScriptHost,
     mutation_stack: &'a mut Vec<StyleMutations>,
     html_build: Option<std::sync::Arc<crate::parse::document::HtmlBuildCtx>>,
+    svg_static_filters: Option<std::sync::Arc<HashMap<String, (f32, f32)>>>,
     reuse: Option<ResolveReuse<'a>>,
 }
 
@@ -93,6 +94,7 @@ fn child_context<'a>(
         script_runtime: &mut *cx.script_runtime,
         mutation_stack: &mut *cx.mutation_stack,
         html_build: cx.html_build.clone(),
+        svg_static_filters: cx.svg_static_filters.clone(),
         reuse: cx.reuse.as_mut().map(|r| r.reborrow()),
     }
 }
@@ -360,7 +362,7 @@ pub fn resolve_ui_tree_with_script_cache(
         .as_ref()
         .and_then(|hb| hb.css.as_ref())
         .and_then(|css| css.svg_filters());
-    script_runtime.set_svg_filters(svg_filters);
+    script_runtime.set_svg_filters(svg_filters.clone());
     let mut cx = ResolveContext {
         frame_ctx,
         script_frame_ctx,
@@ -371,6 +373,7 @@ pub fn resolve_ui_tree_with_script_cache(
         script_runtime,
         mutation_stack: &mut mutation_stack,
         html_build,
+        svg_static_filters: svg_filters,
         reuse,
     };
     #[cfg(feature = "profile")]
@@ -581,7 +584,7 @@ fn resolve_timeline(timeline: &TimelineNode, cx: &mut ResolveContext<'_>) -> Res
     let pushed = push_script_scope_for_visible_subtree(timeline, timeline.style_ref(), cx)?;
     with_script_scope(pushed, cx, |cx| {
         let mut style = cln(timeline.style_ref());
-        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
+        let vars = apply_style_layers(&mut style, cx);
         let computed = computed_style(&style, cx);
         let inherited_style = InheritedStyle::for_child(&computed).with_vars(vars);
         let origin = TimelineOrigin::of_scene(cx.script_frame_ctx);
@@ -760,7 +763,7 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
             !style.id.is_empty(),
             "node id is required for div nodes before rendering"
         );
-        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
+        let vars = apply_style_layers(&mut style, cx);
         let mut computed = computed_style(&style, cx);
         let inherited_style = timed(&IHS_US, || {
             InheritedStyle::for_child(&computed).with_vars(vars)
@@ -777,7 +780,7 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
             let (rebuilt, inline_flow) =
                 rebuild_children(&style.id, ov, &build, &inherited_style, cx)?;
             children = rebuilt;
-            if inline_flow {
+            if inline_flow && !(computed.layout.is_flex || computed.layout.is_grid) {
                 computed.layout.inline_flow = true;
             }
         } else {
@@ -791,6 +794,12 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
                 Ok::<(), anyhow::Error>(())
             })?;
         }
+        if computed.layout.is_flex || computed.layout.is_grid {
+            children.retain(|child| match &child.kind {
+                ElementKind::Text(text) => !text.text.trim().is_empty(),
+                _ => true,
+            });
+        }
 
         let slot_id = timed(&IDT_US, || format!("{}:t", style.id));
         if timed(&IDT_US, || {
@@ -802,9 +811,9 @@ fn resolve_div(div: &Div, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
         }) && let Some(content) = text_content_from_stack(cx.mutation_stack, &slot_id)
             .or_else(|| text_content_from_stack(cx.mutation_stack, &style.id))
         {
-            children.clear();
             let content = content.to_string();
             if !content.is_empty() {
+                children.clear();
                 let slot_style = NodeStyle {
                     id: slot_id.clone(),
                     ..NodeStyle::default()
@@ -1101,7 +1110,7 @@ fn resolve_text(text: &Text, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
             !style.id.is_empty(),
             "node id is required for text nodes before rendering"
         );
-        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
+        apply_style_layers(&mut style, cx);
         let computed = computed_style(&style, cx);
 
         let content = match text_content_from_stack(cx.mutation_stack, &style.id) {
@@ -1260,7 +1269,7 @@ fn resolve_canvas(canvas: &Canvas, cx: &mut ResolveContext<'_>) -> Result<Elemen
             !style.id.is_empty(),
             "node id is required for canvas nodes before rendering"
         );
-        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
+        let vars = apply_style_layers(&mut style, cx);
         let computed = computed_style(&style, cx);
 
         for asset in canvas.assets_ref() {
@@ -1342,7 +1351,7 @@ fn resolve_video(video: &Video, cx: &mut ResolveContext<'_>) -> Result<ElementNo
             !style.id.is_empty(),
             "node id is required for video nodes before rendering"
         );
-        let vars = apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
+        let vars = apply_style_layers(&mut style, cx);
         let computed = computed_style(&style, cx);
         let inherited_style = InheritedStyle::for_child(&computed).with_vars(vars);
 
@@ -1410,7 +1419,7 @@ fn resolve_image(image: &Image, cx: &mut ResolveContext<'_>) -> Result<ElementNo
             !style.id.is_empty(),
             "node id is required for image nodes before rendering"
         );
-        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
+        apply_style_layers(&mut style, cx);
         let computed = computed_style(&style, cx);
 
         let asset_id = timed(&AST_US, || cx.assets.resolve_image(image.source()))?;
@@ -1441,7 +1450,7 @@ fn resolve_lottie(lottie: &Lottie, cx: &mut ResolveContext<'_>) -> Result<Elemen
             !style.id.is_empty(),
             "node id is required for lottie nodes before rendering"
         );
-        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
+        apply_style_layers(&mut style, cx);
         let computed = computed_style(&style, cx);
 
         let bundle_id = timed(&AST_US, || cx.assets.resolve_lottie(lottie.source()))?;
@@ -1486,7 +1495,7 @@ fn resolve_path(path: &Path, cx: &mut ResolveContext<'_>) -> Result<ElementNode>
             "node id is required for path nodes before rendering"
         );
         ensure!(!path.data().is_empty(), "path data must not be empty");
-        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
+        apply_style_layers(&mut style, cx);
         let computed = computed_style(&style, cx);
 
         let (path_data, view_box) = timed(&AST_US, || {
@@ -1632,7 +1641,7 @@ fn resolve_svg(svg: &Svg, cx: &mut ResolveContext<'_>) -> Result<ElementNode> {
             !style.id.is_empty(),
             "node id is required for svg nodes before rendering"
         );
-        apply_style_layers(&mut style, cx.inherited_style, cx.mutation_stack, cx.script_runtime);
+        apply_style_layers(&mut style, cx);
         let computed = computed_style(&style, cx);
         let markup_override = timed(&MUT_US, || {
             cx.mutation_stack
@@ -1809,13 +1818,8 @@ where
     let seeded = timed(&CLN2_US, || Node::new(node.clone()));
     N_SEED.with(|c| c.set(c.get() + 1));
     timed(&SEED_US, || {
-        seed_text_sources_for_visible_subtree(
-            &seeded,
-            cx.frame_ctx,
-            cx.script_frame_ctx,
-            cx.mutation_stack,
-            cx.script_runtime,
-        )
+        let script_frame_ctx = cx.script_frame_ctx;
+        seed_text_sources_for_visible_subtree(&seeded, cx, script_frame_ctx)
     });
 
     timed(&INIT_US, || seed_initial_style_defaults(&seeded, cx.script_runtime));
@@ -1861,21 +1865,13 @@ fn seed_initial_style_defaults(node: &Node, script_runtime: &mut dyn ScriptHost)
 
 fn seed_text_sources_for_visible_subtree(
     node: &Node,
-    frame_ctx: &FrameCtx,
+    cx: &mut ResolveContext<'_>,
     script_frame_ctx: &ScriptFrameCtx,
-    mutation_stack: &[StyleMutations],
-    script_runtime: &mut dyn ScriptHost,
 ) {
     match node.kind() {
         NodeKind::Div(div) => {
             for child in div.children_ref() {
-                seed_text_sources_for_visible_subtree(
-                    child,
-                    frame_ctx,
-                    script_frame_ctx,
-                    mutation_stack,
-                    script_runtime,
-                );
+                seed_text_sources_for_visible_subtree(child, cx, script_frame_ctx);
             }
         }
         NodeKind::Text(text) => {
@@ -1883,9 +1879,9 @@ fn seed_text_sources_for_visible_subtree(
             if id.is_empty() {
                 return;
             }
-            let content = text_content_from_stack(mutation_stack, id)
+            let content = text_content_from_stack(cx.mutation_stack, id)
                 .unwrap_or_else(|| text.content().to_string());
-            script_runtime.register_text_source(
+            cx.script_runtime.register_text_source(
                 id,
                 crate::script::ScriptTextSource {
                     text: content,
@@ -1896,19 +1892,13 @@ fn seed_text_sources_for_visible_subtree(
         NodeKind::Timeline(timeline) => {
             let origin = TimelineOrigin::of_scene(script_frame_ctx);
             let frame_state = timed(&FS_US, || {
-                frame_state_for_root_at(&Node::from(timeline.clone()), frame_ctx, origin)
+                frame_state_for_root_at(&Node::from(timeline.clone()), cx.frame_ctx, origin)
             });
             match frame_state {
                 FrameState::Scene {
                     scene,
                     script_frame_ctx,
-                } => seed_text_sources_for_visible_subtree(
-                    &scene,
-                    frame_ctx,
-                    &script_frame_ctx,
-                    mutation_stack,
-                    script_runtime,
-                ),
+                } => seed_text_sources_for_visible_subtree(&scene, cx, &script_frame_ctx),
                 FrameState::Transition {
                     from,
                     to,
@@ -1916,43 +1906,19 @@ fn seed_text_sources_for_visible_subtree(
                     to_script_frame_ctx,
                     ..
                 } => {
-                    seed_text_sources_for_visible_subtree(
-                        &from,
-                        frame_ctx,
-                        &from_script_frame_ctx,
-                        mutation_stack,
-                        script_runtime,
-                    );
-                    seed_text_sources_for_visible_subtree(
-                        &to,
-                        frame_ctx,
-                        &to_script_frame_ctx,
-                        mutation_stack,
-                        script_runtime,
-                    );
+                    seed_text_sources_for_visible_subtree(&from, cx, &from_script_frame_ctx);
+                    seed_text_sources_for_visible_subtree(&to, cx, &to_script_frame_ctx);
                 }
             }
         }
         NodeKind::Canvas(canvas) => {
             for child in canvas.hidden_children_ref() {
-                seed_text_sources_for_visible_subtree(
-                    child,
-                    frame_ctx,
-                    script_frame_ctx,
-                    mutation_stack,
-                    script_runtime,
-                );
+                seed_text_sources_for_visible_subtree(child, cx, script_frame_ctx);
             }
         }
         NodeKind::Video(video) => {
             for child in video.children_ref() {
-                seed_text_sources_for_visible_subtree(
-                    child,
-                    frame_ctx,
-                    script_frame_ctx,
-                    mutation_stack,
-                    script_runtime,
-                );
+                seed_text_sources_for_visible_subtree(child, cx, script_frame_ctx);
             }
         }
         NodeKind::Image(_) | NodeKind::Lottie(_) | NodeKind::Path(_) | NodeKind::Svg(_) => {}
@@ -1966,17 +1932,57 @@ fn apply_mutation_stack(style: &mut NodeStyle, stack: &[StyleMutations]) {
     }
 }
 
+fn live_svg_blur_defs(
+    stack: &[StyleMutations],
+    static_defs: Option<&std::collections::HashMap<String, (f32, f32)>>,
+) -> Option<std::collections::HashMap<String, (f32, f32)>> {
+    let mut markups = Vec::new();
+    for layer in stack {
+        for mutation in layer.canvas_mutations.values() {
+            if let Some(markup) = mutation.svg.as_deref() {
+                markups.push(markup);
+            }
+        }
+    }
+    if markups.is_empty() {
+        return None;
+    }
+    let mut map = static_defs.cloned().unwrap_or_default();
+    for markup in markups {
+        let mut fresh = std::collections::HashMap::new();
+        crate::parse::extract::parse_svg_blur_filters(markup, &mut fresh);
+        map.extend(fresh);
+    }
+    Some(map)
+}
+
 fn apply_style_layers(
     style: &mut NodeStyle,
-    inherited: &InheritedStyle,
-    stack: &[StyleMutations],
-    runtime: &mut dyn ScriptHost,
+    cx: &mut ResolveContext<'_>,
 ) -> Option<Arc<VarLink>> {
-    DEPTH_SUM.with(|c| c.set(c.get() + stack.len() as u64));
+    DEPTH_SUM.with(|c| c.set(c.get() + cx.mutation_stack.len() as u64));
     DEPTH_N.with(|c| c.set(c.get() + 1));
-    let link = timed(&MUT_US, || apply_style_layers_inner(style, inherited, stack));
+    let link =
+        timed(&MUT_US, || apply_style_layers_inner(style, cx.inherited_style, cx.mutation_stack));
+    if style.css_filter.ops.iter().any(|op| op.url_ref.is_some())
+        && let Some(defs) = live_svg_blur_defs(cx.mutation_stack, cx.svg_static_filters.as_deref())
+    {
+        for op in &mut style.css_filter.ops {
+            if let Some(id) = op.url_ref.as_deref()
+                && let Some((sx, sy)) = defs.get(id)
+            {
+                op.value = *sx;
+                op.sy = Some(*sy);
+            }
+        }
+    }
+    style.css_filter.ops.retain(|op| {
+        op.kind != crate::style::CssFilterKind::Blur
+            || op.value != 0.0
+            || op.sy.unwrap_or(0.0) != 0.0
+    });
     if !style.id.is_empty() {
-        runtime.push_computed_style(&style.id, style);
+        cx.script_runtime.push_computed_style(&style.id, style);
     }
     link
 }
@@ -2363,7 +2369,11 @@ fn compute_style_inner(
                 .iter()
                 .map(|shadow| shadow.with_color(style.drop_shadow_color.unwrap_or(shadow.color)))
                 .collect(),
-            text_shadows: style.text_shadows.clone(),
+            text_shadows: if style.text_shadows.is_empty() {
+                inherited_style.text_shadows.clone()
+            } else {
+                style.text_shadows.clone()
+            },
             svg_path: style.svg_path.clone(),
         },
         text,

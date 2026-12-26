@@ -295,7 +295,6 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
     );
 
     let stroke_paint = item.style.text_stroke;
-    let faux_extra = crate::text::faux_bold_stroke_extra(ctx.font_db, &item.style);
     let paint_passes = {
         let builder = &mut ctx.builder;
         text_fill_specs(item, &raster.lines)
@@ -357,7 +356,6 @@ pub fn render_text(ctx: &mut RenderCtx, item: &TextDisplayItem) -> Result<(), Re
                         if let Some(ref mut st) = spec.stroke
                             && !text_fill_is_shader(item)
                         {
-                            st.width += faux_extra;
                             st.width *= unscale;
                         }
                         builder.intern_paint(spec)

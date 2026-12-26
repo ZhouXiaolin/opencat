@@ -98,7 +98,7 @@ fn collect_svg_blur_filters(el: Option<&DomElement>, out: &mut std::collections:
     }
 }
 
-fn parse_svg_blur_filters(markup: &str, out: &mut std::collections::HashMap<String, (f32, f32)>) {
+pub(crate) fn parse_svg_blur_filters(markup: &str, out: &mut std::collections::HashMap<String, (f32, f32)>) {
     let lower = markup.to_ascii_lowercase();
     let mut search = 0;
     while let Some(rel) = lower[search..].find("<fegaussianblur") {

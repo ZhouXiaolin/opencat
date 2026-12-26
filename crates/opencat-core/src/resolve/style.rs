@@ -56,6 +56,7 @@ pub struct InheritedStyle {
     pub vars: Option<std::sync::Arc<crate::css::VarLink>>,
     pub query_container: Option<(f32, f32)>,
     pub list_style_type: crate::style::ListStyleType,
+    pub text_shadows: Vec<TextShadow>,
 }
 
 impl InheritedStyle {
@@ -83,6 +84,7 @@ impl InheritedStyle {
             vars: None,
             query_container: style.query_container,
             list_style_type: style.visual.list_style_type,
+            text_shadows: style.visual.text_shadows.clone(),
         }
     }
 

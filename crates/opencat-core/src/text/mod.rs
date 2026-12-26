@@ -965,6 +965,11 @@ pub fn measure_text(
                 font_system,
                 Metrics::new(style.text_px, explicit.unwrap_or((style.text_px * 1.2).max(1.0))),
             );
+            buffer.set_wrap(if style.overflow_wrap_break {
+                Wrap::WordOrGlyph
+            } else {
+                Wrap::Word
+            });
             buffer.set_size(layout_width, None);
             buffer.set_text(&transformed, &attrs, Shaping::Advanced, None);
             buffer.shape_until_scroll(font_system, false);
@@ -1698,10 +1703,12 @@ fn text_attrs<'a>(style: &'a ComputedTextStyle, db: &fontdb::Database) -> Attrs<
     } else {
         0.0
     };
-    let weight = match (&family, style.font_weight.0) {
-        (cosmic_text::Family::Name(name), w) => chrome_query_weight(db, name, w),
-        (_, w) => w,
-    };
+    let concrete = db.family_name(&family).to_string();
+    let weight = family_face_weight(
+        db,
+        &concrete,
+        chrome_query_weight(db, &concrete, style.font_weight.0),
+    );
     let mut font_features = cosmic_text::FontFeatures::new();
     if !style.font_kerning {
         font_features.disable(cosmic_text::FeatureTag::KERNING);
@@ -1726,19 +1733,67 @@ fn text_attrs<'a>(style: &'a ComputedTextStyle, db: &fontdb::Database) -> Attrs<
         .font_features(font_features)
 }
 
-pub(crate) fn chrome_query_weight(db: &fontdb::Database, family_name: &str, weight: u16) -> u16 {
-    if weight != 400 {
-        return weight;
+#[derive(Clone)]
+struct FamilyFaceInfo {
+    weights: Vec<u16>,
+    has_fvar: bool,
+}
+
+thread_local! {
+    static FAMILY_FACE_CACHE: RefCell<Option<(usize, HashMap<String, FamilyFaceInfo>)>> =
+        const { RefCell::new(None) };
+}
+
+fn family_face_info(db: &fontdb::Database, family_name: &str) -> FamilyFaceInfo {
+    let addr = db_addr(db);
+    let key = family_name.to_lowercase();
+    let cached = FAMILY_FACE_CACHE.with(|cell| {
+        let slot = cell.borrow();
+        match slot.as_ref() {
+            Some((a, map)) if *a == addr => map.get(&key).cloned(),
+            _ => None,
+        }
+    });
+    if let Some(info) = cached {
+        return info;
     }
-    let family: Vec<u16> = db
+    let ids: Vec<fontdb::ID> = db
         .faces()
         .filter(|f| {
             f.families
                 .iter()
                 .any(|(n, _)| n.eq_ignore_ascii_case(family_name))
         })
+        .map(|f| f.id)
+        .collect();
+    let weights: Vec<u16> = ids
+        .iter()
+        .filter_map(|id| db.face(*id))
         .map(|f| f.weight.0)
         .collect();
+    let has_fvar = ids.iter().any(|id| face_has_fvar(db, *id));
+    let info = FamilyFaceInfo { weights, has_fvar };
+    FAMILY_FACE_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let stale = match slot.as_ref() {
+            Some((a, _)) => *a != addr,
+            None => true,
+        };
+        if stale {
+            *slot = Some((addr, HashMap::default()));
+        }
+        if let Some((_, map)) = slot.as_mut() {
+            map.insert(key, info.clone());
+        }
+    });
+    info
+}
+
+pub(crate) fn chrome_query_weight(db: &fontdb::Database, family_name: &str, weight: u16) -> u16 {
+    if weight != 400 {
+        return weight;
+    }
+    let family = &family_face_info(db, family_name).weights;
     if let Some(w) = family.iter().copied().filter(|w| (400..500).contains(w)).min() {
         return w;
     }
@@ -1746,6 +1801,70 @@ pub(crate) fn chrome_query_weight(db: &fontdb::Database, family_name: &str, weig
         return 500;
     }
     weight
+}
+
+fn family_face_weight(db: &fontdb::Database, family_name: &str, requested: u16) -> u16 {
+    let info = family_face_info(db, family_name);
+    if info.weights.contains(&requested) || info.has_fvar {
+        return requested;
+    }
+    css_nearest_face_weight(&info.weights, requested)
+}
+
+fn css_nearest_face_weight(weights: &[u16], requested: u16) -> u16 {
+    if (400..450).contains(&requested) && weights.contains(&500) {
+        return 500;
+    }
+    if (450..=500).contains(&requested) && weights.contains(&400) {
+        return 400;
+    }
+    if requested <= 500 {
+        weights
+            .iter()
+            .filter(|w| **w <= requested)
+            .min_by_key(|w| requested - **w)
+            .or_else(|| weights.iter().min_by_key(|w| w.saturating_sub(requested)))
+            .copied()
+            .unwrap_or(requested)
+    } else {
+        css_face_weight_match(weights, requested)
+    }
+}
+
+fn face_has_fvar(db: &fontdb::Database, id: fontdb::ID) -> bool {
+    let mut has = false;
+    db.with_face_data(id, |data, index| {
+        has = sfnt_has_tag(data, index, b"fvar");
+    });
+    has
+}
+
+fn sfnt_has_tag(data: &[u8], index: u32, tag: &[u8; 4]) -> bool {
+    let base = if data.starts_with(b"ttcf") && data.len() >= 12 {
+        let count = u32::from_be_bytes([data[8], data[9], data[10], data[11]]) as usize;
+        let slot = 12 + 4 * index as usize;
+        if count > index as usize && slot + 4 <= data.len() {
+            u32::from_be_bytes([
+                data[slot],
+                data[slot + 1],
+                data[slot + 2],
+                data[slot + 3],
+            ]) as usize
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let sfnt = data.get(base..).unwrap_or(&[]);
+    if sfnt.len() < 12 {
+        return false;
+    }
+    let tables = u16::from_be_bytes([sfnt[4], sfnt[5]]) as usize;
+    (0..tables).any(|i| {
+        let p = 12 + i * 16;
+        sfnt.len() >= p + 4 && &sfnt[p..p + 4] == tag
+    })
 }
 
 fn css_face_weight_match(weights: &[u16], requested: u16) -> u16 {
@@ -1760,43 +1879,6 @@ fn css_face_weight_match(weights: &[u16], requested: u16) -> u16 {
         .unwrap_or(requested)
 }
 
-pub fn faux_bold_stroke_extra(db: &fontdb::Database, style: &crate::style::ComputedTextStyle) -> f32 {
-    let requested = style.font_weight.0;
-    if requested < 700 {
-        return 0.0;
-    }
-    let mut candidates: Vec<&str> = Vec::new();
-    if let Some(f) = style.font_family.as_deref() {
-        candidates.push(f);
-    }
-    for f in &style.font_stack {
-        candidates.push(f.as_str());
-    }
-    let mut matched: Option<u16> = None;
-    for name in candidates {
-        let weights: Vec<u16> = db
-            .faces()
-            .filter(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
-            .map(|f| f.weight.0)
-            .collect();
-        if weights.is_empty() {
-            continue;
-        }
-        matched = Some(css_face_weight_match(&weights, requested));
-        break;
-    }
-    let matched = match matched {
-        Some(m) => m,
-        None => return 0.0,
-    };
-    let gap = requested.saturating_sub(matched);
-    let faux = gap >= 300 || (requested >= 900 && gap >= 150);
-    if faux {
-        style.text_px * 0.03
-    } else {
-        0.0
-    }
-}
 
 pub fn glyph_cache_key(cache_key: &cosmic_text::CacheKey) -> u64 {
     let mut hasher = ahash::AHasher::default();

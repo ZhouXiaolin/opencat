@@ -666,20 +666,26 @@ pub fn apply_property(
             });
         }
         Property::FontFamily(list) => {
-            style.font_stack = list
-                .iter()
-                .filter_map(|f| match f {
-                    CssFontFamily::FamilyName(name) => name
-                        .to_css_string(PrinterOptions::default())
-                        .ok()
-                        .map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string()),
-                    CssFontFamily::Generic(
-                        GenericFontFamily::SystemUI | GenericFontFamily::UISansSerif,
-                    ) => Some(".SF NS".to_string()),
-                    CssFontFamily::Generic(_) => None,
-                })
-                .collect();
-            if matches!(list.first(), Some(CssFontFamily::Generic(_))) {
+            let inter_primary = hf_generic_primary(list);
+            let mut stack: Vec<String> = Vec::new();
+            if inter_primary {
+                stack.push("Inter".to_string());
+            }
+            stack.extend(list.iter().filter_map(|f| match f {
+                CssFontFamily::FamilyName(name) => name
+                    .to_css_string(PrinterOptions::default())
+                    .ok()
+                    .map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string()),
+                CssFontFamily::Generic(
+                    GenericFontFamily::SystemUI | GenericFontFamily::UISansSerif,
+                ) => Some(".SF NS".to_string()),
+                CssFontFamily::Generic(_) => None,
+            }));
+            style.font_stack = stack;
+            if inter_primary {
+                style.font_face_id = Some("Inter".to_string());
+                style.font_family = Some("Inter".to_string());
+            } else if matches!(list.first(), Some(CssFontFamily::Generic(_))) {
                 if is_generic_sans_stack(list) {
                     style.use_document_default_font = true;
                 }
@@ -1808,6 +1814,33 @@ fn position_to_origin(pos: &CssPositionValue, ctx: &EvalContext) -> Option<Trans
 fn is_generic_sans_stack(list: &[CssFontFamily]) -> bool {
     list.iter()
         .any(|f| matches!(f, CssFontFamily::Generic(GenericFontFamily::SansSerif)))
+}
+
+fn hf_generic_primary(list: &[CssFontFamily]) -> bool {
+    match list.first() {
+        Some(CssFontFamily::Generic(generic)) => matches!(
+            generic,
+            GenericFontFamily::SansSerif
+                | GenericFontFamily::Serif
+                | GenericFontFamily::Monospace
+                | GenericFontFamily::Cursive
+                | GenericFontFamily::Fantasy
+                | GenericFontFamily::SystemUI
+                | GenericFontFamily::Emoji
+                | GenericFontFamily::Math
+                | GenericFontFamily::FangSong
+                | GenericFontFamily::UISerif
+                | GenericFontFamily::UISansSerif
+                | GenericFontFamily::UIMonospace
+        ),
+        Some(CssFontFamily::FamilyName(name)) => name
+            .to_css_string(PrinterOptions::default())
+            .ok()
+            .is_some_and(|s| {
+                crate::style::hf_generic_family_name(&s.trim_matches(|c| c == '"' || c == '\''))
+            }),
+        _ => false,
+    }
 }
 
 fn generic_to_cat(generic: &GenericFontFamily) -> Option<GenericFamily> {

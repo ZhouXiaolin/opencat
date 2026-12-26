@@ -2,6 +2,7 @@
 mod cascade;
 mod eval;
 mod eval_units;
+mod font_mentions;
 mod property_semantics;
 mod stylesheet;
 mod to_node_style;
@@ -12,6 +13,7 @@ pub use cascade::{
 };
 pub use eval::VarSource;
 pub use eval_units::to_px as css_text_to_px;
+pub use font_mentions::{css_font_mentions, font_face_blocks, rewrite_font_face_family};
 pub use property_semantics::{origin_px_to_fractions, parse_css_transform};
 pub use stylesheet::{CssStylesheet, sheet_has_has_rules};
 pub use to_node_style::{background_from_css, box_shadow_from_css};

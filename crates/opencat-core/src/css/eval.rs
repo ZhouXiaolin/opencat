@@ -257,10 +257,11 @@ fn eval_color_mix(args: &TokenList<'static>) -> Option<Token<'static>> {
         .position(|t| matches!(t, TokenOrValue::Token(Token::Comma)))?;
     let (c1, w1) = parse_color_with_weight(&rest[..sep])?;
     let (c2, w2) = parse_color_with_weight(&rest[sep + 1..])?;
-    let (w1, w2) = if w1 + w2 == 0.0 {
-        (0.5, 0.5)
-    } else {
-        (w1 / (w1 + w2), w2 / (w1 + w2))
+    let (w1, w2) = match (w1, w2) {
+        (Some(a), Some(b)) if a + b > 0.0 => (a / (a + b), b / (a + b)),
+        (Some(a), None) => (a, (1.0 - a).max(0.0)),
+        (None, Some(b)) => ((1.0 - b).max(0.0), b),
+        _ => (0.5, 0.5),
     };
     let mixed = match space.as_str() {
         "oklab" => c1.interpolate::<OKLAB>(w1, &c2, w2, HueInterpolationMethod::Shorter),
@@ -287,9 +288,9 @@ fn is_color_function(name: &str) -> bool {
     )
 }
 
-fn parse_color_with_weight(tokens: &[TokenOrValue<'static>]) -> Option<(CssColor, f32)> {
+fn parse_color_with_weight(tokens: &[TokenOrValue<'static>]) -> Option<(CssColor, Option<f32>)> {
     let mut color: Option<CssColor> = None;
-    let mut weight = 1.0;
+    let mut weight: Option<f32> = None;
     for t in tokens {
         match t {
             TokenOrValue::Color(c) => color = Some(c.clone()),
@@ -301,7 +302,7 @@ fn parse_color_with_weight(tokens: &[TokenOrValue<'static>]) -> Option<(CssColor
                     alpha: 0,
                 }))
             }
-            TokenOrValue::Token(Token::Percentage { unit_value, .. }) => weight = *unit_value,
+            TokenOrValue::Token(Token::Percentage { unit_value, .. }) => weight = Some(*unit_value),
             TokenOrValue::Token(Token::WhiteSpace(_)) => {}
             _ => return None,
         }

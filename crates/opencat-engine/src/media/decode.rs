@@ -71,6 +71,7 @@ struct VideoDecoder {
     keyframe_pts_us: Vec<u64>,
     color_matrix_override: Option<opencat_core::media::VideoColorMatrix>,
     current_pts_secs: f64,
+    scaled_pts_secs: f64,
     last_target_secs: f64,
     ahead_source: Option<ffmpeg::frame::Video>,
     ahead_pts_secs: f64,
@@ -167,6 +168,7 @@ impl VideoDecoder {
             keyframe_pts_us,
             color_matrix_override,
             current_pts_secs: -1.0,
+            scaled_pts_secs: f64::NEG_INFINITY,
             last_target_secs: f64::NEG_INFINITY,
             ahead_source: None,
             ahead_pts_secs: -1.0,
@@ -267,6 +269,7 @@ impl VideoDecoder {
 
         self.decoder.flush();
         self.current_pts_secs = -1.0;
+        self.scaled_pts_secs = f64::NEG_INFINITY;
         self.last_target_secs = f64::NEG_INFINITY;
         self.current_size = None;
         self.current_frame = None;
@@ -405,6 +408,13 @@ impl VideoDecoder {
     ) -> Result<()> {
         let (out_w, out_h) = target_size.unwrap_or((self.width, self.height));
 
+        if self.current_frame.is_some()
+            && (self.scaled_pts_secs - pts_secs).abs() < 1e-9
+            && self.current_size == Some((out_w, out_h))
+        {
+            return Ok(());
+        }
+
         if frame.format() != self.source_format {
             self.source_format = frame.format();
             self.scalers.clear();
@@ -425,6 +435,7 @@ impl VideoDecoder {
             let _ = std::fs::write(std::path::Path::new(&dir).join(name), packed.as_slice());
         }
         self.current_frame = Some(packed);
+        self.scaled_pts_secs = pts_secs;
         Ok(())
     }
 

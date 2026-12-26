@@ -29,12 +29,25 @@ fn resolve_external(base_dir: &Path, url: &str) -> Result<String> {
     }
 }
 
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &byte in bytes {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x00000100000001b3);
+    }
+    hash
+}
+
 fn cache_file_name(url: &str) -> String {
     let mut name: String = url
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    name.truncate(120);
+    if name.len() > 120 {
+        let hash = fnv1a64(url.as_bytes());
+        name.truncate(120);
+        name.push_str(&format!("_{hash:016x}"));
+    }
     name
 }
 
@@ -54,10 +67,18 @@ fn global_oc_cache_dir() -> Option<PathBuf> {
 fn cache_read_candidates(base_dir: &Path, rel: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(g) = global_oc_cache_dir() {
+        out.push(g.join(rel.strip_prefix(".oc-cache").unwrap_or(rel)));
         out.push(g.join(rel));
     }
     out.push(base_dir.join(rel));
     out
+}
+
+fn cache_abs_path(base_dir: &Path, rel: &Path) -> PathBuf {
+    cache_read_candidates(base_dir, rel)
+        .into_iter()
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| rel.to_path_buf())
 }
 
 fn cache_write_dir(base_dir: &Path, sub: &str) -> PathBuf {
@@ -223,7 +244,7 @@ fn css_font_faces(
         };
         let (rel, bytes) = if url.starts_with("http://") || url.starts_with("https://") {
             match fetch_remote_bytes(base_dir, url) {
-                Ok(pair) => pair,
+                Ok((rel, bytes)) => (cache_abs_path(base_dir, &rel), bytes),
                 Err(err) => {
                     eprintln!("html: @font-face `{}` 下载失败，跳过：{err:#}", face.family);
                     continue;
@@ -240,19 +261,21 @@ fn css_font_faces(
             .next()
             .unwrap_or(url)
             .to_ascii_lowercase()
-            .ends_with(".woff2");
+            .ends_with(".woff2")
+            || bytes.starts_with(b"wOF2");
         let (rel, bytes) = if is_woff2 {
-            let name = format!(
-                "woff2-{}.ttf",
-                cache_file_name(url.split(['?', '#']).next().unwrap_or(url))
-            );
+            let name = format!("woff2-{}.ttf", cache_file_name(url));
             let cache_rel = PathBuf::from(".oc-cache/fonts").join(&name);
             let cached = cache_read_candidates(base_dir, &cache_rel)
                 .into_iter()
-                .find_map(|p| std::fs::read(&p).ok())
-                .filter(|b| !b.starts_with(b"wOF2"));
-            if let Some(cached) = cached {
-                (cache_rel, cached)
+                .find_map(|path| {
+                    std::fs::read(&path)
+                        .ok()
+                        .filter(|cached| !cached.starts_with(b"wOF2"))
+                        .map(|cached| (path, cached))
+                });
+            if let Some((cache_path, cached)) = cached {
+                (cache_path, cached)
             } else {
                 let decoded = opencat_core::fonts::decode_woff2_if_needed(bytes);
                 if decoded.starts_with(b"wOF2") {
@@ -261,18 +284,18 @@ fn css_font_faces(
                 }
                 let dir = cache_write_dir(base_dir, "fonts");
                 let cache_path = dir.join(&name);
-                if let Err(err) =
-                    std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&cache_path, &decoded))
+                if let Err(err) = std::fs::create_dir_all(&dir)
+                    .and_then(|_| std::fs::write(&cache_path, &decoded))
                 {
                     eprintln!("html: woff2 缓存写盘失败：{err:#}");
                 }
-                (cache_rel, decoded)
+                (cache_path, decoded)
             }
         } else {
             let decoded = opencat_core::fonts::decode_woff2_if_needed(bytes);
             (rel, decoded)
         };
-        if out.iter().all(|(_, p, _)| *p != rel) {
+        if out.iter().all(|(f, p, _)| f != &face.family || *p != rel) {
             out.push((face.family.clone(), rel, bytes));
         }
     }
@@ -289,9 +312,19 @@ fn css_font_faces(
     Ok((sorted, declared))
 }
 
-fn append_default_html_fonts(css: &str, mut faces: Vec<FontFaceAsset>, declared: &[String]) -> Vec<FontFaceAsset> {
+fn html_font_cache_path(file: &str, bytes: &[u8]) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let dir = home.join(".opencat").join("cache").join("html-fonts");
+    let path = dir.join(file);
+    if !path.exists()
+        && std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, bytes)).is_err()
+    {
+        return None;
+    }
+    Some(path)
+}
+
+fn append_default_html_fonts(css: &str, mut faces: Vec<FontFaceAsset>, declared: &[String]) -> Vec<FontFaceAsset> {
     for face in crate::fonts::html_default_font_faces() {
         let family = face.family;
         if declared.iter().any(|d| d.eq_ignore_ascii_case(family)) {
@@ -300,18 +333,350 @@ fn append_default_html_fonts(css: &str, mut faces: Vec<FontFaceAsset>, declared:
         if !css.contains(family) {
             continue;
         }
-        let path = dir.join(face.file);
-        if !path.exists()
-            && let Err(_) =
-                std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, face.bytes))
-        {
+        let Some(path) = html_font_cache_path(face.file, face.bytes) else {
             continue;
-        }
-        if faces.iter().all(|(_, p, _)| *p != path) {
+        };
+        if faces.iter().all(|(f, p, _)| f != family || *p != path) {
             faces.push((family.to_string(), path, face.bytes.to_vec()));
         }
     }
     faces
+}
+
+const GOOGLE_FONT_CSS_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const GOOGLE_FONT_SKIP_FAMILIES: [&str; 20] = [
+    "sans-serif",
+    "serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-sans-serif",
+    "ui-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "emoji",
+    "math",
+    "fangsong",
+    "-apple-system",
+    "blinkmacsystemfont",
+    "inherit",
+    "initial",
+    "unset",
+    "revert",
+    "revert-layer",
+];
+
+const GOOGLE_FONT_BUILTIN_FAMILIES: [&str; 2] = ["inter", "jetbrains mono"];
+
+const FONT_ALIAS_CANONICAL: [(&str, &str); 69] = [
+    ("inter", "Inter"),
+    ("montserrat", "Montserrat"),
+    ("outfit", "Outfit"),
+    ("nunito", "Nunito"),
+    ("oswald", "Oswald"),
+    ("league gothic", "League Gothic"),
+    ("archivo black", "Archivo Black"),
+    ("space mono", "Space Mono"),
+    ("ibm plex mono", "IBM Plex Mono"),
+    ("jetbrains mono", "JetBrains Mono"),
+    ("eb garamond", "EB Garamond"),
+    ("playfair display", "Playfair Display"),
+    ("source code pro", "Source Code Pro"),
+    ("noto sans jp", "Noto Sans JP"),
+    ("roboto", "Roboto"),
+    ("open sans", "Open Sans"),
+    ("lato", "Lato"),
+    ("poppins", "Poppins"),
+    ("helvetica neue", "Inter"),
+    ("helvetica", "Inter"),
+    ("arial", "Inter"),
+    ("helvetica bold", "Inter"),
+    ("futura", "Montserrat"),
+    ("din alternate", "Montserrat"),
+    ("arial black", "Montserrat"),
+    ("bebas neue", "League Gothic"),
+    ("courier new", "JetBrains Mono"),
+    ("courier", "JetBrains Mono"),
+    ("garamond", "EB Garamond"),
+    ("noto sans japanese", "Noto Sans JP"),
+    ("segoe ui", "Roboto"),
+    ("sf pro", "Inter"),
+    ("sf pro display", "Inter"),
+    ("sf pro text", "Inter"),
+    ("sf pro rounded", "Inter"),
+    ("avenir", "Inter"),
+    ("avenir next", "Inter"),
+    ("lucida grande", "Inter"),
+    ("geneva", "Inter"),
+    ("optima", "Inter"),
+    ("verdana", "Inter"),
+    ("tahoma", "Inter"),
+    ("trebuchet ms", "Inter"),
+    ("calibri", "Inter"),
+    ("candara", "Inter"),
+    ("corbel", "Inter"),
+    ("lucida sans", "Inter"),
+    ("lucida sans unicode", "Inter"),
+    ("noto sans", "Inter"),
+    ("dejavu sans", "Inter"),
+    ("liberation sans", "Inter"),
+    ("sf mono", "JetBrains Mono"),
+    ("menlo", "JetBrains Mono"),
+    ("monaco", "JetBrains Mono"),
+    ("consolas", "JetBrains Mono"),
+    ("lucida console", "JetBrains Mono"),
+    ("lucida sans typewriter", "JetBrains Mono"),
+    ("andale mono", "JetBrains Mono"),
+    ("dejavu sans mono", "JetBrains Mono"),
+    ("liberation mono", "JetBrains Mono"),
+    ("georgia", "EB Garamond"),
+    ("palatino", "EB Garamond"),
+    ("palatino linotype", "EB Garamond"),
+    ("book antiqua", "EB Garamond"),
+    ("cambria", "EB Garamond"),
+    ("times", "EB Garamond"),
+    ("times new roman", "EB Garamond"),
+    ("dejavu serif", "EB Garamond"),
+    ("liberation serif", "EB Garamond"),
+];
+
+fn font_alias_canonical(family: &str) -> Option<&'static str> {
+    FONT_ALIAS_CANONICAL
+        .iter()
+        .find(|(key, _)| *key == family)
+        .map(|(_, canonical)| *canonical)
+}
+
+fn inject_alias_local_faces(faces: &mut Vec<FontFaceAsset>, display: &str, canonical: &str) -> bool {
+    let mut injected = false;
+    for face in crate::fonts::html_default_font_faces() {
+        if !face.family.eq_ignore_ascii_case(canonical) {
+            continue;
+        }
+        let Some(path) = html_font_cache_path(face.file, face.bytes) else {
+            continue;
+        };
+        if faces.iter().all(|(f, p, _)| f != display || *p != path) {
+            faces.push((display.to_string(), path, face.bytes.to_vec()));
+            injected = true;
+        }
+    }
+    injected
+}
+
+fn fetch_google_font_css(base_dir: &Path, url: &str) -> Result<String> {
+    let rel = Path::new(".oc-cache")
+        .join("net")
+        .join(cache_file_name(url));
+    for path in cache_read_candidates(base_dir, &rel) {
+        if let Ok(bytes) = std::fs::read(&path) {
+            return Ok(String::from_utf8_lossy(&bytes).into_owned());
+        }
+    }
+    let dir = cache_write_dir(base_dir, "net");
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("html: failed to create cache dir {}", dir.display()))?;
+    let path = dir.join(cache_file_name(url));
+    let client = reqwest::Client::builder()
+        .user_agent(GOOGLE_FONT_CSS_USER_AGENT)
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .context("html: failed to build google fonts http client")?;
+    let rt = build_preload_runtime("html google fonts")?;
+    let mut last: Option<anyhow::Error> = None;
+    for _ in 0..3 {
+        let mut client_error = false;
+        let result = rt.block_on(async {
+            let resp = client
+                .get(url)
+                .header("Accept", "text/css,*/*;q=0.1")
+                .send()
+                .await
+                .with_context(|| format!("failed to download asset from {url}"))?;
+            let status = resp.status();
+            if status.is_client_error() {
+                client_error = true;
+                return Err(anyhow::anyhow!(
+                    "download failed for {url}: HTTP {}",
+                    status.as_u16()
+                ));
+            }
+            resp.error_for_status()?
+                .bytes()
+                .await
+                .with_context(|| format!("failed to read downloaded bytes from {url}"))
+        });
+        match result {
+            Ok(bytes) => {
+                std::fs::write(&path, &bytes)
+                    .with_context(|| format!("html: failed to write cache {}", path.display()))?;
+                return Ok(String::from_utf8_lossy(&bytes).into_owned());
+            }
+            Err(err) => {
+                if client_error {
+                    return Err(err);
+                }
+                last = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        }
+    }
+    Err(last.expect("loop ran at least once"))
+}
+
+fn google_css2_url(family: &str, weight: u16, italic: bool) -> String {
+    let encoded = family
+        .replace(' ', "+")
+        .replace('"', "")
+        .replace('\'', "");
+    let axis = if italic {
+        format!("ital,wght@1,{weight}")
+    } else {
+        format!("wght@{weight}")
+    };
+    format!("https://fonts.googleapis.com/css2?family={encoded}:{axis}")
+}
+
+fn hf_compat_enabled() -> bool {
+    !opencat_core::env::value("OC_HF_COMPAT").is_some_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off")
+    })
+}
+
+fn inject_google_fonts(
+    base_dir: &Path,
+    css_text: &str,
+    html: &str,
+    nested: &str,
+    mut faces: Vec<FontFaceAsset>,
+    mut declared: Vec<String>,
+) -> (Vec<FontFaceAsset>, Vec<String>) {
+    if !hf_compat_enabled() {
+        return (faces, declared);
+    }
+    let mut family_values: Vec<String> = Vec::new();
+    let mut weight_values: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+    for text in [css_text, html, nested] {
+        let (mentioned, weights) = opencat_core::css::css_font_mentions(text);
+        family_values.extend(mentioned);
+        weight_values.extend(weights);
+    }
+    let mut families: Vec<(String, String)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for family in &family_values {
+        let normalized = family.to_ascii_lowercase();
+        if normalized.is_empty()
+            || normalized.contains("var(")
+            || GOOGLE_FONT_SKIP_FAMILIES.contains(&normalized.as_str())
+            || declared.iter().any(|d| d.eq_ignore_ascii_case(family))
+        {
+            continue;
+        }
+        if seen.insert(normalized.clone()) {
+            families.push((family.clone(), normalized));
+        }
+    }
+    if family_values
+        .iter()
+        .any(|family| opencat_core::style::hf_generic_family_name(family))
+        && !declared.iter().any(|d| d.eq_ignore_ascii_case("Inter"))
+        && inject_alias_local_faces(&mut faces, "Inter", "Inter")
+    {
+        declared.push("Inter".to_string());
+    }
+    if families.is_empty() {
+        return (faces, declared);
+    }
+    let mut weights: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+    weights.insert(400);
+    weights.insert(700);
+    weights.extend(weight_values);
+    let italic_needed = [css_text, html, nested].iter().any(|text| {
+        let lower = text.to_ascii_lowercase();
+        lower.contains("italic") || lower.contains("oblique")
+    });
+    let mut synth_css = String::new();
+    for (display, normalized) in &families {
+        let alias = font_alias_canonical(normalized)
+            .filter(|canonical| !canonical.eq_ignore_ascii_case(display));
+        if let Some(canonical) = alias
+            && GOOGLE_FONT_BUILTIN_FAMILIES
+                .iter()
+                .any(|builtin| builtin.eq_ignore_ascii_case(canonical))
+        {
+            if inject_alias_local_faces(&mut faces, display, canonical)
+                && !declared.iter().any(|d| d.eq_ignore_ascii_case(display))
+            {
+                declared.push(display.to_string());
+            }
+            continue;
+        }
+        let lookup = alias.unwrap_or(display.as_str());
+        let builtin = GOOGLE_FONT_BUILTIN_FAMILIES
+            .contains(&display.to_ascii_lowercase().as_str());
+        let mut styles: Vec<bool> = Vec::new();
+        if !builtin {
+            styles.push(false);
+        }
+        if italic_needed {
+            styles.push(true);
+        }
+        for italic in styles {
+            for &weight in &weights {
+                let url = google_css2_url(lookup, weight, italic);
+                let css = match fetch_google_font_css(base_dir, &url) {
+                    Ok(css) => css,
+                    Err(err) => {
+                        eprintln!(
+                            "html: Google Fonts `{display}` {weight}{} 获取失败，跳过：{err:#}",
+                            if italic { " italic" } else { "" }
+                        );
+                        break;
+                    }
+                };
+                let blocks = opencat_core::css::font_face_blocks(&css);
+                let latin_only = blocks.iter().any(|(_, _, flagged)| *flagged);
+                for (_, block, is_latin) in &blocks {
+                    if latin_only && !*is_latin {
+                        continue;
+                    }
+                    synth_css.push_str(&opencat_core::css::rewrite_font_face_family(block, display));
+                    synth_css.push('\n');
+                }
+            }
+        }
+    }
+    if synth_css.is_empty() {
+        return (faces, declared);
+    }
+    match css_font_faces(base_dir, &synth_css) {
+        Ok((new_faces, new_declared)) => {
+            for (family, path, bytes) in new_faces {
+                if faces
+                    .iter()
+                    .all(|(f, p, _)| f != &family || *p != path)
+                {
+                    faces.push((family, path, bytes));
+                }
+            }
+            for family in new_declared {
+                let normalized = family.to_ascii_lowercase();
+                if GOOGLE_FONT_BUILTIN_FAMILIES.contains(&normalized.as_str()) {
+                    continue;
+                }
+                if !declared.iter().any(|d| d.eq_ignore_ascii_case(&family)) {
+                    declared.push(family);
+                }
+            }
+        }
+        Err(err) => {
+            eprintln!("html: Google Fonts 注入 CSS 解析失败，跳过：{err:#}");
+        }
+    }
+    (faces, declared)
 }
 
 pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Result<(Value, String)> {
@@ -335,6 +700,7 @@ pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Resul
 
     let mut scripts = doc.scripts.clone();
     let mut src_rewrites = std::collections::HashMap::new();
+    let mut nested_font_text = String::new();
     let mut comp_offsets: Vec<(String, f64)> = composition_id(&tree)
         .map(|id| (id, 0.0))
         .into_iter()
@@ -348,6 +714,7 @@ pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Resul
             0.0,
             &mut src_rewrites,
             &mut comp_offsets,
+            &mut nested_font_text,
         )?;
     }
 
@@ -356,6 +723,14 @@ pub fn extract_html_with_base_dir(input: &str, base_dir: Option<&Path>) -> Resul
     let imported = expand_css_imports(base, &css_text)?;
     css_text.push_str(&imported);
     let (css_fonts, declared_families) = css_font_faces(base, &css_text)?;
+    let (css_fonts, declared_families) = inject_google_fonts(
+        base,
+        &css_text,
+        input,
+        &nested_font_text,
+        css_fonts,
+        declared_families,
+    );
     let css_fonts = append_default_html_fonts(&css_text, css_fonts, &declared_families);
 
     let seed = json!({
@@ -464,6 +839,7 @@ fn splice_nested_hosts(
     offset: f64,
     src_rewrites: &mut std::collections::HashMap<String, String>,
     comp_offsets: &mut Vec<(String, f64)>,
+    font_text: &mut String,
 ) -> Result<()> {
     let mut hosts: Vec<NestedHost> = Vec::new();
     collect_hosts(root, &mut hosts);
@@ -471,6 +847,8 @@ fn splice_nested_hosts(
     collect_ids(root, &mut taken);
     for (host_id, src, start, host_duration, scope) in hosts {
         let text = resolve_external(base_dir, &src)?;
+        font_text.push_str(&text);
+        font_text.push('\n');
         let sub = opencat_core::parse::html::parse_html_prefixed_excluded(
             &text,
             30,
@@ -509,6 +887,7 @@ fn splice_nested_hosts(
             sub_offset,
             src_rewrites,
             comp_offsets,
+            font_text,
         )?;
         for link in &sub.links {
             if link.rel.eq_ignore_ascii_case("stylesheet") {

@@ -540,6 +540,27 @@ impl GenericFamily {
     }
 }
 
+pub const HF_GENERIC_PRIMARY_FAMILIES: [&str; 14] = [
+    "sans-serif",
+    "serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-sans-serif",
+    "ui-serif",
+    "ui-monospace",
+    "emoji",
+    "math",
+    "fangsong",
+    "-apple-system",
+    "blinkmacsystemfont",
+];
+
+pub fn hf_generic_family_name(name: &str) -> bool {
+    HF_GENERIC_PRIMARY_FAMILIES.contains(&name.trim().to_ascii_lowercase().as_str())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BorderRadius {
@@ -1798,11 +1819,10 @@ pub fn blur_op_from_filter_url(
     url: &str,
     defs: Option<&std::collections::HashMap<String, (f32, f32)>>,
 ) -> Option<CssFilterOp> {
-    let defs = defs?;
     let raw = url.trim().trim_matches(|c| c == '"' || c == '\'');
     let id = raw.strip_prefix('#')?;
-    let (sx, sy) = defs.get(id)?;
-    let mut op = CssFilterOp::new_blur_aniso(*sx, *sy);
+    let (sx, sy) = defs.and_then(|d| d.get(id)).copied().unwrap_or((0.0, 0.0));
+    let mut op = CssFilterOp::new_blur_aniso(sx, sy);
     op.url_ref = Some(id.to_string());
     Some(op)
 }

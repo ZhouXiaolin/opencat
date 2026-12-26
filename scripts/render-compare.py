@@ -3,7 +3,10 @@
 
 用法：
   uv run --with numpy python3 scripts/render-compare.py [--ref-root DIR] [--out DIR]
-      [--only NAME] [--force] [--skip-render] [--jobs N]
+      [--only NAME] [--force] [--skip-render] [--jobs N] [--ref-mode hf|swgl]
+
+`--ref-mode swgl` 直接用各项目 `renders/*_swgl.mp4` 作参考，不再渲染 hyperframes，
+opencat 走 CPU 软腿（`OC_GPU_PIPELINE=0 OC_ANGLE_SWIFTSHADER=1`）。
 
 输出：
   <out>/hf/<name>.mp4    hyperframes 渲染结果
@@ -27,6 +30,14 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parent.parent
 HYPERFRAMES = "hyperframes@0.9.72"
+if sys.platform == "win32":
+    ANGLE_EGL = ("libEGL.dll",)
+    ANGLE_GLES = ("libGLESv2.dll",)
+    BINARY = "opencat.exe"
+else:
+    ANGLE_EGL = ("libEGL.dylib", "libEGL.so")
+    ANGLE_GLES = ("libGLESv2.dylib", "libGLESv2.so")
+    BINARY = "opencat"
 
 
 def find_projects(ref_root: Path) -> list[tuple[str, Path]]:
@@ -50,17 +61,18 @@ def detect_angle_dir() -> str | None:
     candidates = [REPO / "tools/angle-linux", REPO / "tools/angle-mac"]
     cache = Path.home() / ".cache/hyperframes/chrome/chrome-headless-shell"
     if cache.is_dir():
-        for p in sorted(cache.glob("*/*")):
-            if (p / "libEGL.dylib").is_file():
-                candidates.append(p)
-            elif (p / "libEGL.so").is_file():
-                candidates.append(p)
+        candidates.extend(sorted(cache.glob("*/*"), reverse=True))
     for c in candidates:
-        egl = next((c / n for n in ("libEGL.dylib", "libEGL.so") if (c / n).is_file()), None)
-        gles = next((c / n for n in ("libGLESv2.dylib", "libGLESv2.so") if (c / n).is_file()), None)
+        egl = next((c / n for n in ANGLE_EGL if (c / n).is_file()), None)
+        gles = next((c / n for n in ANGLE_GLES if (c / n).is_file()), None)
         if egl and gles and egl.stat().st_size > 100_000:
             return str(c)
     return None
+
+
+def find_swgl(proj: Path) -> Path | None:
+    files = sorted((proj / "renders").glob("*_swgl.mp4"))
+    return files[-1] if files else None
 
 
 def render_hf(name: str, proj: Path, out: Path, log_dir: Path, timeout: int) -> dict:
@@ -87,14 +99,20 @@ def render_hf(name: str, proj: Path, out: Path, log_dir: Path, timeout: int) -> 
     return {"ok": True, "seconds": round(elapsed, 2), "file": str(target)}
 
 
-def render_oc(name: str, proj: Path, out: Path, log_dir: Path, binary: Path, timeout: int) -> dict:
+def render_oc(
+    name: str, proj: Path, out: Path, log_dir: Path, binary: Path, timeout: int, soft: bool
+) -> dict:
     target = out / "oc" / f"{name}.mp4"
     log_path = log_dir / f"oc-{name}.log"
     entry = proj / "index.html"
     cmd = [str(binary), "render", str(entry), str(target), "--base-dir", str(proj)]
     env = os.environ.copy()
-    env["OC_GPU_PIPELINE"] = env.get("OC_GPU_PIPELINE", "1")
-    env["OC_ANGLE_GPU"] = env.get("OC_ANGLE_GPU", "1")
+    if soft:
+        env["OC_GPU_PIPELINE"] = env.get("OC_GPU_PIPELINE", "0")
+        env["OC_ANGLE_SWIFTSHADER"] = env.get("OC_ANGLE_SWIFTSHADER", "1")
+    else:
+        env["OC_GPU_PIPELINE"] = env.get("OC_GPU_PIPELINE", "1")
+        env["OC_ANGLE_GPU"] = env.get("OC_ANGLE_GPU", "1")
     angle_dir = detect_angle_dir()
     if angle_dir:
         env["OC_ANGLE_DIR"] = angle_dir
@@ -152,6 +170,8 @@ def norm_filter(index: int, w: int, h: int, fps: str, frames: int) -> str:
 
 
 def compute_metrics(ref_path: Path, test_path: Path, tmp: Path) -> dict:
+    ref_path = ref_path.resolve()
+    test_path = test_path.resolve()
     ref = probe_video(ref_path)
     test = probe_video(test_path)
     w, h, fps = ref["width"], ref["height"], ref["fps_rational"]
@@ -163,19 +183,21 @@ def compute_metrics(ref_path: Path, test_path: Path, tmp: Path) -> dict:
 
     ssim_log = tmp / "ssim.log"
     psnr_log = tmp / "psnr.log"
-    with open(ssim_log, "w") as _:
-        pass
-    with open(psnr_log, "w") as _:
-        pass
+    for log in (ssim_log, psnr_log):
+        with open(log, "w") as _:
+            pass
+    ssim_file = ssim_log.name
+    psnr_file = psnr_log.name
 
     subprocess.run(
         [
             "ffmpeg", "-v", "error", "-nostdin", "-i", str(ref_path), "-i", str(test_path),
-            "-filter_complex", f"{a}[a];{b}[b];[a][b]ssim=stats_file={ssim_log}",
+            "-filter_complex", f"{a}[a];{b}[b];[a][b]ssim=stats_file={ssim_file}",
             "-f", "null", "-",
         ],
         check=True,
         capture_output=True,
+        cwd=tmp,
     )
     ssim_vals = []
     for line in ssim_log.read_text().splitlines():
@@ -188,11 +210,12 @@ def compute_metrics(ref_path: Path, test_path: Path, tmp: Path) -> dict:
     subprocess.run(
         [
             "ffmpeg", "-v", "error", "-nostdin", "-i", str(ref_path), "-i", str(test_path),
-            "-filter_complex", f"{a}[a];{b}[b];[a][b]psnr=stats_file={psnr_log}",
+            "-filter_complex", f"{a}[a];{b}[b];[a][b]psnr=stats_file={psnr_file}",
             "-f", "null", "-",
         ],
         check=True,
         capture_output=True,
+        cwd=tmp,
     )
     mse_vals = []
     for line in psnr_log.read_text().splitlines():
@@ -246,6 +269,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ref-root", default="/Users/solaren/Projects/hyperframes-launches")
     ap.add_argument("--out", default=str(REPO / "out/render-compare"))
+    ap.add_argument("--ref-mode", choices=("hf", "swgl"), default="hf")
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--skip-render", action="store_true")
@@ -257,7 +281,7 @@ def main() -> int:
     log_dir = out / "logs"
     for sub in ("hf", "oc", "logs", "metrics"):
         (out / sub).mkdir(parents=True, exist_ok=True)
-    binary = REPO / "target/release/opencat"
+    binary = REPO / "target/release" / BINARY
     if not binary.is_file():
         print(f"missing {binary}; run cargo build --release --bin opencat", file=sys.stderr)
         return 2
@@ -272,31 +296,37 @@ def main() -> int:
         projects = [(n, p) for n, p in projects if n in wanted]
     print(f"projects: {len(projects)}", flush=True)
 
+    swgl = args.ref_mode == "swgl"
     results = []
     for i, (name, proj) in enumerate(projects, 1):
-        hf_file = out / "hf" / f"{name}.mp4"
         oc_file = out / "oc" / f"{name}.mp4"
         entry = {"name": name, "project": str(proj)}
+        ref_file = find_swgl(proj) if swgl else out / "hf" / f"{name}.mp4"
+        if swgl:
+            entry["ref"] = (
+                {"ok": bool(ref_file), "file": str(ref_file) if ref_file else None, "swgl": True}
+            )
         if not args.skip_render:
-            if args.force or not hf_file.is_file() or hf_file.stat().st_size == 0:
+            if not swgl and (args.force or not ref_file.is_file() or ref_file.stat().st_size == 0):
                 print(f"[{i}/{len(projects)}] hf {name}", flush=True)
-                entry["hf"] = render_hf(name, proj, out, log_dir, args.timeout)
-            else:
-                entry["hf"] = {"ok": True, "skipped": True, "file": str(hf_file)}
+                entry["ref"] = render_hf(name, proj, out, log_dir, args.timeout)
+            elif not swgl:
+                entry["ref"] = {"ok": True, "skipped": True, "file": str(ref_file)}
             if args.force or not oc_file.is_file() or oc_file.stat().st_size == 0:
                 print(f"[{i}/{len(projects)}] oc {name}", flush=True)
-                entry["oc"] = render_oc(name, proj, out, log_dir, binary, args.timeout)
+                entry["oc"] = render_oc(name, proj, out, log_dir, binary, args.timeout, swgl)
             else:
                 entry["oc"] = {"ok": True, "skipped": True, "file": str(oc_file)}
         else:
-            entry["hf"] = {"ok": hf_file.is_file(), "file": str(hf_file)}
+            if not swgl:
+                entry["ref"] = {"ok": ref_file.is_file(), "file": str(ref_file)}
             entry["oc"] = {"ok": oc_file.is_file(), "file": str(oc_file)}
 
-        entry["hf"]["ok"] = bool(entry["hf"].get("ok") and hf_file.is_file() and hf_file.stat().st_size > 0)
+        entry["ref"]["ok"] = bool(entry["ref"].get("ok") and ref_file and ref_file.is_file() and ref_file.stat().st_size > 0)
         entry["oc"]["ok"] = bool(entry["oc"].get("ok") and oc_file.is_file() and oc_file.stat().st_size > 0)
-        if entry["hf"]["ok"] and entry["oc"]["ok"]:
+        if entry["ref"]["ok"] and entry["oc"]["ok"]:
             try:
-                metrics = compute_metrics(hf_file, oc_file, out / "metrics")
+                metrics = compute_metrics(ref_file, oc_file, out / "metrics")
                 entry["metrics"] = metrics
                 print(
                     f"    MAE={metrics['mae']:.4f} PSNR={metrics['psnr']:.2f} "
@@ -324,19 +354,27 @@ def main() -> int:
 
     ok = [r for r in results if "metrics" in r]
     print("\n--- summary ---")
-    print(f"{'project':42} {'MAE':>8} {'PSNR':>8} {'SSIM':>9} {'frames':>7}")
+    print(f"{'project':42} {'MAE':>8} {'PSNR':>8} {'SSIM':>9} {'frames':>7} {'oc_s':>8} {'fps':>7}")
     for r in results:
         if "metrics" in r:
             m = r["metrics"]
-            print(f"{r['name']:42} {m['mae']:8.4f} {m['psnr']:8.2f} {m['ssim']:9.6f} {m['frames']:7d}")
+            sec = r["oc"].get("seconds") or 0.0
+            fps = m["frames"] / sec if sec > 0 else 0.0
+            print(
+                f"{r['name']:42} {m['mae']:8.4f} {m['psnr']:8.2f} {m['ssim']:9.6f} "
+                f"{m['frames']:7d} {sec:8.1f} {fps:7.2f}"
+            )
         else:
-            why = "hf-fail" if not r["hf"]["ok"] else "oc-fail" if not r["oc"]["ok"] else "metrics-fail"
+            why = "ref-fail" if not r["ref"]["ok"] else "oc-fail" if not r["oc"]["ok"] else "metrics-fail"
             print(f"{r['name']:42} {why}")
     if ok:
+        frames = sum(r["metrics"]["frames"] for r in ok)
+        seconds = sum(r["oc"].get("seconds") or 0.0 for r in ok)
         print(
             f"mean({len(ok)}): MAE={sum(r['metrics']['mae'] for r in ok)/len(ok):.4f} "
             f"PSNR={sum(r['metrics']['psnr'] for r in ok)/len(ok):.2f} "
-            f"SSIM={sum(r['metrics']['ssim'] for r in ok)/len(ok):.6f}"
+            f"SSIM={sum(r['metrics']['ssim'] for r in ok)/len(ok):.6f} "
+            f"fps={frames / seconds if seconds > 0 else 0.0:.2f}"
         )
     return 0
 

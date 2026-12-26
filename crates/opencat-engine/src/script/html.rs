@@ -1386,11 +1386,11 @@ closest: function (sel) { return document.querySelector(sel); } });\n",
     driver.push_str("        var __ocNow = function () { return (globalThis.ctx && globalThis.ctx.current ? globalThis.ctx.current.time : 0); };\n");
     driver.push_str("        var __ocPlayAct = function (tl, at, id) {\n");
     driver.push_str("            try { tl.play(); } catch (error) {}\n");
-    driver.push_str("            try { var late = Math.max(__ocNow() - at, 0); if (typeof tl.seek === 'function') { if (late > 0.0333333333) { var __ocStep = 1 / 30; var __ocSavedNow = (globalThis.ctx && globalThis.ctx.current) ? globalThis.ctx.current.time : 0; var __ocSavedClock = (typeof __ocClockMs === 'function') ? __ocClockMs() / 1000 : 0; for (var __ocSt = __ocStep; __ocSt < late - 1e-9; __ocSt += __ocStep) { var __ocT = at + __ocSt; if (globalThis.ctx && globalThis.ctx.current) globalThis.ctx.current.time = __ocT; if (typeof __ocSetClock === 'function') __ocSetClock(__ocT); try { globalThis.gsap.ticker.wake(); } catch (e) {} try { globalThis.__ocFlushRaf(); } catch (e) {} } if (globalThis.ctx && globalThis.ctx.current) globalThis.ctx.current.time = __ocSavedNow; if (typeof __ocSetClock === 'function') __ocSetClock(__ocSavedClock); } tl.seek(late, false); } } catch (error) { if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') __ocStderr('[seek-err] ' + id + ' :: ' + (error && (error.stack || error.message || String(error)))); }\n");
+    driver.push_str("            try { var late = Math.max(__ocNow() - at, 0); if (typeof tl.seek === 'function') { if (late > 0.0333333333 && !globalThis.__ocInCatchUp) { var __cu = globalThis.__ocCatchUp; if (!__cu || at < __cu.at) globalThis.__ocCatchUp = { at: at, late: late }; } else { tl.seek(late, false); } } } catch (error) { if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') __ocStderr('[seek-err] ' + id + ' :: ' + (error && (error.stack || error.message || String(error)))); }\n");
     driver.push_str("            if (globalThis.__ocTraceJs && typeof __ocStderr === 'function') { var __ocLate = __ocNow() - at; __ocStderr('[act-play] ' + id + ' now=' + __ocNow().toFixed(3) + ' late=' + __ocLate.toFixed(3) + ' tltime=' + (typeof tl.time === 'function' ? tl.time().toFixed(3) : '?')); }\n");
     driver.push_str("        };\n");
     driver.push_str("        for (var id in reg) {\n");
-    driver.push_str("            if (played[id]) continue;\n");
+    driver.push_str("            if (played[id] && !globalThis.__ocInCatchUp) continue;\n");
     driver.push_str("            var tl = reg[id];\n");
     driver.push_str("            if (!tl || typeof tl.play !== 'function') continue;\n");
     driver.push_str("            var at = Number(offs[id]) || 0;\n");
@@ -1401,7 +1401,7 @@ closest: function (sel) { return document.querySelector(sel); } });\n",
     driver.push_str("        }\n");
     driver.push_str("        if (globalThis.__ocTraceJs && __ocTick && typeof __ocStderr === 'function') { var __regKeys = []; for (var rk in reg) __regKeys.push(rk); var __rootTl = reg['root']; __ocStderr('[tick] f=' + (globalThis.__ocNFrame || 0) + ' now=' + __ocNow().toFixed(3) + ' reg=[' + __regKeys.join(',') + '] rootTime=' + (__rootTl && typeof __rootTl.time === 'function' ? __rootTl.time().toFixed(3) : '?')); }\n");
     driver.push_str("    };\n");
-    driver.push_str("    globalThis.__ocSweepRegistries(1);\n");
+    driver.push_str("    globalThis.__ocSweepRegistries(globalThis.__ocInCatchUp ? 0 : 1);\n");
     driver.push_str("    if (globalThis.__ocTraceJs) { globalThis.__ocNFrame = (globalThis.__ocNFrame || 0) + 1; if (globalThis.__ocNFrame % 5 === 0) { (globalThis.__ocLogs = globalThis.__ocLogs || []).push('[jstrace] write5f=' + globalThis.__ocNWrite + ' t=' + Math.round(__ocTime * 1000)); globalThis.__ocNWrite = 0; } }\n");
     driver.push_str("    if (globalThis.__ocTraceJs && globalThis.__ocDfT0) { var __dfdt = __ocWallMs() - globalThis.__ocDfT0; globalThis.__ocDfN = (globalThis.__ocDfN || 0) + 1; globalThis.__ocDfSum = (globalThis.__ocDfSum || 0) + __dfdt; if (globalThis.__ocDfN % 30 === 0) { if (typeof __ocStderr === 'function') __ocStderr('[driver] 30f avg=' + (globalThis.__ocDfSum / globalThis.__ocDfN).toFixed(1) + 'ms'); globalThis.__ocDfN = 0; globalThis.__ocDfSum = 0; } }\n");
     driver.push_str("})();");

@@ -264,6 +264,34 @@ impl<C: JsContext> ScriptHost for ScriptRealm<C> {
                 crate::resolve::add_script_drv(t.elapsed());
             }
         }
+        if let serde_json::Value::Object(cu) = self.ctx.eval_json("(globalThis.__ocCatchUp || null)")? {
+            let at = cu.get("at").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let late = cu.get("late").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let fps = frame_ctx.fps.max(1) as f64;
+            let step = 1.0 / fps;
+            self.ctx.eval(
+                "globalThis.__ocCatchUp = null; globalThis.__ocInCatchUp = true;",
+            )?;
+            let mut st = step;
+            while st <= late + 1e-9 {
+                let t = at + st;
+                self.ctx.with_store_mut(|s| s.clear_canvas_mutations());
+                self.ctx.set_ctx_field(
+                    "current",
+                    json!({
+                        "time": t,
+                        "duration": frame_ctx.scene_duration_secs,
+                        "frame": (t * fps).round() as i64,
+                    }),
+                )?;
+                self.ctx.eval(&format!("globalThis.__ocSetClock({t});"))?;
+                self.ctx.call_global_fn(&fn_name)?;
+                self.ctx.run_microtasks();
+                self.ctx.eval("__ocFlushRaf();")?;
+                st += step;
+            }
+            self.ctx.eval("globalThis.__ocInCatchUp = false;")?;
+        }
         self.ctx.run_microtasks();
         {
             #[cfg(feature = "profile")]

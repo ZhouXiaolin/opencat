@@ -1725,6 +1725,10 @@ impl MutationStore {
         }
     }
 
+    pub fn clear_canvas_mutations(&mut self) {
+        self.canvases.canvases.clear();
+    }
+
     pub fn persist_frame_state(&mut self) {
         self.style.persistent = true;
         self.canvases.persistent = true;

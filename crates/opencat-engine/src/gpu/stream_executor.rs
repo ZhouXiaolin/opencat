@@ -118,6 +118,7 @@ pub struct GpuStreamExecutor {
     clients: HashMap<String, ClientGlState>,
     out_pool: HashMap<String, StreamOutput>,
     out_pending: Vec<String>,
+    last_result: HashMap<String, (u32, u32, std::sync::Arc<[u8]>)>,
     #[cfg(target_os = "macos")]
     metal_sink: Option<*mut crate::gpu::metal::MetalStreamSink>,
     probe: Option<GpuProbe>,
@@ -467,6 +468,23 @@ impl GpuStreamExecutor {
         textures: Option<&crate::gpu::TextureRegistry>,
         discard: bool,
     ) -> Result<Vec<StreamOutput>> {
+        if stream.ops.ops.is_empty()
+            && stream.ops.bytes.is_empty()
+            && stream.ops.byte_ranges.is_empty()
+        {
+            if let Some(entry) = plan
+                .generated_images
+                .iter_mut()
+                .find(|e| e.id == stream.image_id)
+                && let Some((w, h, rgba)) = self.last_result.get(&stream.target_id)
+                && *w == stream.width
+                && *h == stream.height
+            {
+                entry.rgba = rgba.clone();
+                entry.gpu = None;
+                return Ok(Vec::new());
+            }
+        }
         let ops = &stream.ops.ops;
         let bytes: &[u8] = &stream.ops.bytes;
         let ranges: &[opencat_core::ir::draw_types::TableRange] = &stream.ops.byte_ranges;
@@ -694,13 +712,17 @@ impl GpuStreamExecutor {
                 entry.rgba = Arc::from(Vec::new());
                 entry.gpu = None;
             } else {
-                let rgba = self.readback_with_probe(gl, out_fbo, stream)?;
+                let rgba = Arc::from(self.readback_with_probe(gl, out_fbo, stream)?);
                 super::dump_file(
                     "OC_DUMP_STREAM_OUTPUT",
                     format!("f{}-{}.rgba", stream.image_id.0, stream.target_id),
                     &rgba,
                 );
-                entry.rgba = Arc::from(rgba);
+                self.last_result.insert(
+                    stream.target_id.clone(),
+                    (stream.width, stream.height, rgba.clone()),
+                );
+                entry.rgba = rgba;
                 entry.gpu = None;
             }
             self.out_pool.insert(

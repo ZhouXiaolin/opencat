@@ -476,10 +476,19 @@ impl<C: JsContext> ScriptRealm<C> {
         }
         let present: std::collections::HashSet<String> =
             streams.iter().map(|s| s.target_id.clone()).collect();
+        let mut reuse: std::collections::HashSet<String> = std::collections::HashSet::new();
         for stream in streams.iter_mut() {
             if !crate::pipeline::frame::gpu_stream_has_draw_call(&stream.ops)
                 && let Some(rec) = self.last_gpu_drawn.get(&stream.target_id)
             {
+                if stream.backend != 1
+                    && stream.width == rec.width
+                    && stream.height == rec.height
+                    && stream.attrs_bits == rec.attrs_bits
+                    && stream.backend == rec.backend
+                {
+                    reuse.insert(stream.target_id.clone());
+                }
                 stream.ops = rec.ops.clone();
                 stream.bytes = rec.bytes.clone();
                 stream.byte_ranges = rec.byte_ranges.clone();
@@ -501,6 +510,10 @@ impl<C: JsContext> ScriptRealm<C> {
             stream.ops.hash(&mut hf);
             stream.bytes.hash(&mut hf);
             stream.byte_ranges.hash(&mut hf);
+            stream.width.hash(&mut hf);
+            stream.height.hash(&mut hf);
+            stream.attrs_bits.hash(&mut hf);
+            stream.backend.hash(&mut hf);
             let key = format!("gpu:{}:{:016x}", stream.target_id, hf.finish());
             let image_id = crate::ir::GeneratedImageId::from_key(&key);
             #[cfg(feature = "profile")]
@@ -520,6 +533,15 @@ impl<C: JsContext> ScriptRealm<C> {
                     stream.height,
                 );
             });
+            let ops = if reuse.contains(&stream.target_id) {
+                crate::ir::GpuOpFrame::default()
+            } else {
+                crate::ir::GpuOpFrame {
+                    ops: stream.ops.clone(),
+                    bytes: stream.bytes.clone(),
+                    byte_ranges: stream.byte_ranges.clone(),
+                }
+            };
             section.push(crate::ir::GpuStream {
                 image_id,
                 target_id: stream.target_id.clone(),
@@ -531,11 +553,7 @@ impl<C: JsContext> ScriptRealm<C> {
                     crate::ir::GpuBackend::WebGL2
                 },
                 attrs: crate::ir::gpu_stream::ContextAttrs::unpack(stream.attrs_bits),
-                ops: crate::ir::GpuOpFrame {
-                    ops: stream.ops.clone(),
-                    bytes: stream.bytes.clone(),
-                    byte_ranges: stream.byte_ranges.clone(),
-                },
+                ops,
             });
         }
         Ok(Some(crate::ir::GpuSection { streams: section }))
